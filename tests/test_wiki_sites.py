@@ -473,7 +473,7 @@ def test_the_weekly_run_goes_on_through_the_documents_and_keeps_a_page_only_a_do
     assert sites.fetch() == 0 and sites.load("club")["pages"]["only-in-a-document"]["missing"]["why"] == "no link leads to it"  # (without the documents' wave)
 
 
-def test_a_pending_site_is_read_but_not_trusted_and_its_line_is_in_sites_pending_yaml(tmp_path, monkeypatch, capsys):
+def test_a_pending_site_is_read_but_not_trusted_and_its_settings_are_in_discovered_json(tmp_path, monkeypatch, capsys):
     import contextlib
     import json
 
@@ -485,9 +485,10 @@ def test_a_pending_site_is_read_but_not_trusted_and_its_line_is_in_sites_pending
     unit = sites.Site("https://unit.example/", "ru", "a unit", r"^nothing$", sitemap=False)
     monkeypatch.setattr(sites, "SITES", {"unit": unit})
     sites.DISCOVERED.write_text(json.dumps({"sites": {"lab.example": {"status": "pending", "title": "Lab", "language": "en"}}}), encoding="utf-8")
-    sites.add_pending("lab.example", sites.discovered()["lab.example"])
-    lab = sites.load_sites(sites.pending_file())["lab-example"]
-    sites.write_pending({"lab-example": dataclasses.replace(lab, sitemap=False, robots=False, pause=0)})
+    found = sites.discovered()
+    lab = sites.pending_sites()["lab-example"]
+    found["lab.example"]["config"] = sites.site_values(dataclasses.replace(lab, sitemap=False, robots=False, pause=0))
+    sites.write_discovered(found)
     web = Web({"unit.example": {"/": ["https://lab.example/news/"]}, "lab.example": {"/": ["/about/", "/rules.pdf"], "/about/": [], "/news/": []}})
     monkeypatch.setattr(sites.httpx, "Client", lambda **kwargs: contextlib.nullcontext(web))
     sites.fetch()
