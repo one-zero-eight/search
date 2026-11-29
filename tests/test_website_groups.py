@@ -37,12 +37,9 @@ def test_ask_uses_all_verified_groups_without_telegram(
             (1, 'Public', 'all', false), (2, 'First', 'B26', true), (3, 'Second', 'B27', true),
             (4, 'Legacy first', 'B26', false), (5, 'Other', 'B99', true),
             (6, 'Not public', 'all', true), (7, 'Legacy other', 'B99', false)""")
-    groups.set_user_group("tg:0", "B99")
-    groups.set_user_group("ih:u1", "B99")
     monkeypatch.setattr(settings, "innohassle_service_token", None)
-    monkeypatch.setattr(settings, "innohassle_groups", False)
     monkeypatch.setattr(token, "claims", lambda t: {"uid": "u1", "email": "a@innopolis.university"})
-    monkeypatch.setattr(groups, "auto_group", lambda *args: pytest.fail("No Telegram lookup on website"))
+    monkeypatch.setattr(ask, "_asker_name", lambda token: None)
     seen = []
     calls = []
 
@@ -110,7 +107,6 @@ def test_verification_is_fresh_per_user_and_never_falls_back_or_logs_secrets(mon
         sent.append(request.headers["Authorization"])
         return next(responses)
 
-    monkeypatch.setattr(groups, "auto_group", lambda *args: pytest.fail("No Telegram fallback"))
     with httpx.Client(transport=httpx.MockTransport(respond), base_url="https://upstream.test/") as transport:
         monkeypatch.setattr(upstream, "_client", transport)
         assert groups.website_groups("user-a") == ["B26", "B27"]

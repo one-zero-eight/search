@@ -1,26 +1,49 @@
-"""One host-owned personal agenda, including the local AI Calendar.
+"""The asker's whole agenda: InNoHassle feeds and bookings merged with the local AI Calendar; read by MCP account_get_my_schedule."""
 
-MCP remains responsible only for external sources. Both model reads and scheduling
-checks use read_my_schedule; the model never has to join two calendars itself.
-"""
-
-import asyncio
 from datetime import date, datetime, time, timedelta
 
-from langchain.tools import ToolRuntime
-from langchain_core.tools import tool
-from langgraph.errors import GraphBubbleUp
-from pydantic import Field
-
-from catix.agent import calendar_tools
-from catix.innohassle import mcp_client
+from catix import personal_calendar
 from catix.settings import settings
 
-DEFAULT_DAYS = 7
+MAX_EVENTS = 40
 
 
-class GetMyScheduleArgs(calendar_tools.GetAiCalendarArgs):
-    date_to: date | None = Field(None, description="YYYY-MM-DD inclusive; default date_from + 6 days.")
+def calendar_item(event: personal_calendar.PersonalEvent) -> dict:
+    """An event of the AI Calendar as the model sees it, with the id remove_from_ai_calendar takes."""
+    start = event.starts_at.astimezone(settings.tz)
+    item: dict = {
+        "calendar_event_id": event.id, "date": start.strftime("%Y-%m-%d %a"), "title": event.title,
+        "all_day": event.all_day, "starts_at": event.starts_at.isoformat(),
+        "ends_at": event.ends_at.isoformat() if event.ends_at is not None else None,
+    }
+    if not event.all_day:
+        end = event.ends_at.astimezone(settings.tz) if event.ends_at else None
+        item["time"] = f"{start:%H:%M}" + (f"-{end:%H:%M}" if end else "")
+    if event.room:
+        item["place"] = event.room
+    if event.source_url:
+        item["source"] = event.source_url
+    return item
+
+
+def events_between(key: str, start: date, end: date) -> list[dict]:
+    """The AI Calendar's events, with one extra row to detect truncation."""
+    first = datetime.combine(start, time.min, settings.tz)
+    found = personal_calendar.between(key, first, datetime.combine(end + timedelta(days=1), time.min, settings.tz),
+                                      limit=MAX_EVENTS + 1)
+    return [calendar_item(e) for e in found]
+
+
+def read_ai_calendar(key: str, start: date, end: date) -> dict:
+    """Read the local calendar for an explicit period."""
+    events = events_between(key, start, end)
+    result: dict = {"range": [start.isoformat(), end.isoformat()], "events": events[:MAX_EVENTS],
+                    "truncated": len(events) > MAX_EVENTS}
+    if result["truncated"]:
+        result["note"] = "Only the first 40 AI Calendar events are shown; narrow the dates. Availability is not verified."
+    if not events:
+        result["note"] = "No event of the AI Calendar in this period. Add through an answer button or an approved AI Calendar action on the site."
+    return result
 
 
 def _event(row, source):
@@ -50,12 +73,10 @@ def _event(row, source):
     return item
 
 
-def merge_schedule(period, external, local, group=None):
+def merge_schedule(period, external, local):
     """Keep usable components when another source fails; never mistake partial for empty."""
     events, sources, not_read, source_errors = [], {}, [], {}
     parts = [("innohassle", external, ("schedule", "bookings")), ("ai_calendar", local, ("events",))]
-    if group is not None:
-        parts.append(("group_timetable", group, ("classes",)))
     for source, data, fields in parts:
         if (not isinstance(data, dict) or "error" in data or data.get("range") != period):
             sources[source] = {"status": "unavailable", "truncated": False}
@@ -78,14 +99,8 @@ def merge_schedule(period, external, local, group=None):
                     source_errors[f"{source}.{component}"] = code
                     problems.append(f"{component}: {code}")
         truncated = bool(data.get("truncated") or data.get("more") or (source != "ai_calendar" and data.get("note")))
-        if source == "group_timetable":
-            problems.append("Public group fallback, not selected personal calendars; English stream is unknown")
-            if not isinstance(data.get("classes"), list) or type(data.get("total")) is not int or data["total"] < len(data["classes"]):
-                problems.append("unreadable class count")
-            else:
-                truncated |= data["total"] > len(data["classes"])
         if source == "ai_calendar" and isinstance(data.get("events"), list):
-            truncated |= len(data["events"]) >= calendar_tools.MAX_EVENTS and data.get("truncated") is not False
+            truncated |= len(data["events"]) >= MAX_EVENTS and data.get("truncated") is not False
         if truncated:
             problems.append("truncated; narrow the dates")
         read = False
@@ -111,56 +126,3 @@ def merge_schedule(period, external, local, group=None):
             "not_read": not_read, "source_errors": source_errors,
             "truncated": any(s["truncated"] for s in sources.values()),
             "checked_at": datetime.now(settings.tz).isoformat()}
-
-
-def read_my_schedule(runtime, date_from: date | None = None, date_to: date | None = None) -> dict:
-    """Read both sources for one period. Never accept identity or credentials as tool arguments."""
-    context = getattr(runtime, "context", None)
-    now = getattr(context, "asked_at", None) or datetime.now(settings.tz)
-    start = date_from or now.astimezone(settings.tz).date()
-    end = date_to or start + timedelta(days=DEFAULT_DAYS - 1)
-    if end < start:
-        return {"error": "date_to must not be before date_from."}
-    period = {"date_from": start.isoformat(), "date_to": end.isoformat()}
-    secret = getattr(context, "innohassle_token", None)
-    sport_secret = getattr(context, "sport_token", None)
-    credentials = {"sport_token": sport_secret.get_secret_value()} if sport_secret else {}
-    try:
-        external = (mcp_client.request_sync("call_tool", {"name": "account_get_my_schedule", "arguments": period},
-                                            secret.get_secret_value(), **credentials) if secret else {"error": "unavailable", "sign_in_required": True})
-    except GraphBubbleUp:
-        raise
-    except Exception:
-        external = {"error": "unavailable"}
-    try:
-        local = calendar_tools.read_calendar(runtime, start, end)
-    except GraphBubbleUp:
-        raise
-    except Exception:
-        local = {"error": "unavailable"}
-    group = None
-    profile_group = getattr(context, "study_group", None)
-    if not secret and profile_group and profile_group != "all":
-        try:
-            group = mcp_client.request_sync("call_tool", {"name": "schedule_get_schedule",
-                                            "arguments": {**period, "group": profile_group}})
-        except GraphBubbleUp:
-            raise
-        except Exception:
-            group = {"error": "unavailable"}
-    return merge_schedule([start.isoformat(), end.isoformat()], external, local, group)
-
-
-async def aread_my_schedule(runtime, date_from: date | None = None, date_to: date | None = None) -> dict:
-    return await asyncio.to_thread(read_my_schedule, runtime, date_from, date_to)
-
-
-@tool(args_schema=GetMyScheduleArgs)
-def get_my_schedule(runtime: ToolRuntime, date_from: date | None = None, date_to: date | None = None) -> dict:
-    """My complete personal agenda: selected class/English calendars, sport, enrolments, bookings AND AI Calendar.
-    Моё расписание и календарь, что у меня завтра, мои занятия и личные события. One read includes all available sources.
-    Defaults to seven days from the question's date. Use date_from/date_to, not day. Keep source IDs for changes.
-    Report not_read/truncated and complete=false; partial or unavailable sources never establish free time.
-    Use get_my_ai_calendar only when explicitly asked for the local AI Calendar alone. Not a public group timetable.
-    """
-    return read_my_schedule(runtime, date_from, date_to)

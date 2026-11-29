@@ -30,7 +30,7 @@ def state(call=None, questions=None, schema=SCHEMA) -> ApiPreflightState:
     from tests.sport_helpers import DAY, FRISBEE, agenda_data, read_messages
 
     reads = read_messages("sport_get_sport_trainings", {"range": [DAY, DAY], "trainings": [{**FRISBEE, "training_id": 7}]}, "training")
-    reads += read_messages("get_my_schedule", agenda_data(classes=[]), "agenda")
+    reads += read_messages("account_get_my_schedule", agenda_data(classes=[]), "agenda")
     return {"messages": [*(questions or [HumanMessage("Check in.")]),
                          AIMessage(content="", tool_calls=[{"name": "search_api_tools", "args": {"query": "sport"}, "id": "s1"}]),
                          ToolMessage(content=json.dumps({"tools": [{"name": "sport_sport_checkin", "inputSchema": schema}]}),

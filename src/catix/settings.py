@@ -74,8 +74,7 @@ class Settings(BaseSettings):
     innohassle_clubs_api: HttpUrl | None = None
     # Independently running MCP HTTP server; Docker uses the private http://mcp:8010/mcp endpoint.
     innohassle_mcp_url: HttpUrl = HttpUrl("http://127.0.0.1:8010/mcp")
-    # Token of a service with the `users` scope: it lets us ask InNoHassle which study group a Telegram id belongs to.
-    # The only InNoHassle token: the rest (clubs, events, maps, group timetables) is public. Without it groups are chosen with /mygroup.
+    # Token of a service with the `users` scope: the Telegram bot finds the InNoHassle account of a Telegram id with it (personal_calendar.py).
     innohassle_service_token: SecretStr | None = None
     # InNoHassle Sport (sport.innopolis.university): shared API tools read the asker's sport and check them in to a
     # training with their own Sport token, which only the site has (api/auth.py verify_asker, innohassle/mcp_sport.py).
@@ -86,8 +85,6 @@ class Settings(BaseSettings):
     # Optional HTTP proxy for Search & Fetch:
     # http://[user:password@]host:port (https:// for a proxy reached over TLS). Unset: directly.
     deepseek_proxy: SecretStr | None = None
-    # Off for now: the groups InNoHassle gives are not the right ones yet, so users set theirs with /mygroup.
-    innohassle_groups: bool = False
     innohassle_cache_ttl: int = Field(600, ge=0, description="Seconds in the shared cache (Redis); 0: not cached.")
     # The Google Form behind the agent's leave_feedback tool (agent/feedback_tools.py): the one-zero-eight feedback form by
     # default; point these at a copy of it (same three fields) to try the tool without writing to the team's responses.

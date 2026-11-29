@@ -260,7 +260,7 @@ def test_stale_legacy_save_cannot_archive_or_mutate_audience(db):
 
 
 @pytest.mark.parametrize("scope", [None, [LEGACY_ID], [LEGACY_ID, CHAT_ID]])
-def test_archived_legacy_hidden_from_latest_and_visible_sql_even_explicit_scope(db, scope, monkeypatch):
+def test_archived_legacy_hidden_from_latest_and_visible_sql_even_explicit_scope(db, scope):
     seed_legacy()
     save(ready_source(), legacy_chat_id=LEGACY_ID)
     store.write_batch([], [message()])
@@ -273,8 +273,6 @@ def test_archived_legacy_hidden_from_latest_and_visible_sql_even_explicit_scope(
         assert LEGACY_ID not in conn.execute("SELECT visible.allowed_chats() AS ids").fetchone()["ids"]
         assert conn.execute("SELECT count(*) AS n FROM visible.messages").fetchone()["n"] == expected
     assert LEGACY_ID not in groups.website_chat_ids([GROUP])
-    monkeypatch.setattr(groups, "auto_group", lambda _: GROUP)
-    assert LEGACY_ID not in groups.scoped_chat_ids("tg:test", 123)
 
 
 def test_native_and_legacy_message_numbers_do_not_collide_or_migrate_telegram(db):
@@ -327,13 +325,11 @@ def test_store_delete_caller_rollback_and_default_commit(db):
     assert fetch(db, "SELECT excluded FROM message_ingest_state WHERE chat_id = %s AND msg_id = 101", (CHAT_ID,))["excluded"] is True
 
 
-def test_enabled_audience_is_only_visible_to_matching_verified_group(db, monkeypatch):
+def test_enabled_audience_is_only_visible_to_matching_verified_group(db):
     save(ready_source())
     assert CHAT_ID in groups.website_chat_ids([GROUP])
     assert CHAT_ID not in groups.website_chat_ids(["B27-CSE-01"])
     assert CHAT_ID not in groups.website_chat_ids([])
-    monkeypatch.setattr(groups, "auto_group", lambda _: "B27-CSE-01")
-    assert CHAT_ID not in groups.scoped_chat_ids("tg:other", 999)
 
 
 def test_missing_source_cannot_be_configured_or_requested(db):

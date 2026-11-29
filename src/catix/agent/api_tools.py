@@ -121,7 +121,7 @@ def _prepare(name: str, arguments: dict | None, runtime: ToolRuntime):
         parsed = CallApiToolArgs(name=name, arguments={} if arguments is None else arguments)
         mode = _credential_mode(parsed.name)
         token, credentials = _credentials(mode, runtime)
-        if parsed.name == "account_get_my_schedule":
+        if parsed.name in {"account_get_my_schedule", "account_get_my_profile"}:
             credentials = _sport_credentials(runtime)
         arguments = _arguments(parsed.name, parsed.arguments, runtime)
     except (ValueError, TypeError, KeyError) as error:

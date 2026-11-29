@@ -58,6 +58,15 @@ def optional_sport() -> str | None:
     return identity.sport_token if identity else None
 
 
+def require_account() -> tuple[str, int | None]:
+    """The verified account of the request (uid, linked Telegram id): the key of its AI Calendar, never a tool argument."""
+    from catix.innohassle.mcp_server import _identity
+
+    require_innohassle()
+    identity = _identity.get()
+    return identity.uid, identity.telegram_id
+
+
 def invalid_arguments(message: str = "Invalid account operation arguments; nothing was done.") -> dict:
     """Authored refusal, returned explicitly BEFORE any service I/O."""
     return {"done": False, "code": "invalid_arguments", "error": message}

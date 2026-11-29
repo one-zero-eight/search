@@ -8,15 +8,16 @@ from types import SimpleNamespace
 import pytest
 from pydantic import SecretStr
 
-from catix.agent import calendar_tools
-from catix.agent.tools import AgentContext, TOOLS
-from catix.innohassle import mcp_client
+from catix.agent.tools import AgentContext
+from catix.innohassle import agenda, mcp_account, mcp_client, mcp_server
+from catix.innohassle.client import ServiceError
 
+from tests.mcp_native_helpers import call
 from tests.test_schedule_source_timeouts import DAY as SOURCE_DAY, SPORT_TOKEN, TOKEN, sources, training_row
 DAY = "2026-11-09"
 PERIOD = {"date_from": DAY, "date_to": DAY}
-CONTEXT = AgentContext(innohassle_id="synthetic-owner", innohassle_token=SecretStr("synthetic-ih"),
-                       asked_at=datetime.fromisoformat(DAY + "T06:00:00+03:00"))
+ASKED = datetime.fromisoformat(DAY + "T06:00:00+03:00")
+CONTEXT = AgentContext(innohassle_id="synthetic-owner", innohassle_token=SecretStr("synthetic-ih"), asked_at=ASKED)
 CLASS = {"title": "Selected English", "kind": "class", "calendar": "english-selected", "calendar_uid": "class-uid",
          "starts_at": DAY + "T09:00:00+03:00", "ends_at": DAY + "T10:30:00+03:00"}
 BOOKING = {"title": "Study room", "service": "room", "booking_id": "AA+/BB==", "room": "314",
@@ -25,29 +26,44 @@ LOCAL = {"title": "My meeting", "calendar_event_id": 17, "all_day": False,
          "starts_at": DAY + "T08:00:00Z", "ends_at": DAY + "T08:30:00Z", "source": "https://example.test/message"}
 
 
-def tool():
-    found = next((item for item in TOOLS if item.name == "get_my_schedule"), None)
-    assert found is not None, "The main agent needs one personal schedule tool including AI Calendar"
-    return found
+@pytest.fixture(autouse=True)
+def signed_in(monkeypatch):
+    monkeypatch.setattr(mcp_server.token_verifier, "claims", lambda value: {"uid": "synthetic-owner"} if value == "synthetic-ih" else None)
+    monkeypatch.setattr(mcp_account, "_now", lambda: ASKED)
+    monkeypatch.setattr(agenda, "events_between", lambda *a: [])
+
+
+def external_is(monkeypatch, external):
+    """Stub the InNoHassle half of the MCP agenda; an exception instance is raised instead. Returns the calls."""
+    seen = []
+
+    def read(token, start, end, sport_token):
+        seen.append((token, start, end, sport_token))
+        if isinstance(external, Exception):
+            raise external
+        return deepcopy(external)
+
+    monkeypatch.setattr(mcp_account, "_external_schedule", read)
+    return seen
+
+
+def agenda_of(**arguments):
+    return call("account_get_my_schedule", arguments, token="synthetic-ih")
 
 
 def test_one_read_combines_both_sources_and_preserves_ids(monkeypatch):
-    sent, local_reads = [], []
+    local_reads = []
     external = {"range": [DAY, DAY], "schedule": [CLASS], "bookings": [BOOKING]}
     original = deepcopy(external)
-
-    def request(method, payload, token=None, **credentials):
-        sent.append((method, payload, token, credentials))
-        return external
+    sent = external_is(monkeypatch, external)
 
     def events(key, start, end):
         local_reads.append((key, start, end))
         return [LOCAL]
 
-    monkeypatch.setattr(mcp_client, "request_sync", request)
-    monkeypatch.setattr(calendar_tools, "events_between", events)
-    result = tool().func(SimpleNamespace(context=CONTEXT), date(2026, 11, 9), date(2026, 11, 9))
-    assert sent == [("call_tool", {"name": "account_get_my_schedule", "arguments": PERIOD}, "synthetic-ih", {})]
+    monkeypatch.setattr(agenda, "events_between", events)
+    result = agenda_of(**PERIOD)
+    assert sent == [("synthetic-ih", date(2026, 11, 9), date(2026, 11, 9), None)]
     assert local_reads == [("ih:synthetic-owner", date(2026, 11, 9), date(2026, 11, 9))]
     assert result["range"] == [DAY, DAY] and result["complete"] is True
     assert result["total"] == 3 and result["truncated"] is False
@@ -63,8 +79,7 @@ def test_one_read_combines_both_sources_and_preserves_ids(monkeypatch):
     assert external == original
 
 
-@pytest.mark.parametrize("generic", [False, True])
-def test_host_reads_checked_in_sport_through_native_account_transport(monkeypatch, sources, generic):
+def test_host_reads_checked_in_sport_through_native_account_transport(monkeypatch, sources):
     from catix.agent import api_tools
     from tests.mcp_native_helpers import connection
 
@@ -75,17 +90,11 @@ def test_host_reads_checked_in_sport_through_native_account_transport(monkeypatc
         return connection(token=token, sport_token=sport_token)
 
     monkeypatch.setattr(mcp_client, "_connection", native_connection)
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *args: [LOCAL])
-    runtime = SimpleNamespace(context=context)
-    if generic:
-        result = api_tools._call("account_get_my_schedule", runtime, PERIOD)
-        events = result["schedule"]
-        assert "not_read" not in result
-    else:
-        result = tool().func(runtime, date(2026, 11, 9), date(2026, 11, 9))
-        events = result["events"]
-        assert result["complete"] is True
-        assert any(row.get("calendar_event_id") == 17 for row in events)
+    monkeypatch.setattr(agenda, "events_between", lambda *args: [LOCAL])
+    result = api_tools._call("account_get_my_schedule", SimpleNamespace(context=context), PERIOD)
+    events = result["events"]
+    assert result["complete"] is True
+    assert any(row.get("calendar_event_id") == 17 for row in events)
     sport_events = [row for row in events if row.get("kind") == "sport"]
     assert len(sport_events) == 1 and sport_events[0]["title"] == "Swimming"
     assert sport_events[0]["ends_at"] == f"{DAY}T09:30:00+03:00"
@@ -117,7 +126,9 @@ def test_generic_host_does_not_forward_sport_credential_to_other_account_reads(m
                                    "local_truncated", "wrong_period", "malformed_bookings"])
 def test_unavailable_or_partial_source_does_not_hide_the_other(monkeypatch, broken):
     external = {"range": [DAY, DAY], "schedule": [CLASS], "bookings": []}
-    if broken == "external_error":
+    if broken == "external_exception":
+        external = ServiceError(503, "sensitive upstream diagnostic")
+    elif broken == "external_error":
         external = {"error": "sensitive upstream diagnostic"}
     elif broken == "external_partial":
         external["not_read"] = ["class: selected English feed unavailable"]
@@ -128,19 +139,14 @@ def test_unavailable_or_partial_source_does_not_hide_the_other(monkeypatch, brok
     elif broken == "malformed_bookings":
         external["bookings"] = None
 
-    def request(*a, **kw):
-        if broken == "external_exception":
-            raise RuntimeError("sensitive upstream diagnostic")
-        return external
-
     def local(*a, **kw):
         if broken == "local_exception":
             raise RuntimeError("sensitive database diagnostic")
         return [LOCAL] * (41 if broken == "local_truncated" else 1)
 
-    monkeypatch.setattr(mcp_client, "request_sync", request)
-    monkeypatch.setattr(calendar_tools, "events_between", local)
-    result = tool().func(SimpleNamespace(context=CONTEXT), date(2026, 11, 9), date(2026, 11, 9))
+    external_is(monkeypatch, external)
+    monkeypatch.setattr(agenda, "events_between", local)
+    result = agenda_of(**PERIOD)
     assert result["complete"] is False and result["not_read"]
     assert "sensitive" not in str(result)
     good_source = "innohassle" if broken.startswith("local") else "ai_calendar"
@@ -153,69 +159,34 @@ def test_unavailable_or_partial_source_does_not_hide_the_other(monkeypatch, brok
 
 
 def test_default_dates_anchor_to_question_and_match_for_both_sources(monkeypatch):
-    sent, local_reads = [], []
-    def request(method, payload, token=None, **kw):
-        sent.append(payload)
-        return {"range": list(payload["arguments"].values()), "schedule": [], "bookings": []}
-    monkeypatch.setattr(mcp_client, "request_sync", request)
-    monkeypatch.setattr(calendar_tools, "events_between", lambda key, start, end: local_reads.append((str(start), str(end))) or [])
-    result = tool().func(SimpleNamespace(context=CONTEXT))
+    local_reads = []
+    sent = external_is(monkeypatch, {"range": [DAY, "2026-11-15"], "schedule": [], "bookings": []})
+    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: local_reads.append((str(start), str(end))) or [])
+    result = agenda_of()
     assert result["range"] == [DAY, "2026-11-15"] and result["complete"] is True
-    assert sent[0]["arguments"] == {"date_from": DAY, "date_to": "2026-11-15"}
+    assert sent == [("synthetic-ih", date(2026, 11, 9), date(2026, 11, 15), None)]
     assert local_reads == [(DAY, "2026-11-15")]
 
 
-def test_unauthenticated_read_keeps_local_events_without_private_rpc(monkeypatch):
-    monkeypatch.setattr(mcp_client, "request_sync", lambda *a, **kw: pytest.fail("No private read without user credentials"))
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a: [LOCAL])
-    context = AgentContext(innohassle_id="synthetic-owner", asked_at=CONTEXT.asked_at)
-    result = tool().func(SimpleNamespace(context=context))
-    assert result["complete"] is False and len(result["events"]) == 1
-    assert result["sources"]["innohassle"]["status"] == "unavailable"
-    assert "sign" in str(result["not_read"]).lower()
-
-
 def test_signed_in_external_failure_never_substitutes_group_timetable(monkeypatch):
-    sent = []
-    monkeypatch.setattr(mcp_client, "request_sync", lambda method, payload, *a, **kw: sent.append(payload) or {"error": "Unavailable"})
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a: [LOCAL])
-    context = AgentContext(innohassle_id="synthetic-owner", innohassle_token=CONTEXT.innohassle_token,
-                           study_group="B26-CSE-01", asked_at=CONTEXT.asked_at)
-    result = tool().func(SimpleNamespace(context=context))
-    assert [r["name"] for r in sent] == ["account_get_my_schedule"]
+    sent = external_is(monkeypatch, {"error": "Unavailable"})
+    monkeypatch.setattr(mcp_client, "request_sync", lambda *a, **kw: pytest.fail("Only the account MCP leaf reads the agenda"))
+    monkeypatch.setattr(agenda, "events_between", lambda *a: [LOCAL])
+    result = agenda_of(**PERIOD)
+    assert len(sent) == 1
     assert result["complete"] is False and result["events"][0]["source"] == "ai_calendar"
-
-
-def test_bot_uses_trusted_group_as_labelled_partial_fallback(monkeypatch):
-    sent = []
-    def request(method, payload, token=None, **credentials):
-        sent.append((payload, token, credentials))
-        return {"range": [DAY, DAY], "schedule": "B26-CSE-01", "classes": [CLASS], "total": 1}
-    monkeypatch.setattr(mcp_client, "request_sync", request)
-    monkeypatch.setattr(calendar_tools.personal_calendar, "telegram_key", lambda ident: "ih:linked-owner" if ident == 17 else None)
-    monkeypatch.setattr(calendar_tools, "events_between", lambda key, *a: [LOCAL] if key == "ih:linked-owner" else [])
-    context = AgentContext(user_telegram_id=17, study_group="B26-CSE-01", asked_at=CONTEXT.asked_at)
-    result = tool().func(SimpleNamespace(context=context), date(2026, 11, 9), date(2026, 11, 9))
-    assert sent == [({"name": "schedule_get_schedule", "arguments": {**PERIOD, "group": "B26-CSE-01"}}, None, {})]
-    assert result["complete"] is False and result["total"] == 2
-    assert result["sources"]["group_timetable"]["status"] == "partial"
-    assert {e["source"] for e in result["events"]} == {"group_timetable", "ai_calendar"}
-    assert "English" in str(result["not_read"])
+    assert result["sources"]["innohassle"]["status"] == "unavailable"
 
 
 def test_all_failed_is_not_a_successful_empty_agenda(monkeypatch):
-    monkeypatch.setattr(mcp_client, "request_sync", lambda *a, **kw: {"error": "Unavailable"})
-    monkeypatch.setattr(calendar_tools, "read_calendar", lambda *a: {"error": "Unavailable"})
-    result = tool().func(SimpleNamespace(context=CONTEXT))
+    external_is(monkeypatch, {"error": "Unavailable"})
+    def broken(*a):
+        raise RuntimeError("sensitive database diagnostic")
+    monkeypatch.setattr(agenda, "events_between", broken)
+    result = agenda_of()
     assert result["complete"] is False and result["events"] == []
     assert all(s["status"] == "unavailable" for s in result["sources"].values())
-
-
-@pytest.mark.parametrize("field", ["day", "owner", "innohassle_token", "group"])
-def test_model_cannot_inject_identity_or_silent_date_alias(field):
-    from pydantic import ValidationError
-    with pytest.raises(ValidationError):
-        tool().args_schema.model_validate({field: "forged"})
+    assert "sensitive" not in str(result)
 
 
 def test_root_uses_one_tool_and_keeps_combined_read_as_evidence(monkeypatch):
@@ -225,33 +196,42 @@ def test_root_uses_one_tool_and_keeps_combined_read_as_evidence(monkeypatch):
     from catix.common.status import TOOL_PHASE
     from tests.test_roles import ScriptedModel
 
-    monkeypatch.setattr(mcp_client, "request_sync", lambda *a, **kw: {"range": [DAY, DAY], "schedule": [CLASS], "bookings": []})
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a: [LOCAL])
+    monkeypatch.setattr(agenda, "events_between", lambda *a: [LOCAL])
+    sent = []
+
+    def request(method, payload, token=None, **credentials):
+        sent.append((method, payload))
+        local = agenda.read_ai_calendar("ih:synthetic-owner", date(2026, 11, 9), date(2026, 11, 9))
+        return agenda.merge_schedule([DAY, DAY], {"range": [DAY, DAY], "schedule": [CLASS], "bookings": []}, local)
+
+    monkeypatch.setattr(mcp_client, "request_sync", request)
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
+    arguments = {"name": "account_get_my_schedule", "arguments": PERIOD}
     agent = core.build_agent(ScriptedModel(responses=[
-        AIMessage(content="", tool_calls=[{"name": "get_my_schedule", "args": PERIOD, "id": "agenda"}]),
+        AIMessage(content="", tool_calls=[{"name": "call_api_tool", "args": arguments, "id": "agenda"}]),
         AIMessage(content="У вас английский и личная встреча."),
     ]), guardrail=False)
     config = {"configurable": {"thread_id": "combined-agenda"}}
     result = agent.invoke({"messages": [HumanMessage("Что у меня завтра?")]}, config, context=CONTEXT)
     messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
-    assert len(messages) == 1 and messages[0].name == "get_my_schedule"
+    assert len(messages) == 1 and messages[0].name == "call_api_tool"
+    assert sent == [("call_tool", arguments)]
     assert isinstance(messages[0].content, str)
     assert json.loads(messages[0].content)["total"] == 2
     assert not agent.get_state(config).interrupts
-    assert "get_my_schedule" in TOOL_PHASE
+    assert "call_api_tool" in TOOL_PHASE
 
 
 @pytest.mark.parametrize("row", [{}, {**CLASS, "title": []}, {**CLASS, "starts_at": "not a timestamp"}])
 def test_bad_event_does_not_abort_unaffected_source_or_prove_completeness(monkeypatch, row):
-    monkeypatch.setattr(mcp_client, "request_sync", lambda *a, **kw: {"range": [DAY, DAY], "schedule": [row], "bookings": []})
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a: [LOCAL])
-    result = tool().func(SimpleNamespace(context=CONTEXT), date(2026, 11, 9), date(2026, 11, 9))
+    external_is(monkeypatch, {"range": [DAY, DAY], "schedule": [row], "bookings": []})
+    monkeypatch.setattr(agenda, "events_between", lambda *a: [LOCAL])
+    result = agenda_of(**PERIOD)
     assert result["complete"] is False and result["not_read"]
     assert result["events"][0]["calendar_event_id"] == 17
 
 
-@pytest.mark.parametrize("tool_name", ["get_my_schedule"])
+@pytest.mark.parametrize("tool_name", ["call_api_tool"])
 def test_agenda_progress_is_shown_before_any_tool_result(monkeypatch, tool_name):
     import asyncio
     from langchain_core.messages import AIMessageChunk

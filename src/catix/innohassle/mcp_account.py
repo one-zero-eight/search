@@ -21,7 +21,7 @@ from pydantic import AfterValidator, Field
 from catix.common.dates import ClockTime
 from catix.innohassle.identifiers import validate_outlook_id, validate_room_id
 from catix.innohassle.mcp_declarations import (
-    invalid_arguments, metadata, optional_sport, require_innohassle, result_boundary,
+    invalid_arguments, metadata, optional_sport, require_account, require_innohassle, result_boundary,
 )
 from catix.settings import settings
 
@@ -340,30 +340,10 @@ def _future_span(day: date, time_from: time, time_to: time) -> str | None:
     return None
 
 
-@tool(**metadata(usage="External calendars and bookings only, without AI Calendar; the asker's agenda is the host tool get_my_schedule. Pass on what not_read says could not be read."))
-@result_boundary()
-def account_get_my_schedule(
-    date_from: date | None = None, date_to: date | None = None,
-    *, token: str = Depends(require_innohassle), sport_token: str | None = Depends(optional_sport),
-) -> dict:
-    """The signed-in user's CURRENT PERSONAL schedule: selected/subscribed class calendars,
-    including English and course selections, sport, event enrolments, and personal room/music bookings.
-    Моё расписание, мой календарь: выбранный английский, курсы, спорт и мои бронирования.
-
-    Uses the user's authenticated calendar feeds, not the public academic-group timetable, which
-    can contain other English streams. No group argument is needed. Excludes the local AI Calendar:
-    cAtIx hosts use get_my_schedule to combine this external source with their local AI Calendar.
-    Report not_read and truncation; never substitute public group events for a failed personal feed.
-    """
-    from catix.innohassle import client as innohassle
-
-    start = date_from or _now().date()
-    end = date_to or start + timedelta(days=DEFAULT_DAYS - 1)
+def _external_schedule(token: str, start: date, end: date, sport_token: str | None) -> dict:
+    """The InNoHassle part of the agenda: classes, sport, event enrolments, bookings. Raises ServiceError."""
     result: dict = {"now": _now().strftime("%Y-%m-%d %H:%M"), "range": [start.isoformat(), end.isoformat()]}
-    try:
-        schedule, problems, errors = _calendar(token, start, end, sport_token)
-    except innohassle.ServiceError as e:
-        return {"error": _why(e, "The InNoHassle schedule")}
+    schedule, problems, errors = _calendar(token, start, end, sport_token)
     result["schedule"] = schedule[:MAX_ITEMS]
     if len(schedule) > MAX_ITEMS:
         result["note"] = f"Only the first {MAX_ITEMS} of {len(schedule)} are shown; narrow the dates."
@@ -372,6 +352,94 @@ def account_get_my_schedule(
     if errors:
         result["source_errors"] = errors
     not_read = [f"{kind}: {problem}" for kind, problem in problems.items()] + not_booked
+    if not_read:
+        result["not_read"] = not_read
+    return result
+
+
+@tool(**metadata(usage="The asker's whole agenda for one period: selected class/English calendars, sport, event enrolments, room and music bookings AND their AI Calendar. Call it directly with date_from/date_to (no search needed), once. Report not_read, truncated and complete=false; a partial or unavailable source never establishes free time. Not a public group timetable. Keep calendar_event_id and booking_id for changes."))
+@result_boundary()
+def account_get_my_schedule(
+    date_from: date | None = None, date_to: date | None = None,
+    *, token: str = Depends(require_innohassle), sport_token: str | None = Depends(optional_sport),
+    account: tuple[str, int | None] = Depends(require_account),
+) -> dict:
+    """The signed-in user's CURRENT PERSONAL agenda: selected/subscribed class calendars (English and course selections), sport, event enrolments, personal room/music bookings and the local AI Calendar.
+    Моё расписание, мой календарь, что у меня завтра: выбранный английский, курсы, спорт, мои бронирования и личные события.
+
+    Uses the user's authenticated calendar feeds, not the public academic-group timetable, which can contain other English
+    streams. No group argument. Seven days from today by default.
+    """
+    from catix import personal_calendar
+    from catix.innohassle import agenda, client as innohassle
+
+    start = date_from or _now().date()
+    end = date_to or start + timedelta(days=DEFAULT_DAYS - 1)
+    if end < start:
+        return invalid_arguments("date_to must not be before date_from.")
+    try:
+        external = _external_schedule(token, start, end, sport_token)
+    except innohassle.ServiceError as e:
+        if e.status == 401:
+            return {"error": _why(e, "The InNoHassle schedule")}
+        external = {"error": _why(e, "The InNoHassle schedule")}
+    try:
+        local = agenda.read_ai_calendar(personal_calendar.account_key(*account), start, end)
+    except Exception:  # noqa: BLE001 - the database being down must not hide the InNoHassle agenda
+        _timeout_log.warning("AI Calendar unavailable for the agenda")
+        local = {"error": "unavailable"}
+    return agenda.merge_schedule([start.isoformat(), end.isoformat()], external, local)
+
+
+@tool(**metadata(usage="The asker's own profile only, never anyone else's. Use the name only where the request needs it (signing a "
+                       "letter, an application or a form; 'кто я', 'как меня зовут'); never greet by it or repeat it unasked. "
+                       "is_student is absent when unknown: do not guess staff or student. Pass on what not_read says could not be read."))
+@result_boundary()
+def account_get_my_profile(
+    *, token: str = Depends(require_innohassle), sport_token: str | None = Depends(optional_sport),
+) -> dict:
+    """The signed-in user's own profile: full name, Innopolis email, verified study groups, whether they are a student.
+    Мой профиль: кто я, как меня зовут, моё ФИО, имя, фамилия, моя почта, email, моя группа, студент ли я.
+
+    Read-only. Telegram name and username are not available.
+    """
+    from catix.innohassle import client as innohassle, sport as sport_api
+
+    result: dict = {}
+    not_read: list[str] = []
+    try:
+        result["name"], result["email"] = innohassle.my_name_and_email(token)
+    except innohassle.ServiceError as e:
+        if e.status == 401:
+            return {"error": _why(e, "InNoHassle Schedule")}
+        not_read.append(f"name and email: {e.detail}")
+    except (httpx.HTTPError, ValueError):
+        not_read.append("name and email: InNoHassle Schedule did not answer")
+    try:
+        result["study_groups"] = innohassle.my_student_groups(token)
+    except innohassle.ServiceError as e:
+        not_read.append(f"study groups: {e.detail}")
+    except (httpx.HTTPError, ValueError):
+        not_read.append("study groups: InNoHassle did not answer")
+    student: bool | None = None
+    if sport_token:
+        try:
+            me = sport_api.me(sport_token)
+            if not isinstance(me, dict):
+                raise ValueError("Unreadable Sport profile.")
+            info = me.get("student_info")
+            student = bool(info)
+            if isinstance(info, dict) and info.get("student_status") is not None:
+                result["student_status"] = info["student_status"]
+            full_name = me.get("full_name")
+            if not result.get("name") and isinstance(full_name, str) and full_name.strip():
+                result["name"] = full_name.strip()
+        except (innohassle.ServiceError, httpx.HTTPError, ValueError):
+            not_read.append("student status: InNoHassle Sport did not answer")
+    if student is None and result.get("study_groups"):
+        student = True
+    if student is not None:
+        result["is_student"] = student
     if not_read:
         result["not_read"] = not_read
     return result
@@ -541,7 +609,7 @@ def account_get_booking(
                         "timezone": str(settings.tz), "starts_at": start.isoformat(), "ends_at": end.isoformat()}}
 
 
-@tool(**metadata(write=True, usage="booking_id comes from get_my_schedule or account_get_my_schedule. A cancellation needs no free-interval check."))
+@tool(**metadata(write=True, usage="booking_id comes from account_get_my_schedule. A cancellation needs no free-interval check."))
 @result_boundary(write=True)
 def account_cancel_booking(
     service: Literal["music_room", "room"],

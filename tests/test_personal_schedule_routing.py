@@ -10,7 +10,7 @@ from pydantic import Field, SecretStr
 
 from catix.agent import calendar_tools, core
 from catix.agent.tools import AgentContext
-from catix.innohassle import client as backend, mcp_account, mcp_server
+from catix.innohassle import agenda as agenda_module, client as backend, mcp_account, mcp_server
 from catix.settings import settings
 from tests.mcp_helpers import install_http_adapter
 from tests.test_roles import ScriptedModel
@@ -32,33 +32,41 @@ class PromptCapture(ScriptedModel):
         return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
 
 
-def context(*, signed_in=True, group='B26-CSE-01'):
+def context(*, signed_in=True, group='B26-CSE-01', asker_name=None):
     return AgentContext(innohassle_id='synthetic-owner',
                         innohassle_token=SecretStr('synthetic-user') if signed_in else None,
-                        study_group=group, asked_at=NOW)
+                        study_group=group, asked_at=NOW, asker_name=asker_name)
 
 
-def capture_prompt(monkeypatch, *, signed_in=True, group='B26-CSE-01'):
+def capture_prompt(monkeypatch, *, signed_in=True, group='B26-CSE-01', asker_name=None):
     monkeypatch.setattr(core.store, 'visible_chats', lambda *args: [])
     model = PromptCapture(responses=[AIMessage(content='sentinel')])
     core.build_agent(model, guardrail=False).invoke(
         {'messages': [HumanMessage('какое у меня рассписание?')]},
-        {'configurable': {'thread_id': 'capture-personal-agenda'}}, context=context(signed_in=signed_in, group=group))
+        {'configurable': {'thread_id': 'capture-personal-agenda'}},
+        context=context(signed_in=signed_in, group=group, asker_name=asker_name))
     return next(m.content for m in model.seen if isinstance(m, SystemMessage)), model
 
 
 def test_signed_in_schedule_prompt_does_not_replace_personal_calendar_with_known_group(monkeypatch):
     prompt, _ = capture_prompt(monkeypatch)
     assert 'Use it for schedule questions' not in prompt
-    assert 'Personal agenda source: get_my_schedule' in prompt
+    assert 'Personal agenda source: account_get_my_schedule' in prompt
     assert 'date_from=2026-11-08, date_to=2026-11-14' in prompt
     assert 'get_my_ai_calendar' in prompt
+
+
+def test_the_asker_name_is_quoted_into_the_prompt_only_when_known(monkeypatch):
+    prompt, _ = capture_prompt(monkeypatch, asker_name='Иванов Иван')
+    assert "The asker's name (InNoHassle profile): \"Иванов Иван\"" in prompt
+    prompt, _ = capture_prompt(monkeypatch)
+    assert "The asker's name" not in prompt
 
 
 @pytest.mark.parametrize('signed_in,group', [(True, None), (True, 'B26-CSE-01'), (False, 'B26-CSE-01'), (False, None)])
 def test_agenda_source_is_selected_by_credentials_not_presence_of_group(monkeypatch, signed_in, group):
     prompt, _ = capture_prompt(monkeypatch, signed_in=signed_in, group=group)
-    assert ('Personal agenda source: get_my_schedule' in prompt) is signed_in
+    assert ('Personal agenda source: account_get_my_schedule' in prompt) is signed_in
     assert ('Personal agenda access: no InNoHassle credential' in prompt) is not signed_in
     assert 'date_from=2026-11-08, date_to=2026-11-14' in prompt
 
@@ -123,8 +131,8 @@ def personal_sources(monkeypatch):
         observed['local'].append((key, start, end))
         return [{'calendar_event_id': 1, 'date': '2026-11-09 Mon', 'time': '20:00', 'title': 'AI calendar guitar practice'}]
 
-    monkeypatch.setattr(calendar_tools.personal_calendar, 'account_key', lambda *args: 'ih:synthetic-owner')
-    monkeypatch.setattr(calendar_tools, 'events_between', local_events)
+    monkeypatch.setattr(agenda_module.personal_calendar, 'account_key', lambda *args: 'ih:synthetic-owner')
+    monkeypatch.setattr(agenda_module, 'events_between', local_events)
     with backend._http_client('https://synthetic.test', transport=httpx.MockTransport(respond)) as http:
         monkeypatch.setattr(backend, '_client', http)
         yield observed
@@ -147,7 +155,8 @@ def test_trace_calendar_day_argument_is_refused_instead_of_silently_expanding_pe
 def test_current_personal_feeds_and_ai_calendar_cover_all_sources_for_the_same_period(personal_sources):
     period = {'date_from': START, 'date_to': END}
     model = ScriptedModel(responses=[
-        AIMessage(content='', tool_calls=[{'name': 'get_my_schedule', 'args': period, 'id': 'agenda', 'type': 'tool_call'}]),
+        AIMessage(content='', tool_calls=[{'name': 'call_api_tool', 'args': {'name': 'account_get_my_schedule', 'arguments': period},
+                                          'id': 'agenda', 'type': 'tool_call'}]),
         AIMessage(content='sentinel'),
     ])
     agent = core.build_agent(model, guardrail=False)
@@ -155,8 +164,8 @@ def test_current_personal_feeds_and_ai_calendar_cover_all_sources_for_the_same_p
     out = agent.invoke({'messages': [HumanMessage('какое у меня рассписание?')]}, config, context=context())
     assert not agent.get_state(config).interrupts
     payloads = {m.name: json.loads(m.content) for m in out['messages'] if isinstance(m, ToolMessage)}
-    assert set(payloads) == {'get_my_schedule'}
-    agenda = payloads['get_my_schedule']
+    assert set(payloads) == {'call_api_tool'}
+    agenda = payloads['call_api_tool']
     assert agenda['range'] == [START, END] and agenda['complete'] is True
     assert {item['title'] for item in agenda['events'] if item['source'] == 'innohassle' and 'service' not in item} == {
         'Selected English E7', 'Selected Course Robotics', 'Personal Swimming', 'Enrolled Workshop',

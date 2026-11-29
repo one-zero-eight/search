@@ -19,7 +19,7 @@ from tests.test_signup_offers import AGENDA, DAY, NOW
 def native_bookings(monkeypatch):
     """Actual native MCP tools and HTTP backends; no production service writes."""
     from fastmcp import Client
-    from catix.agent import api_tools, schedule_tools
+    from catix.agent import api_tools
     from catix.agent.tools import AgentContext
     from catix.innohassle import client as backend, mcp_account, mcp_client, mcp_server
     state = {'requests': [], 'writes': [], 'agenda': deepcopy(AGENDA), 'allowed': True,
@@ -89,10 +89,6 @@ def native_bookings(monkeypatch):
                 return (await client.call_tool(method, payload)).data
     monkeypatch.setattr(mcp_client, 'request', request)
     monkeypatch.setattr(mcp_client, 'request_sync', lambda *a, **kw: asyncio.run(request(*a, **kw)))
-    async def agenda(*a):
-        state.setdefault('calendar_reads', []).append(a)
-        return deepcopy(state['agenda'])
-    monkeypatch.setattr(schedule_tools, 'aread_my_schedule', agenda)
     def recommend(service, duration=None, *, omit_day=False):
         tool = api_tools.call_api_tool
         arguments = {'day': DAY, **({'time_from': '18:00', 'time_to': '19:00'} if service == 'rooms'
@@ -271,8 +267,9 @@ def test_raw_booking_latest_read_supersession_and_single_use_pairing(native_book
     else:
         # An agenda read no longer supersedes an offer: the old read still stands.
         old = deepcopy(messages[2])
-        messages.extend([AIMessage('', tool_calls=[{'id': 'failed', 'name': 'get_my_schedule', 'args': {}}]),
-            ToolMessage('{"error":"Unavailable"}', name='get_my_schedule', tool_call_id='failed'), old])
+        messages.extend([AIMessage('', tool_calls=[{'id': 'failed', 'name': 'call_api_tool',
+            'args': {'name': 'account_get_my_schedule', 'arguments': {}}}]),
+            ToolMessage('{"error":"Unavailable"}', name='call_api_tool', tool_call_id='failed'), old])
     offers, _ = signup.collect(messages, '', now=NOW)
     if later in {'raw', 'duplicate'}:
         offer, = offers

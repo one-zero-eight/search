@@ -121,14 +121,6 @@ def _user_by_telegram_id(telegram_id: int) -> dict | None:
     return resp.json()
 
 
-def study_group_by_telegram_id(telegram_id: int) -> str | None:
-    """The study group (SSO `group`, e.g. B26-CSE-01) InNoHassle knows for a Telegram id; None if the person is not
-    registered there or has no group (staff)."""
-    user = _user_by_telegram_id(telegram_id)
-    sso = (user or {}).get("innopolis_sso") or {}
-    return sso.get("group") or None
-
-
 def user_id_by_telegram_id(telegram_id: int) -> str | None:
     """The InNoHassle id (the `uid` of the account's tokens) linked to a Telegram id; None if the person is not registered."""
     user = _user_by_telegram_id(telegram_id)
@@ -213,6 +205,15 @@ def my_student_groups(token: str) -> list[str]:
     ):
         raise ValueError("Unreadable verified student groups.")
     return list(dict.fromkeys(code.upper() for code in data))
+
+
+def my_name_and_email(token: str) -> tuple[str | None, str]:
+    """The asker's name (Innopolis SSO, as Schedule copied it from Accounts) and email, from Schedule /users/me with their own
+    token: Accounts /users/me takes only its session cookie. Never cached."""
+    user = _as_user("GET", "/schedule/v0/users/me", token).json()
+    if not isinstance(user, dict) or not isinstance(user.get("email"), str) or not isinstance(user.get("name"), str | None):
+        raise ValueError("Unreadable profile.")
+    return (user["name"] or "").strip() or None, user["email"]
 
 
 def my_calendar_groups(token: str) -> tuple[int, list[str]]:

@@ -5,7 +5,7 @@ and searches the university's documents, chats and Moodle with one tool, `search
 approval, named by the tool.
 """
 
-READ_TOOLS = frozenset({"search_api_tools", "call_api_tool", "get_my_schedule"})
+READ_TOOLS = frozenset({"search_api_tools", "call_api_tool"})
 API_TOOLS = frozenset({"search_api_tools", "call_api_tool"})
 MAIN_TOOLS = READ_TOOLS | {"search", "read_wiki", "read_chats", "search_web", "read_web_page", "get_my_ai_calendar",
                           "add_to_ai_calendar", "update_ai_calendar", "remove_from_ai_calendar", "read_attachment",
@@ -22,7 +22,7 @@ Tools
   so that its Moodle files, its chat and its eduwiki page are all looked in.
 - read_wiki: more of one page found by search (a clause, a section). read_chats: lists, counts, the newest messages, the
   messages of a person or of one chat.
-- get_my_schedule: the asker's own agenda. get_my_moodle: their Moodle deadlines, grades, announcements, courses.
+- call_api_tool account_get_my_schedule: the asker's own agenda, AI Calendar included. get_my_moodle: their Moodle deadlines, grades, announcements, courses.
 - get_my_ai_calendar, add_to_ai_calendar, update_ai_calendar, remove_from_ai_calendar: the local AI Calendar.
 - leave_feedback(subject, feedback): pass the user's feedback to the InNoHassle team: a bug, a wish, an idea, or a chat
   they want added to the search (with its link). Only when they ask for it, in their words; they approve it first.
@@ -50,10 +50,11 @@ change; report it done only when the result says done=true.
 
 MCP_RULES = """\
 InNoHassle tools:
-- get_my_schedule is a host tool: call it by its own name. Every other operation is in the MCP catalogue: search_api_tools
-  (name, inputSchema and the `usage` rules you follow), then call_api_tool with arguments from that schema; {} only when none.
+- Every operation is in the MCP catalogue: search_api_tools (name, inputSchema and the `usage` rules you follow), then
+  call_api_tool with arguments from that schema; {} only when none. The asker's own agenda needs no search: call_api_tool
+  with name account_get_my_schedule and {date_from, date_to}.
 - Routing:
-  - own agenda ("моё расписание") -> get_my_schedule, once; a group's public timetable -> schedule_get_schedule; an
+  - own agenda ("моё расписание") -> account_get_my_schedule, once; a group's public timetable -> schedule_get_schedule; an
     instructor -> timetable_get_instructor_schedule; this term's courses and teachers -> timetable_get_courses.
   - classes in a room or rooms free of classes -> timetable_get_room_timetable; a free or bookable room for an interval ->
     rooms_get_free_rooms; the music room (музкомната) is never a classroom: music_get_available_windows (free),
@@ -61,6 +62,7 @@ InNoHassle tools:
   - maps_find_room: a location only (printer state: printers_print_get_printers_status); clubs_get_clubs;
     events_get_university_events (English keywords for maps, clubs, events).
   - sport_get_my_sport, sport_get_sport_trainings, sport_get_sports; when2meet_get_my_meetings, when2meet_get_meeting.
+  - who the asker is (their email, study groups, student or not) -> account_get_my_profile.
 - Mutations through call_api_tool, each with the user's approval: rooms_book_room, music_book_music_room,
   events_enroll_in_event, sport_sport_checkin, account_cancel_booking, when2meet_create_meeting,
   when2meet_set_my_availability, events_create_draft, events_update_draft. A write that timed out may have happened: never

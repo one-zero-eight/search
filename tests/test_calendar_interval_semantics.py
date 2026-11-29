@@ -134,7 +134,7 @@ def test_sql_export_does_not_change_existing_unknown_end(calendar_db, all_day):
 
 
 def test_multi_day_all_day_agenda_matches_exclusive_dates_in_ics(monkeypatch):
-    from catix.agent.schedule_tools import merge_schedule
+    from catix.innohassle.agenda import merge_schedule
     row = event(all_day=True, ends_at=datetime(2026, 11, 11, 9, tzinfo=settings.tz))
     exported = feed(monkeypatch, row)
     merged = merge_schedule(["2026-11-09", "2026-11-11"],
@@ -148,7 +148,7 @@ def test_multi_day_all_day_agenda_matches_exclusive_dates_in_ics(monkeypatch):
 
 
 def test_all_day_normalization_does_not_repair_a_reversed_stored_interval():
-    from catix.agent.schedule_tools import merge_schedule
+    from catix.innohassle.agenda import merge_schedule
     row = event(all_day=True, ends_at=datetime(2026, 11, 8, 9, tzinfo=settings.tz))
     merged = merge_schedule(["2026-11-09", "2026-11-09"],
                             {"range": ["2026-11-09", "2026-11-09"], "schedule": [], "bookings": []},

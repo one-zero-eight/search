@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from pydantic import SecretStr
 
 from catix import personal_calendar
 from catix.agent import events
@@ -209,9 +210,9 @@ def test_real_graph_preserves_calendar_origin(monkeypatch, extraction):
         AIMessage('Завтра Football в 18:30.'),
     ])
     result = core.build_agent(model, guardrail=False).invoke({'messages': [HumanMessage('Что у меня завтра?')]},
-                {'configurable': {'thread_id': 'calendar-origins'}}, context=AgentContext())
-    report = next(m for m in result['messages'] if isinstance(m, ToolMessage))
-    assert report.artifact.get('calendar_origins', {}).get('service') is True
+                {'configurable': {'thread_id': 'calendar-origins'}},
+                context=AgentContext(innohassle_token=SecretStr('synthetic-user'), innohassle_id='synthetic-owner'))
+    assert events.origins(result['messages']).get('service') is True
     assert events.extract(core.final_answer(result['messages'], {}).answer, origins=events.origins(result['messages'])) == []
     assert calls == []
 

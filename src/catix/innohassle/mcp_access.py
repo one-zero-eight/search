@@ -36,6 +36,7 @@ CREDENTIAL_MODES = MappingProxyType({
     "events_events_list_events": "public",
     "printers_print_get_printers_status": "innohassle",
     "account_get_my_schedule": "innohassle",
+    "account_get_my_profile": "innohassle",
     "account_get_booking": "innohassle",
     "rooms_get_free_rooms": "innohassle",
     "rooms_book_room": "innohassle",

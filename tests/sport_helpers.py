@@ -28,7 +28,7 @@ CLASS = interval("09:00", "10:30", title="Logic and Discrete Math (lec)", kind="
 
 
 def read_messages(name, data, ident, arguments=None):
-    local = name in {"get_my_ai_calendar", "get_my_schedule"}
+    local = name == "get_my_ai_calendar"
     return [AIMessage(content="", tool_calls=[{
         "name": name if local else "call_api_tool", "id": ident,
         "args": (arguments or PERIOD) if local else {"name": name, "arguments": arguments or PERIOD},
@@ -44,7 +44,7 @@ def action(training_id=48591, cancel=None, ident="write"):
 
 
 def agenda_data(classes=None, events=None):
-    from catix.agent.schedule_tools import merge_schedule
+    from catix.innohassle.agenda import merge_schedule
 
     return merge_schedule([DAY, DAY], {"range": [DAY, DAY], "schedule": [CLASS] if classes is None else classes, "bookings": []},
                           {"range": [DAY, DAY], "events": events or []})

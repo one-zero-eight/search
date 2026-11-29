@@ -32,10 +32,10 @@ def no_chat_database(monkeypatch):
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 @pytest.mark.parametrize("spoof", [False, {"context": {"role": "account", "innohassle_token": "forged"}}, None, "forged"])
 def test_every_context_waits_for_consent_and_sends_only_normal_credentials(monkeypatch, decision, spoof):
-    from catix.agent import calendar_tools
+    from catix.innohassle import agenda
     from tests.sport_helpers import BASKETBALL, DAY, PERIOD
 
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a: [])
+    monkeypatch.setattr(agenda, "events_between", lambda *a: [])
     sent = []
     args = {"name": "sport_sport_checkin", "arguments": {"training_id": 11}}
 
@@ -47,7 +47,8 @@ def test_every_context_waits_for_consent_and_sends_only_normal_credentials(monke
         assert method == "call_tool"
         if payload["name"] == "account_get_my_schedule":
             assert credentials == {"sport_token": "sport-token"} and payload["arguments"] == PERIOD
-            return {"range": [DAY, DAY], "schedule": [], "bookings": []}
+            return agenda.merge_schedule([DAY, DAY], {"range": [DAY, DAY], "schedule": [], "bookings": []},
+                                         {"range": [DAY, DAY], "events": []})
         assert credentials == {"sport_token": "sport-token"}
         if payload["name"] == "sport_get_sport_trainings":
             assert payload["arguments"] == PERIOD
@@ -72,12 +73,10 @@ def test_every_context_waits_for_consent_and_sends_only_normal_credentials(monke
 
 
 def test_signup_over_the_personal_calendar_is_approved_and_written_without_reading_it(monkeypatch):
-    from catix.agent import calendar_tools, schedule_tools
+    from catix.innohassle import agenda
     from tests.sport_helpers import BASKETBALL, DAY, PERIOD
 
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a, **kw: pytest.fail("no calendar read"))
-    monkeypatch.setattr(schedule_tools, "read_my_schedule", lambda *a, **kw: pytest.fail("no calendar read"))
-    monkeypatch.setattr(schedule_tools, "aread_my_schedule", lambda *a, **kw: pytest.fail("no calendar read"))
+    monkeypatch.setattr(agenda, "events_between", lambda *a, **kw: pytest.fail("no calendar read"))
     sent = []
     args = {"name": "sport_sport_checkin", "arguments": {"training_id": 11}}
 
@@ -238,7 +237,7 @@ def test_action_receipts_are_matched(name, target, receipt, paired, expected):
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 def test_all_graph_contexts_confirm_over_real_http_without_tickets(mcp_http_protocol, monkeypatch, decision):
-    from catix.agent import calendar_tools
+    from catix.innohassle import agenda
     from catix.innohassle import client, mcp_account, token
     from tests.test_account import DAY, SITE
 
@@ -252,7 +251,7 @@ def test_all_graph_contexts_confirm_over_real_http_without_tickets(mcp_http_prot
 
     monkeypatch.setattr(mcp_account, "_calendar", calendar)
     monkeypatch.setattr(mcp_account, "_bookings", bookings)
-    monkeypatch.setattr(calendar_tools, "events_between", lambda key, start, end: [])
+    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: [])
     writes = []
     monkeypatch.setattr(token, "claims", lambda value: {"uid": "u1"} if value == "user-token" else None)
     monkeypatch.setattr(client, "my_music_room_profile", lambda token: {"status": "free"})

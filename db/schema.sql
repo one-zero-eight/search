@@ -18,11 +18,7 @@ ALTER TABLE chats ADD COLUMN IF NOT EXISTS max_legacy_archived boolean NOT NULL 
 -- An admin marks a chat as official (catix/official.py): only its messages may be called official in an answer.
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS official boolean NOT NULL DEFAULT false;
 
--- The study group a user searches in; no row = 'all'. user_key is 'tg:<id>' or 'max:<id>'.
-CREATE TABLE IF NOT EXISTS user_groups (
-    user_key   text PRIMARY KEY,
-    group_code text NOT NULL
-);
+DROP TABLE IF EXISTS user_groups;  -- the bots' manual /mygroup choice, gone: the site verifies groups (groups.website_groups)
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS link text;  -- tables created before this column existed
 
 -- The never-deployed Bot API state may only be replaced when every MAX state table is empty.

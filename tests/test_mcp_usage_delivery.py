@@ -9,7 +9,7 @@ from catix.agent import roles
 from tests.mcp_native_helpers import connection, registered_tools
 
 
-HOST_TOOLS = {"get_my_schedule", "search_api_tools", "call_api_tool"}
+HOST_TOOLS = {"search_api_tools", "call_api_tool"}
 
 
 def _search(query: str) -> dict[str, dict]:
@@ -28,11 +28,12 @@ def _search(query: str) -> dict[str, dict]:
     ("sport trainings", "sport_get_sports", ["trainers", "sport_get_my_sport"]),
     ("map room location", "maps_find_room", ["location only", "printers_print_get_printers_status", "English"]),
     ("who teaches course", "timetable_get_courses", ["search_wiki", "term"]),
-    ("group timetable", "schedule_get_schedule", ["get_my_schedule", "fallback"]),
+    ("group timetable", "schedule_get_schedule", ["account_get_my_schedule"]),
     ("room free of classes", "timetable_get_room_timetable", ["rooms_get_free_rooms", "not a classroom"]),
     ("events enroll", "events_get_university_events", ["English", "enrol"]),
     ("when2meet", "when2meet_get_my_meetings", ["when2meet_get_meeting"]),
     ("when2meet", "when2meet_set_my_availability", ["+03:00"]),
+    ("my profile name email", "account_get_my_profile", ["never greet", "never anyone else"]),
 ])
 def test_a_moved_rule_arrives_with_the_search_result_of_its_tool(query, tool, moved):
     found = _search(query)
@@ -50,6 +51,7 @@ def test_a_moved_rule_arrives_with_the_search_result_of_its_tool(query, tool, mo
     ("расписание группы", "schedule_get_schedule"),
     ("клубы", "clubs_get_clubs"),
     ("мероприятия", "events_get_university_events"),
+    ("как меня зовут, моё ФИО", "account_get_my_profile"),
 ])
 def test_russian_words_still_find_the_tool_by_its_description(query, tool):
     # `usage` is not indexed: the words one searches by must stay in the description.
@@ -59,20 +61,20 @@ def test_russian_words_still_find_the_tool_by_its_description(query, tool):
 def test_the_prompt_keeps_the_routing_map_and_the_confusable_pairs_but_not_the_moved_rules():
     rules = roles.MCP_RULES
     tools = set(registered_tools())
-    named = set(re.findall(r"\b[a-z0-9]+(?:_[a-z0-9]+)+\b", rules)) - HOST_TOOLS
+    named = set(re.findall(r"\b[a-z0-9]+(?:_[a-z0-9]+)+\b", rules)) - HOST_TOOLS - {"date_from", "date_to"}
     assert named <= tools, f"unknown tool names in the prompt: {sorted(named - tools)}"
     # routing: one name per service
     for name in ("schedule_get_schedule", "timetable_get_instructor_schedule", "timetable_get_courses",
                  "timetable_get_room_timetable", "rooms_get_free_rooms", "music_get_available_windows",
                  "music_get_music_room_schedule", "maps_find_room", "clubs_get_clubs", "events_get_university_events",
                  "sport_get_my_sport", "sport_get_sport_trainings", "sport_get_sports", "when2meet_get_my_meetings",
-                 "when2meet_get_meeting", "printers_print_get_printers_status", "get_my_schedule"):
+                 "when2meet_get_meeting", "printers_print_get_printers_status", "account_get_my_schedule", "account_get_my_profile"):
         assert name in rules
     assert "search_api_tools" in rules and "call_api_tool" in rules
     # confusable pairs are told apart in the line itself
     room = next(line for line in rules.split("  - ") if "timetable_get_room_timetable" in line)
     assert "rooms_get_free_rooms" in room and "music_get_available_windows" in room and "never a classroom" in room
-    agenda = next(line for line in rules.split("  - ") if "get_my_schedule" in line and "schedule_get_schedule" in line)
+    agenda = next(line for line in rules.split("  - ") if "account_get_my_schedule" in line and "schedule_get_schedule" in line)
     assert "own agenda" in agenda
     maps = next(line for line in rules.split("  - ") if "maps_find_room" in line)
     assert "location only" in maps and "printers_print_get_printers_status" in maps

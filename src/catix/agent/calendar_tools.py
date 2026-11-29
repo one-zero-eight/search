@@ -15,11 +15,11 @@ from psycopg import Error as DatabaseError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from catix import personal_calendar
+from catix.innohassle.agenda import calendar_item, read_ai_calendar
 from catix.common.dates import ClockTime
 from catix.settings import settings
 
 DEFAULT_DAYS = 14
-MAX_EVENTS = 40
 log = logging.getLogger("catix.calendar.tools")
 NO_CALENDAR = (
     "The asker's AI Calendar is kept under their InNoHassle account, and this chat does not know it: "
@@ -68,32 +68,6 @@ def _mutation_key(runtime: ToolRuntime) -> tuple[str | None, str | None]:
     return personal_calendar.account_key(account), None
 
 
-def calendar_item(event: personal_calendar.PersonalEvent) -> dict:
-    """An event of the AI Calendar as the model sees it, with the id remove_from_ai_calendar takes."""
-    start = event.starts_at.astimezone(settings.tz)
-    item: dict = {
-        "calendar_event_id": event.id, "date": start.strftime("%Y-%m-%d %a"), "title": event.title,
-        "all_day": event.all_day, "starts_at": event.starts_at.isoformat(),
-        "ends_at": event.ends_at.isoformat() if event.ends_at is not None else None,
-    }
-    if not event.all_day:
-        end = event.ends_at.astimezone(settings.tz) if event.ends_at else None
-        item["time"] = f"{start:%H:%M}" + (f"-{end:%H:%M}" if end else "")
-    if event.room:
-        item["place"] = event.room
-    if event.source_url:
-        item["source"] = event.source_url
-    return item
-
-
-def events_between(key: str, start: date, end: date) -> list[dict]:
-    """The AI Calendar's events, with one extra row to detect truncation."""
-    first = datetime.combine(start, time.min, settings.tz)
-    found = personal_calendar.between(key, first, datetime.combine(end + timedelta(days=1), time.min, settings.tz),
-                                      limit=MAX_EVENTS + 1)
-    return [calendar_item(e) for e in found]
-
-
 class GetAiCalendarArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -112,8 +86,8 @@ class GetAiCalendarArgs(BaseModel):
 def get_my_ai_calendar(runtime: ToolRuntime, date_from: date | None = None, date_to: date | None = None) -> dict:
     """The asker's local AI Calendar: personal events added through answer buttons or approved local actions,
     with ids, timestamps and source messages where available. Use date_from/date_to, not day.
-    Use this only for explicitly local AI Calendar requests. For the full personal agenda use get_my_schedule,
-    which includes these events together with selected class calendars, sport, enrolments and bookings.
+    Use this only for explicitly local AI Calendar requests. For the full personal agenda use account_get_my_schedule
+    (call_api_tool), which includes these events together with selected class calendars, sport, enrolments and bookings.
     """
     start = date_from or datetime.now(settings.tz).date()
     end = date_to or start + timedelta(days=DEFAULT_DAYS - 1)
@@ -121,18 +95,11 @@ def get_my_ai_calendar(runtime: ToolRuntime, date_from: date | None = None, date
 
 
 def read_calendar(runtime, start: date, end: date) -> dict:
-    """Read the local calendar for an explicit period, shared by both host agenda tools."""
+    """Read the local calendar for an explicit period (get_my_ai_calendar)."""
     key, why = calendar_key(runtime)
     if key is None:
         return {"error": why}
-    events = events_between(key, start, end)
-    result: dict = {"range": [start.isoformat(), end.isoformat()], "events": events[:MAX_EVENTS],
-                    "truncated": len(events) > MAX_EVENTS}
-    if result["truncated"]:
-        result["note"] = "Only the first 40 AI Calendar events are shown; narrow the dates. Availability is not verified."
-    if not events:
-        result["note"] = "No event of the AI Calendar in this period. Add through an answer button or an approved AI Calendar action on the site."
-    return result
+    return read_ai_calendar(key, start, end)
 
 
 class RemoveFromAiCalendarArgs(BaseModel):

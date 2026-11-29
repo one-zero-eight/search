@@ -32,6 +32,7 @@ class _Identity:
     token: str | None
     sport_token: str | None
     uid: str | None
+    telegram_id: int | None = None
 
 
 _identity: ContextVar[_Identity | None] = ContextVar("catix_mcp_identity", default=None)
@@ -101,6 +102,7 @@ class _RequestBoundary(Middleware):
             token = request.headers.get("x-innohassle-token")
             sport_token = request.headers.get("x-sport-token")
         uid = None
+        telegram_id = None
         if token:
             try:
                 claims = await asyncio.to_thread(token_verifier.claims, token)
@@ -109,7 +111,8 @@ class _RequestBoundary(Middleware):
             if not isinstance(claims, dict) or not isinstance(claims.get("uid"), str) or not claims["uid"].strip():
                 raise ToolError("InNoHassle sign-in is invalid; sign in on the site again.")
             uid = claims["uid"]
-        handle = _identity.set(_Identity(token, sport_token, uid))
+            telegram_id = claims.get("telegram_id") if type(claims.get("telegram_id")) is int else None
+        handle = _identity.set(_Identity(token, sport_token, uid, telegram_id))
         try:
             if not isinstance(arguments, dict):
                 return await self._invalid_call(declared, arguments)

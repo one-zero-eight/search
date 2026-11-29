@@ -17,12 +17,20 @@ from catix.agent import calendar_approval, calendar_tools, roles
 from catix.agent.approval import DECLINED
 from catix.agent.core import LocalCalendarAccessMiddleware, build_agent
 from catix.agent.tools import TOOLS, AgentContext
-from catix.innohassle import client as innohassle
+from catix.innohassle import agenda, client as innohassle
 from catix.settings import settings
 from tests.mcp_native_helpers import call
 from tests.test_roles import ScriptedModel
 
 pytestmark = pytest.mark.usefixtures("native_mcp")
+
+_events_between = agenda.events_between
+
+
+@pytest.fixture(autouse=True)
+def empty_ai_calendar(monkeypatch):
+    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: [])
+
 
 SITE = AgentContext(innohassle_token=SecretStr("user-token"), innohassle_id="u1")
 DAY = (datetime.now(settings.tz) + timedelta(days=2)).date()
@@ -56,7 +64,7 @@ def music_room(monkeypatch):
 
     monkeypatch.setattr(mcp_account, "_calendar", calendar)
     monkeypatch.setattr(mcp_account, "_bookings", bookings)
-    monkeypatch.setattr(calendar_tools, "events_between", lambda key, start, end: [])
+    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: [])
     monkeypatch.setattr(innohassle, "my_music_room_profile", lambda token: {"status": "free"})
     monkeypatch.setattr(innohassle, "music_room_bookings", lambda day, **kwargs: [])
     monkeypatch.setattr(innohassle, "music_room_hours_left", lambda token, day: (4.0, 10.0))
@@ -177,7 +185,7 @@ def test_external_tools_are_registered_only_through_shared_mcp():
     shared = {"search_api_tools", "call_api_tool"}
     assert shared <= roles.MAIN_TOOLS <= known
     assert {"get_my_ai_calendar", "add_to_ai_calendar", "update_ai_calendar", "remove_from_ai_calendar"} <= known
-    assert "get_my_schedule" in known  # Host aggregator, not the retired external-only implementation.
+    assert not {name for name in known if name.endswith("my_schedule")}  # The agenda is the MCP tool account_get_my_schedule.
     assert not {"book_music_room", "sport_checkin", "get_courses", "get_schedule",
                 "get_clubs", "get_university_events", "find_room"} & known
 
@@ -230,6 +238,7 @@ def ai_calendar(monkeypatch):
     """The AI Calendar of the account u1 without the database: one event; the (key, id) removed."""
     removed: list[tuple[str, int]] = []
     monkeypatch.setattr(personal_calendar, "account_key", lambda innohassle_id, telegram_id=None: f"ih:{innohassle_id}")
+    monkeypatch.setattr(agenda, "events_between", _events_between)
     monkeypatch.setattr(personal_calendar, "between",
                         lambda key, start, end, limit=40: [HACKATHON] if key == "ih:u1" and start <= HACKATHON.starts_at < end else [])  # fmt: skip
     monkeypatch.setattr(personal_calendar, "event_of", lambda key, event_id: HACKATHON if (key, event_id) == ("ih:u1", 5) else None)
@@ -271,18 +280,27 @@ def calendars(monkeypatch):
     return texts
 
 
-def test_the_schedule_has_every_calendar_of_the_asker_and_says_what_it_could_not_read(calendars, ai_calendar):
+def test_the_schedule_has_every_calendar_of_the_asker_and_says_what_it_could_not_read(calendars, ai_calendar, monkeypatch):
     out = call("account_get_my_schedule", {"date_from": DAY.isoformat(), "date_to": DAY.isoformat()}, token="user-token")
-    assert [(i["kind"], i["time"], i["title"]) for i in out["schedule"]] == [
+    assert [(i["kind"], i["time"], i["title"]) for i in out["events"] if i["source"] == "innohassle"] == [
         ("class", "09:00-10:00", "Compiler Construction (lec)"), ("sport", "19:00-20:00", "Плавание"),
         ("event", "21:00-23:00", "Spooky Movie Night"),
     ]  # fmt: skip
-    assert "ai_calendar" not in out, "MCP must not read the local calendar"
+    assert out["sources"]["ai_calendar"]["status"] == "complete", "MCP reads the local calendar too"
+    assert [(i["source"], i["calendar_event_id"], i["title"]) for i in out["events"] if i["source"] == "ai_calendar"] == [
+        ("ai_calendar", 5, "Хакатон")]  # fmt: skip
     local = calendar_tools.get_my_ai_calendar.func(SimpleNamespace(context=SITE), DAY, DAY)
     assert local["events"] == [{"calendar_event_id": 5, "date": HACKATHON.starts_at.strftime("%Y-%m-%d %a"), "title": "Хакатон",
                                    "all_day": False, "starts_at": HACKATHON.starts_at.isoformat(), "ends_at": HACKATHON.ends_at.isoformat(),
                                    "time": "10:00-18:00", "place": "108", "source": "https://t.me/c/1/2"}]  # fmt: skip
-    assert "not_read" not in out, "the retired Moodle calendar must not leave a warning"
+    assert out["not_read"] == [], "the retired Moodle calendar must not leave a warning"
+    day = DAY.isoformat()
+    dentist = {"calendar_event_id": 5, "title": "Dentist", "date": DAY.strftime("%Y-%m-%d %a"), "all_day": False,
+               "starts_at": f"{day}T10:00:00+03:00", "ends_at": f"{day}T11:00:00+03:00", "time": "10:00-11:00"}
+    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: [dentist])
+    out = call("account_get_my_schedule", {"date_from": day, "date_to": day}, token="user-token")
+    mine = [i for i in out["events"] if i["source"] == "ai_calendar"]
+    assert [(i["title"], i["calendar_event_id"]) for i in mine] == [("Dentist", 5)]
 
 
 def test_a_sign_in_that_innohassle_refuses_is_the_error_of_the_schedule(calendars, monkeypatch):
@@ -329,7 +347,8 @@ def test_a_calendar_that_does_not_answer_leaves_the_others(calendars, ai_calenda
 
     monkeypatch.setattr(innohassle, "my_calendar_ics", slow_sport)
     out = call("account_get_my_schedule", {"date_from": DAY.isoformat(), "date_to": DAY.isoformat()}, token="user-token")
-    assert "sport" not in {i["kind"] for i in out["schedule"]} and "class" in {i["kind"] for i in out["schedule"]}
-    assert "sport: InNoHassle did not answer (ReadTimeout)" in out["not_read"]
-    assert "ai_calendar" not in out
-    assert calendar_tools.get_my_ai_calendar.func(SimpleNamespace(context=SITE), DAY, DAY)["events"]
+    own = [i for i in out["events"] if i["source"] == "innohassle"]
+    assert "sport" not in {i["kind"] for i in own} and "class" in {i["kind"] for i in own}
+    assert "innohassle: sport: InNoHassle did not answer (ReadTimeout)" in out["not_read"]
+    assert out["sources"]["ai_calendar"]["status"] == "complete"
+    assert [i["calendar_event_id"] for i in out["events"] if i["source"] == "ai_calendar"] == [5]

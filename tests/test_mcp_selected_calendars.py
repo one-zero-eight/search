@@ -6,9 +6,23 @@ import httpx
 import pytest
 from icalendar import Calendar, Event
 
-from catix.innohassle import client as backend, mcp_server
+from catix.innohassle import agenda, client as backend, mcp_server
 from catix.settings import settings
 from tests.mcp_native_helpers import call, connection
+
+
+@pytest.fixture(autouse=True)
+def empty_ai_calendar(monkeypatch):
+    monkeypatch.setattr(agenda, 'events_between', lambda key, start, end: [])
+
+
+def schedule(result):
+    return [e for e in result['events'] if e['source'] == 'innohassle' and 'booking_id' not in e]
+
+
+def bookings(result):
+    return [e for e in result['events'] if e['source'] == 'innohassle' and 'booking_id' in e]
+
 
 DAY = '2026-11-09'
 ARGS = {'date_from': DAY, 'date_to': DAY}
@@ -95,16 +109,16 @@ def read():
 
 def test_only_selected_english_survives_in_personal_schedule(selected):
     result = read()
-    english = [item for item in result['schedule'] if item['title'].startswith('English for ')]
+    english = [item for item in schedule(result) if item['title'].startswith('English for ')]
     assert [item['title'] for item in english] == ['English for Scientific Purposes (class)']
     assert english[0]['place'] == '304' and english[0]['time'] == '14:20-15:50'
     assert english[0]['calendar'] == 'english-e7'
-    assert {'Calculus', 'English-language robotics', 'Swimming'} <= {i['title'] for i in result['schedule']}
+    assert {'Calculus', 'English-language robotics', 'Swimming'} <= {i['title'] for i in schedule(result)}
     paths = [r.url.path for r in selected['requests']]
     assert '/schedule/v0/users/me/all.ics' not in paths
     assert '/schedule/v0/hidden-course.ics' not in paths
     assert paths.count('/schedule/v0/core.ics') == 1
-    assert 'not_read' not in result
+    assert result['not_read'] == []
 
 
 @pytest.mark.parametrize('hide', [True, False])
@@ -114,8 +128,8 @@ def test_no_visible_assistant_english_keeps_core_english(selected, hide):
     else:
         selected['user']['favorite_event_groups'].remove('english-e7')
     result = read()
-    assert sum(i['title'] == 'English for Academic Purposes I' for i in result['schedule']) == 2
-    assert not any(i['title'] == ENGLISH[0][0] for i in result['schedule'])
+    assert sum(i['title'] == 'English for Academic Purposes I' for i in schedule(result)) == 2
+    assert not any(i['title'] == ENGLISH[0][0] for i in schedule(result))
     assert not any(r.url.path.endswith('/english-e7.ics') for r in selected['requests'])
 
 
@@ -123,22 +137,22 @@ def test_predefined_english_is_selected_and_hidden_predefined_is_excluded(select
     selected['user']['favorite_event_groups'] = []
     selected['predefined']['event_groups'] += ['english-e7']
     result = read()
-    assert {i['title'] for i in result['schedule']} == {'Calculus', ENGLISH[0][0], 'Swimming'}
+    assert {i['title'] for i in schedule(result)} == {'Calculus', ENGLISH[0][0], 'Swimming'}
 
 
 @pytest.mark.parametrize('status', [403, 404, 503])
 def test_failed_selected_english_does_not_restore_other_streams(selected, status):
     selected['fail']['/schedule/v0/english-e7.ics'] = status
     result = read()
-    assert not any(i['title'].startswith('English for ') for i in result['schedule'])
-    assert {'Calculus', 'Swimming'} <= {i['title'] for i in result['schedule']}
-    assert any(s.startswith('class:') and 'english-e7' in s for s in result['not_read'])
+    assert not any(i['title'].startswith('English for ') for i in schedule(result))
+    assert {'Calculus', 'Swimming'} <= {i['title'] for i in schedule(result)}
+    assert any(s.startswith('innohassle: class:') and 'english-e7' in s for s in result['not_read'])
 
 
 def test_missing_selected_catalogue_entry_is_reported_not_replaced(selected):
     selected['groups'] = [g for g in selected['groups'] if g['alias'] != 'english-e7']
     result = read()
-    assert not any(i['title'].startswith('English for ') for i in result['schedule'])
+    assert not any(i['title'].startswith('English for ') for i in schedule(result))
     assert any('english-e7' in s for s in result['not_read'])
 
 
@@ -146,8 +160,8 @@ def test_missing_selected_catalogue_entry_is_reported_not_replaced(selected):
 def test_failed_selection_is_partial_without_merged_fallback(selected, path):
     selected['fail'][path] = 503
     result = read()
-    assert {i['title'] for i in result['schedule']} == {'Swimming'}
-    assert any(s.startswith('class:') for s in result['not_read'])
+    assert {i['title'] for i in schedule(result)} == {'Swimming'}
+    assert any(s.startswith('innohassle: class:') for s in result['not_read'])
     assert not any(r.url.path.endswith('/all.ics') for r in selected['requests'])
 
 
@@ -155,8 +169,8 @@ def test_empty_selection_does_not_infer_profile_group(selected):
     selected['user']['favorite_event_groups'] = []
     selected['predefined']['event_groups'] = []
     result = read()
-    assert {i['title'] for i in result['schedule']} == {'Swimming'}
-    assert 'not_read' not in result
+    assert {i['title'] for i in schedule(result)} == {'Swimming'}
+    assert result['not_read'] == []
 
 
 def test_selection_is_fresh_on_next_read(selected):
@@ -164,8 +178,8 @@ def test_selection_is_fresh_on_next_read(selected):
     selected['user']['hidden_event_groups'].append('english-e7')
     selected['requests'].clear()
     result = read()
-    assert sum(i['title'] == 'English for Academic Purposes I' for i in result['schedule']) == 2
-    assert not any(i['title'] == ENGLISH[0][0] for i in result['schedule'])
+    assert sum(i['title'] == 'English for Academic Purposes I' for i in schedule(result)) == 2
+    assert not any(i['title'] == ENGLISH[0][0] for i in schedule(result))
 
 
 @pytest.mark.parametrize('alias', ['../users/me', '%2e%2e', 'a?token=x', 'a#x', 'a/b', 'a\\b'])
@@ -174,8 +188,8 @@ def test_invalid_calendar_alias_never_becomes_a_request_path(selected, alias):
     selected['predefined']['event_groups'] = []
     selected['groups'].append({'alias': alias, 'tags': []})
     result = read()
-    assert any(s.startswith('class:') for s in result['not_read'])
-    assert {i['title'] for i in result['schedule']} == {'Swimming'}
+    assert any(s.startswith('innohassle: class:') for s in result['not_read'])
+    assert {i['title'] for i in schedule(result)} == {'Swimming'}
     assert all(not r.url.path.endswith('.ics') or '/users/me/' in r.url.path for r in selected['requests'])
 
 
@@ -186,14 +200,14 @@ def test_cyrillic_calendar_alias_is_preserved(selected):
     selected['groups'].append({'alias': alias, 'tags': []})
     selected['feeds'][alias] = ics(('Applied mathematics', '12:00', '301'))
     result = read()
-    assert any(i.get('calendar') == alias for i in result['schedule'])
+    assert any(i.get('calendar') == alias for i in schedule(result))
 
 
 @pytest.mark.parametrize('tags', [{}, False, 0, ''])
 def test_malformed_tags_are_not_treated_as_non_core_calendar(selected, tags):
     selected['groups'][0]['tags'] = tags
     result = read()
-    assert not any(i['title'] == 'English for Academic Purposes I' for i in result['schedule'])
+    assert not any(i['title'] == 'English for Academic Purposes I' for i in schedule(result))
     assert any('core' in problem for problem in result['not_read'])
 
 
@@ -201,8 +215,8 @@ def test_malformed_tags_are_not_treated_as_non_core_calendar(selected, tags):
 def test_malformed_catalogue_does_not_discard_other_personal_sources(selected, payload):
     selected['catalogue_payload'] = payload
     result = read()
-    assert {i['title'] for i in result['schedule']} == {'Swimming'}
-    assert any(s.startswith('class:') for s in result['not_read'])
+    assert {i['title'] for i in schedule(result)} == {'Swimming'}
+    assert any(s.startswith('innohassle: class:') for s in result['not_read'])
 
 
 @pytest.mark.parametrize('field,value', [('favorite_event_groups', None), ('hidden_event_groups', 'core'),
@@ -210,14 +224,14 @@ def test_malformed_catalogue_does_not_discard_other_personal_sources(selected, p
 def test_malformed_selection_is_not_an_empty_or_public_schedule(selected, field, value):
     selected['user'][field] = value
     result = read()
-    assert {i['title'] for i in result['schedule']} == {'Swimming'}
-    assert any(s.startswith('class:') for s in result['not_read'])
+    assert {i['title'] for i in schedule(result)} == {'Swimming'}
+    assert any(s.startswith('innohassle: class:') for s in result['not_read'])
 
 
 def test_broken_english_ics_is_partial_without_wrong_english_fallback(selected):
     selected['feeds']['english-e7'] = 'not a calendar'
     result = read()
-    assert not any(i['title'].startswith('English for ') for i in result['schedule'])
+    assert not any(i['title'].startswith('English for ') for i in schedule(result))
     assert any('english-e7' in s for s in result['not_read'])
 
 
@@ -226,7 +240,7 @@ def test_site_english_title_variants_are_removed_only_from_core(selected, title)
     selected['feeds']['core'] = ics((title, '10:00', '301'))
     selected['feeds']['robotics'] = ics((title, '12:00', '303'))
     result = read()
-    matching = [i for i in result['schedule'] if i['title'] == title]
+    matching = [i for i in schedule(result) if i['title'] == title]
     assert len(matching) == 1 and matching[0]['calendar'] == 'robotics'
 
 
@@ -275,18 +289,18 @@ def test_untitled_selected_event_preserves_personal_schedule(selected, remote, g
             return (await mcp.call_tool(name, arguments)).data
 
     result = asyncio.run(run())
-    untitled = [item for item in result['schedule'] if item.get('place') == 'Untitled classroom']
+    untitled = [item for item in schedule(result) if item.get('place') == 'Untitled classroom']
     assert len(untitled) == 1
     assert untitled[0]['calendar'] == alias
     assert untitled[0]['kind'] == 'class'
     assert untitled[0]['date'] == f'{DAY} Mon' and untitled[0]['time'] == '08:00-09:30'
     assert 'title' not in untitled[0]
-    assert {item.get('title') for item in result['schedule']} == {
+    assert {item.get('title') for item in schedule(result)} == {
         None, 'Calculus', ENGLISH[0][0], COURSE[0][0], 'Swimming', 'Enrolled event',
     }
-    assert {item['kind'] for item in result['schedule']} == {'class', 'sport', 'event'}
-    assert {item['booking_id'] for item in result['bookings']} == {'42', 'AA+/BB=='}
-    assert 'not_read' not in result
+    assert {item['kind'] for item in schedule(result)} == {'class', 'sport', 'event'}
+    assert {item['booking_id'] for item in bookings(result)} == {'42', 'AA+/BB=='}
+    assert result['not_read'] == []
 
 
 @pytest.mark.parametrize('remote', [False, True])
@@ -295,4 +309,4 @@ def test_generic_mcp_dispatch_uses_the_same_selected_calendars(selected, remote)
         async with connection(remote=remote, token=TOKEN) as mcp:
             return (await mcp.call_tool('call_tool', {'name': 'account_get_my_schedule', 'arguments': ARGS})).data
     result = asyncio.run(run())
-    assert [i['title'] for i in result['schedule'] if i['title'].startswith('English for ')] == [ENGLISH[0][0]]
+    assert [i['title'] for i in schedule(result) if i['title'].startswith('English for ')] == [ENGLISH[0][0]]

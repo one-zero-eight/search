@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from catix.agent.schedule_tools import merge_schedule
+from catix.innohassle.agenda import merge_schedule
 
 DAY = "2026-11-10"
 PERIOD = [DAY, DAY]

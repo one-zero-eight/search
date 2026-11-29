@@ -25,6 +25,9 @@ from catix.innohassle.mcp_account import (
     account_get_my_schedule as account_get_my_schedule,
 )
 from catix.innohassle.mcp_account import (
+    account_get_my_profile as account_get_my_profile,
+)
+from catix.innohassle.mcp_account import (
     events_enroll_in_event as events_enroll_in_event,
 )
 from catix.innohassle.mcp_account import (

@@ -1,6 +1,6 @@
 """Study groups in the search (groups.py, store.py, tools.py), without a model.
 
-The group of the asker is taken from the context by code: `scoped_chat_ids` decides which chats a search may use, and the model
+The group of the asker is taken from the context by code: `website_chat_ids` decides which chats a search may use, and the model
 never passes it. What the model does see is the `group` of every chat it reads (`all`, or a study group code), so that it can say
 whom a fact is for.
 """
@@ -16,7 +16,6 @@ from catix.db import pg, store
 from tests.conftest import CHAT_ID
 
 OTHER = "B26-ZZ-99"
-KEYS = ["tg:999000001", "tg:999000002"]
 
 
 @pytest.fixture
@@ -25,8 +24,6 @@ def grouped_chat(chat):
     groups.set_chat_group(chat, OTHER)
     yield chat
     groups.set_chat_group(chat, groups.ALL)
-    with pg.connection() as conn:
-        conn.execute("DELETE FROM user_groups WHERE user_key = ANY(%s)", (KEYS + ["tg:999000004"],))
 
 
 def test_a_search_result_says_the_group_of_its_chat(grouped_chat):
@@ -37,15 +34,13 @@ def test_a_search_result_says_the_group_of_its_chat(grouped_chat):
 
 
 def test_the_chats_of_other_groups_are_cut_by_code(grouped_chat):
-    groups.set_user_group(KEYS[0], "B26-AA-01")
-    groups.set_user_group(KEYS[1], OTHER)
-    assert grouped_chat not in (groups.scoped_chat_ids(KEYS[0]) or set()), "a user of another group must not search this chat"
-    assert grouped_chat in groups.scoped_chat_ids(KEYS[1])
+    assert grouped_chat not in groups.website_chat_ids(["B26-AA-01"]), "a user of another group must not search this chat"
+    assert grouped_chat in groups.website_chat_ids([OTHER])
 
 
 def test_a_user_of_group_all_gets_only_the_chats_of_group_all(grouped_chat):
     """`all` sees public, non-tombstoned chats, never study-group or protected sources."""
-    scope = groups.scoped_chat_ids("tg:999000003")  # nobody set a group for this key: `all`
+    scope = groups.website_chat_ids([])  # no verified group: `all`
     assert scope is not None and grouped_chat not in scope
     with pg.connection() as conn:
         # A chat's audience alone does not grant access: requested private

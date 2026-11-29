@@ -4,7 +4,12 @@ import json
 
 import pytest
 from tests.mcp_native_helpers import call
-from catix.innohassle import mcp_server
+from catix.innohassle import agenda, mcp_server
+
+@pytest.fixture(autouse=True)
+def empty_ai_calendar(monkeypatch):
+    monkeypatch.setattr(agenda, 'events_between', lambda key, start, end: [])
+
 
 @pytest.fixture(autouse=True)
 def verified_identity(monkeypatch):
@@ -21,7 +26,7 @@ def test_server_registration_is_complete_and_keeps_flat_arguments():
         'schedule_get_schedule', 'timetable_get_courses', 'timetable_get_room_timetable',
         'timetable_get_instructor_schedule',
         'maps_find_room', 'clubs_get_clubs',
-        'account_get_my_schedule', 'rooms_get_free_rooms', 'rooms_book_room', 'account_cancel_booking',
+        'account_get_my_schedule', 'account_get_my_profile', 'rooms_get_free_rooms', 'rooms_book_room', 'account_cancel_booking',
         'music_get_music_room_schedule', 'music_get_available_windows', 'music_book_music_room', 'events_get_university_events',
         'events_enroll_in_event', 'events_create_draft', 'events_update_draft',
         'sport_get_my_sport', 'sport_get_sport_trainings', 'sport_get_sports',
@@ -166,9 +171,10 @@ def test_room_availability_and_account_schedule_keep_aggregations(monkeypatch):
     assert result['booked'] == ['busy']
     assert len(permissions) == 1 and permissions[0][:2] == ('ih-secret', 'free')
     assert (permissions[0][2].hour, permissions[0][3].hour) == (10, 11)
-    monkeypatch.setattr(account_tools, '_calendar', lambda *a: ([{'kind': 'class', 'title': 'Math'}], {}, {}))
-    monkeypatch.setattr(account_tools, '_bookings', lambda *a: ([{'booking_id': 'outlook-id'}], [], {}))
+    monkeypatch.setattr(account_tools, '_calendar', lambda *a: ([{'kind': 'class', 'title': 'Math', 'date': '2099-01-01 Thu'}], {}, {}))
+    monkeypatch.setattr(account_tools, '_bookings', lambda *a: ([{'booking_id': 'outlook-id', 'date': '2099-01-01 Thu'}], [], {}))
     result = call('account_get_my_schedule', {'date_from': '2099-01-01', 'date_to': '2099-01-02'}, **kwargs)
-    assert result['schedule'] == [{'kind': 'class', 'title': 'Math'}]
-    assert result['bookings'] == [{'booking_id': 'outlook-id'}]
-    assert 'ai_calendar' not in result
+    own = [e for e in result['events'] if e['source'] == 'innohassle']
+    assert [(e['kind'], e['title']) for e in own if 'title' in e] == [('class', 'Math')]
+    assert [e['booking_id'] for e in own if 'booking_id' in e] == ['outlook-id']
+    assert result['sources']['ai_calendar']['status'] == 'complete'

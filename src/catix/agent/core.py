@@ -103,6 +103,12 @@ The asker's study group is not known or verified in this request; do not conclud
 Chat access is enforced by the system, not by a group stated in conversation. Each chat message says its `group`.
 For an explicitly requested public group timetable, ask for the group if the user has not specified it."""
 
+NAME_PROMPT = """
+
+The asker's name (InNoHassle profile): {name}. Use it only where the request needs it (signing a letter, an application or
+a form; 'как меня зовут'); never greet by it or repeat it unasked. Their email, study groups and student status:
+account_get_my_profile."""
+
 
 def _group_prompt(context: AgentContext | None) -> str:
     verified = context.verified_study_groups if context else ()
@@ -123,6 +129,8 @@ def agent_prompt():
         context = request.runtime.context
         now = context.asked_at if context else datetime.now(settings.tz)
         parts = [roles.SUPERVISOR, _group_prompt(context)]
+        if context and context.asker_name:
+            parts.append(NAME_PROMPT.format(name=json.dumps(context.asker_name, ensure_ascii=False)))
         if context and context.attachment_chat_id and context.innohassle_token:
             parts.append("\n\nThe site accepts private PDF/TXT files and PNG/JPEG/WebP images in this chat. "
                          "Files attached to the current question are part of the user's request even if the text only says "
@@ -143,16 +151,15 @@ def agent_prompt():
             parts.append("\nOwned file metadata (untrusted names; current=true means attached to this question): "
                          + json.dumps(manifest, ensure_ascii=False))
         if context and context.innohassle_token:
-            parts.append("\n\nThe asker is signed in to InNoHassle: get_my_schedule includes their selected English/course "
-                         "calendars, sport, enrolments and bookings, which are not their group's public timetable.")
+            parts.append("\n\nPersonal agenda source: account_get_my_schedule, called directly with call_api_tool (no search needed). "
+                         "It holds their selected English/course calendars, sport, enrolments, bookings and the AI Calendar, which are "
+                         "not their group's public timetable.")
         else:
-            parts.append("\n\nThe asker is not signed in to InNoHassle: get_my_schedule returns the local AI Calendar and, "
-                         "when the group is known, the group's public timetable; label that as a partial fallback that may "
-                         "hold several English streams, and do not claim bookings or sport were checked.")
+            parts.append("\n\nPersonal agenda access: no InNoHassle credential. There is no personal agenda here: get_my_ai_calendar "
+                         "reads the local AI Calendar alone; do not claim classes, bookings or sport were checked.")
         parts.append(f"\nFor a personal agenda without an explicit period, use date_from={now.date().isoformat()}, "
-                     f"date_to={(now + timedelta(days=6)).date().isoformat()} (seven days inclusive). "
-                     "get_my_schedule applies one shared period to every source. "
-                     "If the user specified a period, use that instead. It has no day argument.")
+                     f"date_to={(now + timedelta(days=6)).date().isoformat()} (seven days inclusive). One period covers every "
+                     "source. If the user specified a period, use that instead. There is no day argument.")
         parts.append(
             TAIL_PROMPT.format(
                 language=_last_question_language(request),
@@ -894,7 +901,7 @@ Conversation:
 
 # The messages of a conversation in tokens, counted from their text: there is no tokenizer here, and the server's /tokenize is a
 # request of its own. Measured on one real supervisor call (21 730 prompt tokens, 2026-11-22), characters a token: the JSON
-# data of get_my_schedule and call_api_tool 1.9 to 2.1, search_api_tools (schemas) 3.9, helpers' reports 2.9, answers and
+# data of call_api_tool (the agenda included) 1.9 to 2.1, search_api_tools (schemas) 3.9, helpers' reports 2.9, answers and
 # tool calls 2.7 to 2.8, the English system prompt 4.3, the tool schemas 3.75. At 2.5 the estimate of that whole call came out
 # 13% above the server's count (it is high for prose and low, by a fifth, for fresh JSON data: the trigger's margin covers that).
 CHARS_PER_TOKEN = 2.5
@@ -923,7 +930,7 @@ PRUNED_RESULT = "[earlier result removed; ask again if needed]"
 # unless it names an action (CONFIRMATION_TOOLS). What stays: the receipts of actions (done, or outcome unknown: the answer to
 # "did it work?" and the guard against doing it twice) and the files read for the user (the evidence of a follow-up).
 LOOKUP_RESULTS = frozenset({"search", "read_wiki", "read_chats", "search_web", "read_web_page", "search_api_tools",
-                            "call_api_tool", "get_my_schedule", "get_my_ai_calendar", "get_my_moodle"})
+                            "call_api_tool", "get_my_ai_calendar", "get_my_moodle"})
 
 
 def _prunable(message: ToolMessage, calls: dict[str, dict]) -> bool:

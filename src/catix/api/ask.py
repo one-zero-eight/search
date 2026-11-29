@@ -40,9 +40,11 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.types import Command
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
+import httpx
 import structlog
 
 from catix import abuse, attachments, groups, personal_calendar
+from catix.innohassle import client as innohassle_client
 from catix.attachments import AttachmentInfo
 from catix.agent import events as calendar_events
 from catix.agent import approval_edit, titles, tracing
@@ -469,11 +471,24 @@ def _logged_cancel(traced: tracing.Question) -> Iterator[None]:
         raise
 
 
+def _asker_name(token: str | None) -> str | None:
+    """The asker's name for the prompt; None when it cannot be read (the answer goes on without it)."""
+    if not token:
+        return None
+    try:
+        name, _ = innohassle_client.my_name_and_email(token)
+    except (httpx.HTTPError, innohassle_client.ServiceError, ValueError):
+        return None
+    return name[:100] if name else None
+
+
 async def _run(
     query: str, chat_id: str, user: UserTokenData, events: asyncio.Queue | None = None, decision: AskDecision | None = None,
     *, attachment_manifest: tuple[dict, ...] = (), current_attachment_ids: tuple[str, ...] = (),
 ) -> Answered | Waiting:
-    verified_groups = await asyncio.to_thread(groups.website_groups, user.token.get_secret_value() if user.token else None)
+    token = user.token.get_secret_value() if user.token else None
+    verified_groups, asker_name = await asyncio.gather(
+        asyncio.to_thread(groups.website_groups, token), asyncio.to_thread(_asker_name, token))
     allowed = await asyncio.to_thread(groups.website_chat_ids, verified_groups)
     # All memberships grant source access; never guess a single timetable group.
     group = verified_groups[0] if len(verified_groups) == 1 else None
@@ -506,6 +521,7 @@ async def _run(
         innohassle_token=user.token,  # the site's user: external MCP account actions and local calendar approval
         innohassle_id=user.innohassle_id,  # their AI Calendar (agent/calendar_tools.py)
         innohassle_email=user.email,  # leave_feedback's contact field
+        asker_name=asker_name,  # the system prompt's name line
         sport_token=user.sport_token,  # their sport through MCP, when the site sent their separate Sport token
         attachment_chat_id=chat_id,
         attachments=attachment_manifest,

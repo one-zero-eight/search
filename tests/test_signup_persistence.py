@@ -352,7 +352,6 @@ def test_http_read_offer_click_history_next_turn_without_click_model(stored, mon
 
     from fastapi.testclient import TestClient
 
-    from catix.agent import schedule_tools
     from catix.api import ask
     from catix.api.app import app
     from catix.innohassle import token
@@ -391,10 +390,7 @@ def test_http_read_offer_click_history_next_turn_without_click_model(stored, mon
         assert payload['name'] == 'sport_sport_checkin'
         writes.append(payload)
         return {'done': True, 'training_id': 7, 'signed_up': True}
-    async def agenda(*a):
-        return AGENDA
     monkeypatch.setattr(signup.mcp_client, 'request', request)
-    monkeypatch.setattr(schedule_tools, 'aread_my_schedule', agenda)
     client = TestClient(app)
     auth = {'Authorization': 'Bearer fresh-ih', 'X-Sport-Token': 'fresh-sport'}
     response = client.post('/ask/stream' if streamed else '/ask/', headers=auth,
@@ -423,7 +419,6 @@ def test_http_read_offer_click_history_next_turn_without_click_model(stored, mon
 def test_concurrent_clicks_and_lost_outcomes_never_repeat_write(stored, monkeypatch, failure):
     from pydantic import SecretStr
 
-    from catix.agent import schedule_tools
     from catix.api import ask
     from catix.api.auth import UserTokenData
     chat_id, owner, offer, _ = stored
@@ -438,10 +433,7 @@ def test_concurrent_clicks_and_lost_outcomes_never_repeat_write(stored, monkeypa
         if failure == 'lost_write':
             raise TimeoutError('secret')
         return {'done': True, 'training_id': 7, 'signed_up': True}
-    async def agenda(*a):
-        return AGENDA
     monkeypatch.setattr(signup.mcp_client, 'request', request)
-    monkeypatch.setattr(schedule_tools, 'aread_my_schedule', agenda)
     if failure == 'lost_receipt':
         def lost(*a):
             raise ConnectionError('storage lost')
@@ -461,7 +453,8 @@ def test_real_graph_native_recommendation_to_click_with_replaced_credentials(sto
     from fastapi.testclient import TestClient
     from langchain_core.messages import AIMessage
 
-    from catix.agent import calendar_tools, core
+    from catix.agent import core
+    from catix.innohassle import agenda
     from catix.api import ask
     from catix.api.app import app
     from catix.innohassle import token
@@ -474,7 +467,7 @@ def test_real_graph_native_recommendation_to_click_with_replaced_credentials(sto
     monkeypatch.setattr(ask.groups, 'website_chat_ids', lambda *a: set())
     monkeypatch.setattr(ask.groups, 'website_groups', lambda *a: [])
     monkeypatch.setattr(ask.titles, 'name', lambda *a: 'Sport')
-    monkeypatch.setattr(calendar_tools, 'events_between', lambda *a: [])
+    monkeypatch.setattr(agenda, 'events_between', lambda *a: [])
     async def no_calendar(*a):
         return []
     monkeypatch.setattr(ask, 'calendar_offers', no_calendar)
@@ -487,7 +480,7 @@ def test_real_graph_native_recommendation_to_click_with_replaced_credentials(sto
             assert payload['arguments'] == {'date_from': DAY, 'date_to': DAY, 'sport': 'Basketball'}
             return {'range': [DAY, DAY], 'trainings': [{**TRAINING, 'checked_in': bool(writes)}]}
         if payload['name'] == 'account_get_my_schedule':
-            return {'range': [DAY, DAY], 'schedule': [], 'bookings': []}
+            return AGENDA
         assert payload['name'] == 'sport_sport_checkin'
         writes.append(payload)
         return {'done': True, 'training_id': 7, 'signed_up': True}

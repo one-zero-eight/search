@@ -98,7 +98,7 @@ def history() -> list[BaseMessage]:
         *turn(3, [READ]),
         *turn(4, [BOOKING]),
         *turn(5, [UNKNOWN]),
-        *turn(6, [("get_my_schedule", {}, json.dumps({"classes": ["y"] * 300})),
+        *turn(6, [("get_my_moodle", {}, json.dumps({"classes": ["y"] * 300})),
                   ("get_my_ai_calendar", {}, json.dumps({"events": []})),
                   ("read_chats", {"chat_id": 1}, "[]"),
                   ("get_my_moodle", {"kind": "deadlines"}, "{}")]),
@@ -147,8 +147,8 @@ def test_pruning_is_once_and_idempotent():
 
 def test_only_a_new_question_prunes_and_never_the_results_of_the_run_in_progress():
     messages = [*turn(1, [READ]), HumanMessage("вопрос 2", id="h2"),
-                AIMessage(content="", tool_calls=[call("get_my_schedule", "c2")], id="a2"),
-                ToolMessage(content="{}", tool_call_id="c2", name="get_my_schedule", id="t2")]
+                AIMessage(content="", tool_calls=[call("get_my_moodle", "c2")], id="a2"),
+                ToolMessage(content="{}", tool_call_id="c2", name="get_my_moodle", id="t2")]
     assert PruneOldToolResults().before_model({"messages": messages}, None) is None  # the last message is a tool result
     assert PruneOldToolResults().before_model({"messages": []}, None) is None
     asked = [*messages[:-1]]
@@ -162,8 +162,8 @@ def test_only_a_new_question_prunes_and_never_the_results_of_the_run_in_progress
 
 def test_a_call_that_cannot_be_matched_and_a_result_without_an_id_stay():
     orphan = ToolMessage(content=READ[2], tool_call_id="nobody", name="call_api_tool", id="orphan")
-    no_id = ToolMessage(content="{}", tool_call_id="c1-0", name="get_my_schedule")
-    messages = [HumanMessage("вопрос 1", id="h1"), AIMessage(content="", tool_calls=[call("get_my_schedule", "c1-0")], id="a1"),
+    no_id = ToolMessage(content="{}", tool_call_id="c1-0", name="get_my_moodle")
+    messages = [HumanMessage("вопрос 1", id="h1"), AIMessage(content="", tool_calls=[call("get_my_moodle", "c1-0")], id="a1"),
                 no_id, orphan, AIMessage(content="Ответ.", id="r1"), HumanMessage("вопрос 2", id="h2")]
     assert PruneOldToolResults.before_model(PruneOldToolResults(), {"messages": messages}, None) is None
 
@@ -279,7 +279,7 @@ def real_like_chat(questions: int, *, big: bool = True) -> list[BaseMessage]:
         if big and n == 8:
             results = [("search_api_tools", {"query": f"q{i}"}, "x" * 5400) for i in range(3)]
             results += [("call_api_tool", {"name": "rooms_get_free_rooms", "arguments": {}}, "y" * 2000) for _ in range(3)]
-            results += [("get_my_schedule", {}, "z" * 7200)]
+            results += [("get_my_moodle", {}, "z" * 7200)]
             messages += turn(n, results, "Вот что нашлось: " + "расписание " * 55)
         else:
             messages += turn(n, [docs_search("Автобус идёт от кампуса. " * 26 + "[m1]")], "Автобус идёт от кампуса. " * 24 + "[m1]")
@@ -287,7 +287,7 @@ def real_like_chat(questions: int, *, big: bool = True) -> list[BaseMessage]:
 
 
 def test_the_estimate_counts_tool_calls_and_results_and_the_floor_the_system_prompt_and_schemas():
-    result = ToolMessage(content="я" * 5000, tool_call_id="c", name="get_my_schedule")
+    result = ToolMessage(content="я" * 5000, tool_call_id="c", name="get_my_moodle")
     assert estimate_tokens([result]) >= 5000 / core.CHARS_PER_TOKEN
     calls = AIMessage(content="", tool_calls=[call("search", "c", queries=["мидтерм " * 200])])
     assert estimate_tokens([calls]) >= 1600 / core.CHARS_PER_TOKEN
@@ -390,7 +390,7 @@ def messy_history() -> list[BaseMessage]:
     """What the summarizer must not be sent: the catalogue, the schedule, an API read and a tool call with nothing said."""
     return [
         *turn(1, [docs_search("Отчёт поиска. " * 200)], "Автобус идёт от кампуса."),
-        *turn(2, [("search_api_tools", {"query": "rooms"}, "КАТАЛОГ " * 3000), ("get_my_schedule", {}, "РАСПИСАНИЕ " * 3000),
+        *turn(2, [("search_api_tools", {"query": "rooms"}, "КАТАЛОГ " * 3000), ("get_my_moodle", {}, "РАСПИСАНИЕ " * 3000),
                   READ[:2] + ("ВЫДАЧА " * 3000,)], "Вот ваше расписание."),
         *turn(3, [BOOKING], "Забронировано."),
         HumanMessage("и ещё один вопрос", id="h4"),
@@ -458,7 +458,7 @@ def test_when_the_summarizer_fails_the_question_goes_on_with_the_earlier_message
 
 def test_the_messages_kept_never_split_a_tool_call_from_its_results():
     """Four messages from the end would start at the second of two results: the call with both stays."""
-    history = [*turn(1, [docs_search()]), *turn(2, [("get_my_schedule", {}, "{}"), ("get_my_ai_calendar", {}, "{}")]), HumanMessage("новый", id="h3")]
+    history = [*turn(1, [docs_search()]), *turn(2, [("get_my_moodle", {}, "{}"), ("get_my_ai_calendar", {}, "{}")]), HumanMessage("новый", id="h3")]
     update = small_summarizer(Summarizer(error=connection())).before_model({"messages": history}, None)
     _, placeholder, *kept = update["messages"]
     assert isinstance(kept[0], AIMessage) and len(kept[0].tool_calls) == 2
@@ -474,5 +474,5 @@ def test_a_summary_that_works_replaces_the_earlier_messages_as_before():
 
 def test_nothing_is_summarized_in_the_middle_of_a_run():
     model = Summarizer()
-    history = [*messy_history()[:-1], HumanMessage("вопрос", id="hq"), AIMessage(content="", tool_calls=[call("get_my_schedule", "x")], id="ax")]
+    history = [*messy_history()[:-1], HumanMessage("вопрос", id="hq"), AIMessage(content="", tool_calls=[call("get_my_moodle", "x")], id="ax")]
     assert small_summarizer(model).before_model({"messages": history}, None) is None and not model.prompts

@@ -322,37 +322,40 @@ def test_real_api_decision_resumes_root_calendar_once(calendar, monkeypatch, dec
     assert len(calendar.writes) == (1 if decision == "approve" else 0)
 
 
-@pytest.mark.parametrize("site", [True, False])
-def test_personal_agenda_parallel_external_and_local_root_reads(calendar, monkeypatch, site):
-    from catix.agent import api_tools, calendar_tools
+def test_personal_agenda_parallel_external_and_local_root_reads(calendar, monkeypatch):
+    from catix.agent import api_tools
+    from catix.innohassle import agenda
     from threading import Barrier
 
     barrier, external, local = Barrier(2), [], []
     def request(name, arguments, *args, **kwargs):
         external.append((name, arguments))
         barrier.wait(timeout=5)
-        return {"schedule": [{"title": "Physics", "date": DAY.isoformat()}], "bookings": []}
+        return agenda.merge_schedule([DAY.isoformat(), DAY.isoformat()],
+                                     {"range": [DAY.isoformat(), DAY.isoformat()],
+                                      "schedule": [{"title": "Physics", "date": DAY.isoformat()}], "bookings": []},
+                                     {"range": [DAY.isoformat(), DAY.isoformat()], "events": []})
     def events(key, start, end):
         local.append((key, start, end))
         barrier.wait(timeout=5)
         return [{"title": "Personal event"}]
     monkeypatch.setattr(api_tools.mcp_client, "request_sync", request)
     monkeypatch.setattr(personal_calendar, "telegram_key", lambda uid: "ih:u1" if uid == 42 else None)
-    monkeypatch.setattr(calendar_tools, "events_between", events)
+    monkeypatch.setattr(agenda, "events_between", events)
     period = {"date_from": DAY.isoformat(), "date_to": DAY.isoformat()}
-    name = "account_get_my_schedule" if site else "schedule_get_schedule"
+    name = "account_get_my_schedule"
     message = AIMessage(content="", tool_calls=[
         {"name": "call_api_tool", "args": {"name": name, "arguments": period}, "id": "external"},
         {"name": "get_my_ai_calendar", "args": period, "id": "local"},
     ])
     agent = build_agent(ScriptedModel(responses=[message, AIMessage(content="Physics; Personal event.")]), guardrail=False)
     config = {"configurable": {"thread_id": "agenda"}}
-    context = SITE if site else AgentContext(user_telegram_id=42, study_group="B26-CSE-01")
+    context = SITE
     out = agent.invoke({"messages": [HumanMessage("Что у меня завтра?")]}, config, context=context)
     assert not agent.get_state(config).interrupts
     assert local == [("ih:u1", DAY, DAY)]
     assert external, [(m.name, m.content) for m in out["messages"] if isinstance(m, ToolMessage)]
-    assert external == [("call_tool", {"name": name, "arguments": period if site else {**period, "group": "B26-CSE-01"}})]
+    assert external == [("call_tool", {"name": name, "arguments": period})]
     results = [m for m in out["messages"] if isinstance(m, ToolMessage)]
     assert {m.name for m in results} == {"call_api_tool", "get_my_ai_calendar"}
     assert all("error" not in json.loads(str(m.content)) for m in results)

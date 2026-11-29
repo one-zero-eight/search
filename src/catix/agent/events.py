@@ -69,7 +69,7 @@ def _model():
 # not independent reminders. Discovery and unrelated account reads do not qualify.
 # Moodle deadlines are in the user's calendar through the extension's Moodle calendar sync.
 _CALENDAR_TOOLS = {
-    'get_my_schedule', 'get_my_ai_calendar', 'add_to_ai_calendar', 'update_ai_calendar', 'remove_from_ai_calendar',
+    'get_my_ai_calendar', 'add_to_ai_calendar', 'update_ai_calendar', 'remove_from_ai_calendar',
     'account_get_my_schedule', 'account_get_booking', 'account_cancel_booking',
     'schedule_get_schedule', 'sport_get_my_sport', 'sport_get_training', 'sport_get_sport_trainings', 'sport_sport_checkin',
     'rooms_get_free_rooms', 'rooms_book_room', 'music_get_available_windows', 'music_get_music_room_schedule',

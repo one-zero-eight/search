@@ -8,9 +8,8 @@ from datetime import date
 import httpx
 import pytest
 import redis
-from pydantic import SecretStr
 
-from catix import groups, userbot_config
+from catix import userbot_config
 from catix.common import cache
 from catix.innohassle import client as innohassle
 from catix.settings import settings
@@ -105,24 +104,6 @@ def test_inno_hassle_is_asked_once_for_every_process(monkeypatch, shared_cache):
     monkeypatch.setattr(settings, "innohassle_cache_ttl", 0)
     innohassle.scenes(), innohassle.scenes()
     assert len(asked) == 4, "a TTL of 0 is no cache"
-
-
-def test_the_group_of_a_telegram_id_is_kept_longer_than_a_miss(monkeypatch, shared_cache):
-    monkeypatch.setattr(settings, "innohassle_groups", True)
-    monkeypatch.setattr(settings, "innohassle_service_token", SecretStr("service"))
-    known = {1: "b26-cse-01", 2: None}
-    asked: list[int] = []
-
-    def lookup(telegram_id):
-        asked.append(telegram_id)
-        return known[telegram_id]
-
-    monkeypatch.setattr(innohassle, "study_group_by_telegram_id", lookup)
-    assert groups.auto_group(1) == groups.auto_group(1) == "B26-CSE-01"
-    assert groups.auto_group(2) is None and groups.auto_group(2) is None
-    assert asked == [1, 2], "a miss is kept too"
-    assert shared_cache.ttl[cache.PREFIX + "group:tg:1"] == groups.AUTO_TTL
-    assert shared_cache.ttl[cache.PREFIX + "group:tg:2"] == groups.AUTO_MISS_TTL
 
 
 def test_a_change_of_listen_is_seen_at_once(monkeypatch):

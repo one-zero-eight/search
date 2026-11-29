@@ -23,7 +23,6 @@ from catix.agent.calendar_tools import CALENDAR_TOOLS
 from catix.agent.feedback_tools import FEEDBACK_TOOLS
 from catix.agent import moodle_tools
 from catix.agent.moodle_tools import MOODLE_TOOLS
-from catix.agent.schedule_tools import get_my_schedule
 from catix.agent.web_tools import WEB_TOOLS
 from catix.agent.sources import Collector
 from catix.common import dates
@@ -61,6 +60,8 @@ class AgentContext:
     innohassle_id: str | None = None
     # The asker's Innopolis email on the site (from their token): leave_feedback puts it in the form's contact field. None in the bots and the CLI.
     innohassle_email: str | None = None
+    # The asker's name from their InNoHassle profile (client.my_name_and_email), for the system prompt; None when unknown.
+    asker_name: str | None = None
     # The asker's InNoHassle Sport token, which the site sends with a question (api/auth.py verify_asker): shared API tools
     # read their sport and check them in through MCP. Never kept, never shown.
     sport_token: SecretStr | None = field(default=None, repr=False)
@@ -584,6 +585,5 @@ TOOLS = [
     *FEEDBACK_TOOLS,
     *ATTACHMENT_TOOLS,
     *MOODLE_TOOLS,
-    get_my_schedule,
     *WEB_TOOLS,
 ]

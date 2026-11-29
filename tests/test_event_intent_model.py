@@ -13,7 +13,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from pydantic import SecretStr
 
 from catix import attachments
-from catix.agent import api_tools, attachment_tools, core, schedule_tools
+from catix.agent import api_tools, attachment_tools, core
 from catix.agent.tools import AgentContext
 from catix.db import pg
 from catix.settings import settings
@@ -56,14 +56,6 @@ def routing(monkeypatch, mcp_http_protocol):
 
     monkeypatch.setattr(attachments, "image_page", image)
     monkeypatch.setattr(attachment_tools, "_inspect_image", lambda *args: (POSTER, False))
-
-    def agenda(runtime, date_from=None, date_to=None):
-        return {"range": [str(date_from), str(date_to or date_from)], "timezone": "Europe/Moscow",
-                "events": [], "total": 0, "complete": True, "truncated": False, "not_read": [],
-                "sources": {"ai_calendar": {"status": "complete", "truncated": False},
-                            "innohassle": {"status": "complete", "truncated": False}}}
-
-    monkeypatch.setattr(schedule_tools, "read_my_schedule", agenda)
     def run(question, with_image=True):
         info = {"id": FILE_ID, "filename": "image.png", "media_type": "image/png", "size_bytes": 100, "pages": 1}
         context = AgentContext(innohassle_id="synthetic-owner", innohassle_token=SecretStr("synthetic-not-real"),

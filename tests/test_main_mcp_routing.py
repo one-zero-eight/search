@@ -85,6 +85,7 @@ def test_api_identifiers_cannot_resurrect_old_citations():
 @pytest.mark.parametrize("kind", ["schedule", "bot_calendar"])
 def test_empty_calendar_read_in_full_graph(mcp_http_protocol, monkeypatch, kind):
     from catix.agent import calendar_tools
+    from catix.innohassle import agenda
     from catix.innohassle import client
 
     day, group = "2026-11-08", "B26-CSE-01"
@@ -100,7 +101,7 @@ def test_empty_calendar_read_in_full_graph(mcp_http_protocol, monkeypatch, kind)
         empty_key = "classes"
     else:
         monkeypatch.setattr(calendar_tools.personal_calendar, "telegram_key", lambda uid: "account:bot")
-        monkeypatch.setattr(calendar_tools, "events_between", lambda key, start, end: [])
+        monkeypatch.setattr(agenda, "events_between", lambda key, start, end: [])
         direct = call("get_my_ai_calendar", {"date_from": day, "date_to": day}, "r1")
         answer = "В личном календаре событий нет."
         empty_key = "events"
@@ -115,6 +116,7 @@ def test_empty_calendar_read_in_full_graph(mcp_http_protocol, monkeypatch, kind)
 def test_web_ai_calendar_is_read_without_mcp(monkeypatch, empty):
     from pydantic import SecretStr
     from catix.agent import calendar_tools
+    from catix.innohassle import agenda
     from catix.innohassle import mcp_server
 
     owners, reads = [], []
@@ -122,7 +124,7 @@ def test_web_ai_calendar_is_read_without_mcp(monkeypatch, empty):
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
 
     monkeypatch.setattr(calendar_tools.personal_calendar, "account_key", lambda uid, *a: owners.append(uid) or "ih:u1")
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a: reads.append(a) or events)
+    monkeypatch.setattr(agenda, "events_between", lambda *a: reads.append(a) or events)
     def no_mcp(*args, **kwargs):
         pytest.fail("Local calendar reads must not consult or call MCP")
 
@@ -142,10 +144,11 @@ def test_web_ai_calendar_is_read_without_mcp(monkeypatch, empty):
 
 def test_bot_reads_known_group_and_linked_calendar_on_the_supervisor(public_read, monkeypatch):
     from catix.agent import calendar_tools
+    from catix.innohassle import agenda
 
     identities, reads = [], []
     monkeypatch.setattr(calendar_tools.personal_calendar, "telegram_key", lambda uid: identities.append(uid) or "account:bot")
-    monkeypatch.setattr(calendar_tools, "events_between", lambda key, start, end: reads.append((key, start, end)) or [{"title": "Study meeting"}])
+    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: reads.append((key, start, end)) or [{"title": "Study meeting"}])
     day = "2026-11-08"
     parallel = AIMessage(content="", tool_calls=[
         {"name": "call_api_tool", "args": {"name": "schedule_get_schedule", "arguments": {"date_from": day, "date_to": day}}, "id": "r1"},

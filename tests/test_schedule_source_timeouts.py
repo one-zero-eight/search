@@ -7,10 +7,24 @@ import httpx
 import pytest
 from icalendar import Calendar, Event
 
-from catix.innohassle import client as backend, mcp_server
+from catix.innohassle import agenda, client as backend, mcp_server
 from catix.innohassle import sport
 from catix.settings import settings
 from tests.mcp_native_helpers import call, connection
+
+
+@pytest.fixture(autouse=True)
+def empty_ai_calendar(monkeypatch):
+    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: [])
+
+
+def schedule(result):
+    return [e for e in result["events"] if e["source"] == "innohassle" and "booking_id" not in e]
+
+
+def bookings(result):
+    return [e for e in result["events"] if e["source"] == "innohassle" and "booking_id" in e]
+
 
 TOKEN = "synthetic-schedule-timeout-token"
 DAY = "2026-11-09"
@@ -89,9 +103,10 @@ def test_schedule_feed_timeout_preserves_other_sources_and_emits_safe_code(sourc
     sources["fail"].add("/schedule/v0/users/me/sport.ics")
     caplog.set_level(logging.WARNING)
     result = invoke(remote, generic)
-    assert {row["kind"] for row in result["schedule"]} == {"class", "event"}
-    assert result["not_read"] == [f"sport: InNoHassle did not answer (ReadTimeout)"]
-    assert result["source_errors"] == {"sport": "upstream_timeout"}
+    assert {row["kind"] for row in schedule(result)} == {"class", "event"}
+    assert result["not_read"] == ["innohassle: sport: InNoHassle did not answer (ReadTimeout)",
+                                  "innohassle: sport: upstream_timeout"]
+    assert result["source_errors"] == {"innohassle.sport": "upstream_timeout"}
     assert SECRET not in str(result) and SECRET not in caplog.text
     assert sum(r.url.path == "/schedule/v0/users/me/sport.ics" for r in sources["requests"]) == 1
 
@@ -99,8 +114,8 @@ def test_schedule_feed_timeout_preserves_other_sources_and_emits_safe_code(sourc
 def test_class_feed_timeout_keeps_other_class_aliases(sources):
     sources["fail"].add("/schedule/v0/core.ics")
     result = invoke()
-    assert {row["title"] for row in result["schedule"]} == {"Sport", "Event", "Lab"}
-    assert result["source_errors"] == {"class": "upstream_timeout"}
+    assert {row["title"] for row in schedule(result)} == {"Sport", "Event", "Lab"}
+    assert result["source_errors"] == {"innohassle.class": "upstream_timeout"}
     assert SECRET not in str(result)
     assert sum(r.url.path == "/schedule/v0/core.ics" for r in sources["requests"]) == 1
 
@@ -108,8 +123,8 @@ def test_class_feed_timeout_keeps_other_class_aliases(sources):
 def test_class_selection_timeout_is_class_source_error_and_keeps_independent_feeds(sources):
     sources["fail"].add("/schedule/v0/users/me")
     result = invoke()
-    assert {row["kind"] for row in result["schedule"]} == {"sport", "event"}
-    assert result["source_errors"] == {"class": "upstream_timeout"}
+    assert {row["kind"] for row in schedule(result)} == {"sport", "event"}
+    assert result["source_errors"] == {"innohassle.class": "upstream_timeout"}
     assert not any(r.url.path.endswith(".ics") and "core.ics" in r.url.path for r in sources["requests"])
 
 
@@ -127,10 +142,10 @@ def test_booking_timeout_keeps_other_booking_branch_and_class_calendars(sources,
             "time_end": f"{DAY}T13:00:00+03:00"}]
     sources["booking_fail"].add(path)
     result = invoke()
-    assert {row["kind"] for row in result["schedule"]} == {"class", "sport", "event"}
-    assert len(result["bookings"]) == 1
-    assert result["bookings"][0]["service"] == ("room" if remaining == "rooms" else "music_room")
-    assert result["source_errors"] == {component: "upstream_timeout"}
+    assert {row["kind"] for row in schedule(result)} == {"class", "sport", "event"}
+    assert len(bookings(result)) == 1
+    assert bookings(result)[0]["service"] == ("room" if remaining == "rooms" else "music_room")
+    assert result["source_errors"] == {f"innohassle.{component}": "upstream_timeout"}
     assert sum(r.url.path == path for r in sources["requests"]) == 1
     assert any(r.url.path == path_other for r in sources["requests"])
 
@@ -138,29 +153,27 @@ def test_booking_timeout_keeps_other_booking_branch_and_class_calendars(sources,
 def test_empty_success_has_no_source_errors(sources):
     sources["feeds"] = {key: feed("") for key in sources["feeds"]}
     result = invoke()
-    assert result["schedule"] == [] and result["bookings"] == []
-    assert "source_errors" not in result and "not_read" not in result
+    assert schedule(result) == [] and bookings(result) == []
+    assert result["source_errors"] == {} and result["not_read"] == []
 
 
-def test_native_partial_schedule_merges_with_local_events_as_incomplete(sources):
-    from catix.agent.schedule_tools import merge_schedule
-
+def test_native_partial_schedule_merges_with_local_events_as_incomplete(sources, monkeypatch):
+    local = [{"title": "Local event", "starts_at": f"{DAY}T15:00:00+03:00", "ends_at": f"{DAY}T16:00:00+03:00"}]
+    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: local)
     sources["fail"].add("/schedule/v0/users/me/sport.ics")
-    partial = invoke()
-    local = {"range": [DAY, DAY], "events": [{
-        "title": "Local event", "starts_at": f"{DAY}T15:00:00+03:00", "ends_at": f"{DAY}T16:00:00+03:00"}]}
-    merged = merge_schedule([DAY, DAY], partial, local)
+    merged = invoke()
     assert merged["complete"] is False
     assert merged["source_errors"] == {"innohassle.sport": "upstream_timeout"}
     assert {event["title"] for event in merged["events"]} >= {"Local event", "Core", "Lab", "Event"}
-    assert any(item.startswith("sport:") for item in partial["not_read"])
+    assert {event["source"] for event in merged["events"] if event["title"] == "Local event"} == {"ai_calendar"}
+    assert any(item.startswith("innohassle: sport:") for item in merged["not_read"])
 
 
 def test_non_timeout_control_has_no_timeout_code(sources, caplog):
     sources["responses"]["/schedule/v0/users/me/sport.ics"] = httpx.Response(503, json={"detail": SECRET})
     caplog.set_level(logging.WARNING)
     result = invoke()
-    assert "source_errors" not in result
+    assert result["source_errors"] == {}
     assert "Schedule source timed out" not in caplog.text
 
 
@@ -174,7 +187,7 @@ def training_row(training_id=51, *, checked_in=True, **overrides):
 def test_direct_sport_uses_request_credential_exact_bounds_and_checked_in_only(sources, remote, generic):
     sources["trainings"] = [training_row(), training_row(52, checked_in=False)]
     result = invoke(remote, generic, SPORT_TOKEN)
-    sport_rows = [row for row in result["schedule"] if row["kind"] == "sport"]
+    sport_rows = [row for row in schedule(result) if row["kind"] == "sport"]
     assert len(sport_rows) == 1 and sport_rows[0]["title"] == "Swimming"
     assert sport_rows[0]["calendar_uid"] == "51"
     assert sport_rows[0]["starts_at"] == f"{DAY}T08:00:00+03:00"
@@ -184,12 +197,12 @@ def test_direct_sport_uses_request_credential_exact_bounds_and_checked_in_only(s
     assert dict(requests[0].url.params) == {"start": f"{DAY}T00:00:00+03:00", "end": "2026-11-10T00:00:00+03:00"}
     assert not any(r.url.path.endswith("sport.ics") for r in sources["requests"])
     assert SPORT_TOKEN not in str(result)
-    assert "not_read" not in result
+    assert result["not_read"] == []
 
 
 def test_missing_sport_token_keeps_existing_personal_feed_without_acquiring_identity(sources):
     result = invoke()
-    assert any(row["kind"] == "sport" and row["title"] == "Sport" for row in result["schedule"])
+    assert any(row["kind"] == "sport" and row["title"] == "Sport" for row in schedule(result))
     assert sum(r.url.path.endswith("sport.ics") for r in sources["requests"]) == 1
     assert not any(r.url.path == "/users/me/schedule" or "accounts" in r.url.path for r in sources["requests"])
 
@@ -201,10 +214,10 @@ def test_direct_sport_timeout_is_partial_without_retry_or_ics_fallback(sources, 
         "outlook_booking_id": "room-id", "room_id": "314", "title": "Study",
         "start": f"{DAY}T14:00:00+03:00", "end": f"{DAY}T15:00:00+03:00"}]
     result = invoke(remote, generic, SPORT_TOKEN)
-    assert {row["kind"] for row in result["schedule"]} == {"class", "event"}
-    assert result["bookings"][0]["booking_id"] == "room-id"
-    assert result["source_errors"] == {"sport": "upstream_timeout"}
-    assert any(value.startswith("sport:") for value in result["not_read"])
+    assert {row["kind"] for row in schedule(result)} == {"class", "event"}
+    assert bookings(result)[0]["booking_id"] == "room-id"
+    assert result["source_errors"] == {"innohassle.sport": "upstream_timeout"}
+    assert any(value.startswith("innohassle: sport:") for value in result["not_read"])
     assert sum(r.url.path == "/users/me/schedule" for r in sources["requests"]) == 1
     assert not any(r.url.path.endswith("sport.ics") for r in sources["requests"])
     assert SECRET not in str(result) and SPORT_TOKEN not in str(result)
@@ -218,7 +231,7 @@ def test_direct_sport_overlap_and_inclusive_all_day_end(sources):
         training_row(53, is_all_day=True, start="2026-11-08T00:00:00+03:00", end="2026-11-08T00:00:00+03:00"),
     ]
     result = invoke(sport_token=SPORT_TOKEN)
-    rows = {row["calendar_uid"]: row for row in result["schedule"] if row["kind"] == "sport"}
+    rows = {row["calendar_uid"]: row for row in schedule(result) if row["kind"] == "sport"}
     assert set(rows) == {"51", "52"}
     assert rows["51"]["starts_at"] == "2026-11-08T23:30:00+03:00"
     assert rows["51"]["ends_at"] == f"{DAY}T00:30:00+03:00"
@@ -236,13 +249,10 @@ def test_direct_sport_overlap_and_inclusive_all_day_end(sources):
 def test_invalid_direct_sport_data_never_proves_empty_or_complete(sources, bad):
     sources["trainings"] = bad
     result = invoke(sport_token=SPORT_TOKEN)
-    assert any(value.startswith("sport: unreadable calendar:") for value in result["not_read"])
-    assert {row["kind"] for row in result["schedule"]} == {"class", "event"}
+    assert any(value.startswith("innohassle: sport: unreadable calendar:") for value in result["not_read"])
+    assert {row["kind"] for row in schedule(result)} == {"class", "event"}
     assert not any(r.url.path.endswith("sport.ics") for r in sources["requests"])
-    from catix.agent.schedule_tools import merge_schedule
-
-    merged = merge_schedule([DAY, DAY], result, {"range": [DAY, DAY], "events": []})
-    assert merged["complete"] is False
+    assert result["complete"] is False
 
 
 def test_native_agenda_credential_dependencies_are_not_model_arguments():
@@ -257,9 +267,9 @@ def test_native_agenda_credential_dependencies_are_not_model_arguments():
 def test_direct_sport_service_failure_keeps_other_sources_without_fallback(sources, status):
     sources["responses"]["/users/me/schedule"] = httpx.Response(status, json={"detail": SECRET})
     result = invoke(sport_token=SPORT_TOKEN)
-    assert {row["kind"] for row in result["schedule"]} == {"class", "event"}
-    assert any(value.startswith(f"sport: {status}:") for value in result["not_read"])
-    assert "source_errors" not in result
+    assert {row["kind"] for row in schedule(result)} == {"class", "event"}
+    assert any(value.startswith(f"innohassle: sport: {status}:") for value in result["not_read"])
+    assert result["source_errors"] == {}
     assert not any(r.url.path.endswith("sport.ics") for r in sources["requests"])
 
 

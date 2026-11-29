@@ -214,7 +214,7 @@ def _instructor(description: str) -> str | None:
     return match.group(1).strip() if match else None
 
 
-@tool(**metadata(usage="The PUBLIC timetable of a study group, not the asker's selected streams or calendar; it may hold several English streams and cannot tell which is theirs. The asker's own agenda is the host tool get_my_schedule: use this only when a group timetable is asked for, or as a labelled partial fallback without sign-in. Omit group to use the trusted profile group, or pass a group the user named; if neither is known, ask."))
+@tool(**metadata(usage="The PUBLIC timetable of a study group, not the asker's selected streams or calendar; it may hold several English streams and cannot tell which is theirs. The asker's own agenda is account_get_my_schedule: use this only when a group timetable is asked for. Omit group to use the trusted profile group, or pass a group the user named; if neither is known, ask."))
 @result_boundary()
 def schedule_get_schedule(
     group: Annotated[str, Field(pattern="\\S")],

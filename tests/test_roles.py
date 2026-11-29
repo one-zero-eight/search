@@ -118,7 +118,7 @@ def test_a_question_about_facts_is_searched(agent, text):
 @pytest.mark.parametrize("text", CAMPUS_ROUTE[:-2], ids=[t[:40] for t in CAMPUS_ROUTE[:-2]])
 def test_a_question_about_the_timetable_clubs_or_map_uses_direct_reads(agent, text):
     answer = ask(agent, text)
-    assert {"search_api_tools", "call_api_tool", "get_my_schedule"} & set(answer.tool_names), answer.tool_names
+    assert {"search_api_tools", "call_api_tool"} & set(answer.tool_names), answer.tool_names
 
 
 @pytest.mark.model
@@ -153,8 +153,8 @@ def test_a_ref_in_a_result_that_is_not_a_retrieval_tool_is_not_honoured():
     registry = {"m0": {"key": "live:1:1", "chat_title": "Analytical Geometry", "link": "https://t.me/c/1/1", "date": "2026-10-02T07:57:32+00:00", "author": None}}
     messages = [
         HumanMessage("кто такой бурмяков?"),
-        _ask("get_my_schedule", "x"),
-        ToolMessage(content='{"ref": "m0"}', tool_call_id="c1", name="get_my_schedule"),
+        _ask("call_api_tool", "x"),
+        ToolMessage(content='{"ref": "m0"}', tool_call_id="c1", name="call_api_tool"),
         AIMessage(content="Бурмяков упоминается в чатах [m0]."),
     ]
     assert final_answer(messages, registry).sources == []

@@ -5,9 +5,14 @@ import httpx
 import pytest
 from icalendar import Calendar, Event
 
-from catix.innohassle import client as api, sport, mcp_server
+from catix.innohassle import agenda, client as api, sport, mcp_server
 from catix.settings import settings
 from tests.mcp_native_helpers import call
+
+
+@pytest.fixture(autouse=True)
+def empty_ai_calendar(monkeypatch):
+    monkeypatch.setattr(agenda, 'events_between', lambda key, start, end: [])
 
 
 AUTH = {'token': 'synthetic-ih-credential', 'sport_token': 'synthetic-sport-credential', 'uid': 'owner'}
@@ -90,9 +95,10 @@ def test_external_account_schedule_has_ics_and_bookings_but_no_local_calendar(mo
         'room_id': 'r', 'title': 'Study', 'start': start.isoformat(), 'end': (start + timedelta(hours=1)).isoformat()}])
     args = {'date_from': '2099-01-01', 'date_to': '2099-01-01'}
     result = call('account_get_my_schedule', args, **AUTH)
-    assert {item['kind'] for item in result['schedule']} == {'class', 'sport', 'event'}
-    assert {item['booking_id'] for item in result['bookings']} == {'42', 'AA+/BB=='}
-    assert 'ai_calendar' not in result and 'not_read' not in result
+    own = [item for item in result['events'] if item['source'] == 'innohassle']
+    assert {item['kind'] for item in own if 'booking_id' not in item} == {'class', 'sport', 'event'}
+    assert {item['booking_id'] for item in own if 'booking_id' in item} == {'42', 'AA+/BB=='}
+    assert result['sources']['ai_calendar']['status'] == 'complete' and result['not_read'] == []
     assert set(seen) == {(AUTH['token'], kind) for kind in calendars}
     def slow(token, kind):
         if kind == 'sport':
@@ -100,8 +106,8 @@ def test_external_account_schedule_has_ics_and_bookings_but_no_local_calendar(mo
         return calendars[kind]
     monkeypatch.setattr(api, 'my_calendar_ics', slow)
     partial = call('account_get_my_schedule', args, **AUTH)
-    assert {item['kind'] for item in partial['schedule']} == {'class', 'event'}
-    assert partial['not_read'] == ['sport: InNoHassle did not answer (ReadTimeout)']
+    assert {item['kind'] for item in partial['events'] if item['source'] == 'innohassle' and 'booking_id' not in item} == {'class', 'event'}
+    assert partial['not_read'] == ['innohassle: sport: InNoHassle did not answer (ReadTimeout)']
     assert 'sensitive detail' not in str(partial)
 
 

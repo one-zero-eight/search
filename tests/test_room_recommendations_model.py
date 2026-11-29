@@ -10,11 +10,11 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
-from catix.agent import api_tools, calendar_tools, core, roles
+from catix.agent import api_tools, core, roles
 from catix.innohassle import mcp_server
 from catix.settings import settings
 from catix.agent.tools import AgentContext
-from catix.innohassle import mcp_client
+from catix.innohassle import agenda, mcp_client
 
 DAY = "2026-11-10"
 ARGUMENTS = {"day": DAY, "time_from": "18:00", "time_to": "19:00"}
@@ -32,7 +32,9 @@ def services(monkeypatch):
                        "checked_at": "2026-11-09T12:00:00+03:00",
                        "free": [{"room_id": "r", "title": "Room", "capacity": 12}], "booked": ["busy"],
                        "unavailable": [{"room_id": "staff", "reason": "Staff only"}]},
-             "agenda": {"range": [DAY, DAY], "schedule": [], "bookings": []}, "local": [], "requests": []}
+             "agenda": agenda.merge_schedule([DAY, DAY], {"range": [DAY, DAY], "schedule": [], "bookings": []},
+                                             {"range": [DAY, DAY], "events": []}),
+             "local": [], "requests": []}
     def request(method, payload, token=None, **credentials):
         state["requests"].append(deepcopy(payload))
         assert method == "call_tool" and token == "synthetic-ih" and credentials == {}
@@ -42,7 +44,7 @@ def services(monkeypatch):
         assert payload == {"name": "account_get_my_schedule", "arguments": {"date_from": DAY, "date_to": DAY}}
         return deepcopy(state["agenda"])
     monkeypatch.setattr(mcp_client, "request_sync", request)
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a: deepcopy(state["local"]))
+    monkeypatch.setattr(agenda, "events_between", lambda *a: deepcopy(state["local"]))
     return state
 
 
@@ -99,11 +101,10 @@ def test_model_routes_generic_rooms_without_agenda(monkeypatch, services, case, 
 
     monkeypatch.setattr(api_tools.mcp_client, "request_sync", request)
     monkeypatch.setattr(api_tools.mcp_client, "request", arequest)
-    monkeypatch.setattr(calendar_tools, "events_between", local_events)
+    monkeypatch.setattr(agenda, "events_between", local_events)
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"get_my_schedule", "get_my_ai_calendar",
-                                                     "search_api_tools", "call_api_tool"}))
+    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"get_my_ai_calendar", "search_api_tools", "call_api_tool"}))
     model = ChatOpenAI(base_url=str(settings.llm_route), api_key=SecretStr("not-needed"), model=settings.llm_model,
                        max_completion_tokens=900, temperature=0, timeout=60, max_retries=0,
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})

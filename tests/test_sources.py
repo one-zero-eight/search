@@ -41,7 +41,7 @@ def db(sources_database, monkeypatch):
         return psycopg.connect(sources_database, row_factory=dict_row)
     monkeypatch.setattr(pg, "connection", connect)
     with connect() as conn:
-        conn.execute("TRUNCATE chats, userbot_dialogs, userbot_topics, userbot_listen, user_groups CASCADE")
+        conn.execute("TRUNCATE chats, userbot_dialogs, userbot_topics, userbot_listen CASCADE")
     return connect
 
 
@@ -171,13 +171,10 @@ def test_verification_is_fresh_fails_closed_and_never_uses_manual_or_telegram_gr
     add_chat(db, -20, "Own private", "B26", protected=True, history=True)
     add_chat(db, -30, "Other private", "B28", protected=True)
     add_chat(db, -40, "Protected all", protected=True)
-    groups.set_user_group("web:owner", "B28")
     assert len(client.get("/sources").json()["sources"]) == 2
     def unavailable(_):
         raise httpx.ConnectError("Upstream unavailable")
     monkeypatch.setattr(groups.innohassle, "my_student_groups", unavailable)
-    monkeypatch.setattr(groups, "auto_group", lambda _: pytest.fail("No Telegram fallback"))
-    monkeypatch.setattr(groups, "user_group", lambda _: pytest.fail("No manual fallback"))
     response = client.get("/sources?group_code=B28")
     assert response.status_code == 200
     assert response.json()["verified_groups"] == []
