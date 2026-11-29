@@ -169,7 +169,7 @@ def test_update_tool_replaces_owned_event_and_returns_persisted_values(calendar_
 
 @pytest.mark.parametrize("tool_name", ["add_to_ai_calendar", "update_ai_calendar"])
 @pytest.mark.parametrize("change", [
-    {"start_time": None}, {"title": "  "}, {"title": "x" * 301}, {"day": "2099-02-30"},
+    {"start_time": None, "end_day": "2099-11-21"}, {"title": "  "}, {"title": "x" * 301}, {"day": "2099-02-30"},
     {"end_time": "10:00"}, {"end_time": "09:00"}, {"start_time": "25:00"},
     {"all_day": True}, {"all_day": True, "start_time": None, "end_time": "11:00"},
     {"start_time": "10:00+02:00"},
@@ -188,6 +188,13 @@ def test_direct_tool_calls_validate_before_any_lookup_or_write(monkeypatch, tool
     args.update(change)
     result = getattr(tools, tool_name).func(runtime=runtime(user_telegram_id=42), **args)
     assert result["done"] is False and result["error"]
+
+
+def test_no_start_time_means_an_all_day_event():
+    from catix.agent.calendar_tools import AddToAiCalendarArgs
+
+    args = AddToAiCalendarArgs(title="Party", day="2099-11-20")
+    assert args.all_day is True and args.event_values()["all_day"] is True
 
 
 def test_calendar_read_preserves_raw_timestamps_and_all_day_flag():

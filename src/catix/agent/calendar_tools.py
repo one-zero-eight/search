@@ -150,8 +150,8 @@ class AddToAiCalendarArgs(BaseModel):
 
     title: str = Field(min_length=1, max_length=personal_calendar.MAX_TITLE_LENGTH)
     day: date = Field(description="YYYY-MM-DD in the local timezone.")
-    all_day: bool = Field(False, description="True only when the asker explicitly requests an all-day event.")
-    start_time: ClockTime | None = Field(None, description="Local HH:MM, required unless all_day is true.")
+    all_day: bool = Field(False, description="True for an all-day event; also implied when no start_time is given.")
+    start_time: ClockTime | None = Field(None, description="Local HH:MM. Omit when no time is known: the event is then all-day.")
     end_time: ClockTime | None = Field(None, description="Known local HH:MM on end_day (default day), after the start. Never invent it. Use proposed_duration_minutes=90 to offer a duration when the end is unknown.")
     end_day: date | None = Field(None, description="Optional explicit end date for an overnight timed event, YYYY-MM-DD; requires end_time. Omit for same-day events.")
     proposed_duration_minutes: Literal[90] | None = Field(None, description="Explicit proposal, not a source fact: use 90 for a new timed event whose end is unknown, unless the user wants to leave it unknown. Approval shows the proposed interval; rejection saves nothing. Cannot combine with end_time/end_day/all_day.")
@@ -176,8 +176,10 @@ class AddToAiCalendarArgs(BaseModel):
         if self.all_day:
             if self.start_time is not None or self.end_time is not None or self.end_day is not None:
                 raise ValueError("An all-day event must not specify start_time, end_time or end_day.")
+        elif self.start_time is None and self.end_time is None and self.end_day is None and self.proposed_duration_minutes is None:
+            self.all_day = True  # no time given: an all-day event
         elif self.start_time is None:
-            raise ValueError("Specify start_time, or explicitly request all_day=true.")
+            raise ValueError("end_time or end_day needs a start_time.")
         elif self.end_day is not None and self.end_time is None:
             raise ValueError("end_day requires an explicit end_time.")
         elif self.end_time is not None and datetime.combine(self.end_day or self.day, self.end_time) <= datetime.combine(self.day, self.start_time):
@@ -210,8 +212,8 @@ def add_to_ai_calendar(
     """Add one personal event to the asker's AI Calendar, not a booking or enrollment. The asker approves it before it runs.
     If no end is known, leave end_time unset and use proposed_duration_minutes=90 to offer a duration explicitly.
     Only approval saves that end; omitting the proposal leaves it unknown, including for old pending actions.
-    Never invent end_time yourself. start_time is required unless the asker explicitly wants an all-day event (all_day=true):
-    if they gave no time, ask them for it. No recurrence or notifications. A repeated title and start keeps the existing details."""
+    Never invent end_time yourself. If the asker gave no time, omit start_time: the event is then all-day. No recurrence or notifications.
+    A repeated title and start keeps the existing details."""
     try:
         args = AddToAiCalendarArgs(title=title, day=day, all_day=all_day, start_time=start_time, end_time=end_time, room=room,
                                    end_day=end_day, proposed_duration_minutes=proposed_duration_minutes)
@@ -242,7 +244,7 @@ def update_ai_calendar(
     proposed_duration_minutes: Literal[90] | None = None,
 ) -> dict:
     """Replace one owned AI Calendar event after approval. Read it first and pass every unchanged field too: omitted room
-    and end_time are cleared. start_time is required unless all_day is true. A material edit clears its old source
+    and end_time are cleared. Without start_time the event is all-day. A material edit clears its old source
     attribution. No booking, recurrence or notifications."""
     try:
         args = UpdateAiCalendarArgs(calendar_event_id=calendar_event_id, title=title, day=day, all_day=all_day,
