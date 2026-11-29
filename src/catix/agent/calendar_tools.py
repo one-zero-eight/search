@@ -115,6 +115,16 @@ class RemoveFromAiCalendarArgs(BaseModel):
         return values
 
 
+def _readable_error(error: ValidationError) -> str:
+    """What was wrong with the arguments, for the model: the fields and reasons, not pydantic's dump of the input."""
+    problems = []
+    for item in error.errors(include_url=False, include_context=False, include_input=False):
+        field = ".".join(str(part) for part in item["loc"])
+        message = item["msg"].removeprefix("Value error, ").rstrip(".")
+        problems.append(f"{field}: {message}" if field else message)
+    return "Invalid arguments, nothing was done: " + "; ".join(problems) + ". Fix them, or ask the user for what is missing."
+
+
 @tool(args_schema=RemoveFromAiCalendarArgs)
 def remove_from_ai_calendar(calendar_event_id: int, runtime: ToolRuntime) -> dict:
     """Remove one event from the asker's AI Calendar. The asker approves or declines it before it is done: call it as soon as
@@ -122,7 +132,7 @@ def remove_from_ai_calendar(calendar_event_id: int, runtime: ToolRuntime) -> dic
     try:
         calendar_event_id = RemoveFromAiCalendarArgs(calendar_event_id=calendar_event_id).calendar_event_id
     except ValidationError as e:
-        return {"done": False, "error": str(e)}
+        return {"done": False, "error": _readable_error(e)}
     key, why = _mutation_key(runtime)
     if key is None:
         return {"done": False, "error": why}
@@ -200,12 +210,13 @@ def add_to_ai_calendar(
     """Add one personal event to the asker's AI Calendar, not a booking or enrollment. The asker approves it before it runs.
     If no end is known, leave end_time unset and use proposed_duration_minutes=90 to offer a duration explicitly.
     Only approval saves that end; omitting the proposal leaves it unknown, including for old pending actions.
-    Never invent end_time yourself. No recurrence or notifications. A repeated title and start keeps the existing details."""
+    Never invent end_time yourself. start_time is required unless the asker explicitly wants an all-day event (all_day=true):
+    if they gave no time, ask them for it. No recurrence or notifications. A repeated title and start keeps the existing details."""
     try:
         args = AddToAiCalendarArgs(title=title, day=day, all_day=all_day, start_time=start_time, end_time=end_time, room=room,
                                    end_day=end_day, proposed_duration_minutes=proposed_duration_minutes)
     except ValidationError as e:
-        return {"done": False, "error": str(e)}
+        return {"done": False, "error": _readable_error(e)}
     key, why = _mutation_key(runtime)
     if key is None:
         return {"done": False, "error": why}
@@ -231,13 +242,14 @@ def update_ai_calendar(
     proposed_duration_minutes: Literal[90] | None = None,
 ) -> dict:
     """Replace one owned AI Calendar event after approval. Read it first and pass every unchanged field too: omitted room
-    and end_time are cleared. A material edit clears its old source attribution. No booking, recurrence or notifications."""
+    and end_time are cleared. start_time is required unless all_day is true. A material edit clears its old source
+    attribution. No booking, recurrence or notifications."""
     try:
         args = UpdateAiCalendarArgs(calendar_event_id=calendar_event_id, title=title, day=day, all_day=all_day,
                                     start_time=start_time, end_time=end_time, room=room, end_day=end_day,
                                     proposed_duration_minutes=proposed_duration_minutes)
     except ValidationError as e:
-        return {"done": False, "error": str(e)}
+        return {"done": False, "error": _readable_error(e)}
     key, why = _mutation_key(runtime)
     if key is None:
         return {"done": False, "error": why}
@@ -253,4 +265,6 @@ def update_ai_calendar(
 
 
 CALENDAR_TOOLS = [get_my_ai_calendar, remove_from_ai_calendar, add_to_ai_calendar, update_ai_calendar]
+for _tool in CALENDAR_TOOLS:
+    _tool.handle_validation_error = _readable_error
 
