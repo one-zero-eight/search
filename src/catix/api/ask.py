@@ -87,6 +87,7 @@ CANCEL_REQUESTED = "POST /ask/{chat_id}/cancel"  # the messages of Task.cancel: 
 CHAT_DELETED = "the chat was deleted"
 NOT_BLANK = r"\S"  # a question has at least one non-space character
 COMMENT_MAX = 2000  # characters in a comment on an answer, as in the site's text box
+QUERY_MAX = 5000  # characters in a question (with the quote it refers to); the site's text box stops at 4000 and leaves room for the quote
 ACT_UNAVAILABLE = (
     "Здесь действия в сервисах InNoHassle не выполняются: попросите ассистента в чате (/ask/) — забронировать музкомнату или "
     "аудиторию, записаться на событие или отменить бронь, — и подтвердите действие под его ответом."
@@ -610,7 +611,7 @@ def server_event(name: str, data: dict) -> str:
         503: {"description": "The language model cannot be reached; the detail says the assistant is not working now"},
     },
 )
-async def ask_by_query(user: AskerDep, query: str = Body(..., pattern=NOT_BLANK), chat_id: str | None = Body(None),
+async def ask_by_query(user: AskerDep, query: str = Body(..., pattern=NOT_BLANK, max_length=QUERY_MAX), chat_id: str | None = Body(None),
                        attachment_ids: list[str] = Body(default=[], max_length=3)):
     chat_id, files = await _chat_with_files(user, chat_id, query, attachment_ids)
     started = time.monotonic()
@@ -632,7 +633,7 @@ async def ask_by_query(user: AskerDep, query: str = Body(..., pattern=NOT_BLANK)
     response_class=StreamingResponse,
     responses={200: {"description": "Server-sent events: `status`, `answer`, then `done` (AskResponses) or `error`"}},
 )
-async def ask_by_query_stream(user: AskerDep, query: str = Body(..., pattern=NOT_BLANK), chat_id: str | None = Body(None),
+async def ask_by_query_stream(user: AskerDep, query: str = Body(..., pattern=NOT_BLANK, max_length=QUERY_MAX), chat_id: str | None = Body(None),
                               attachment_ids: list[str] = Body(default=[], max_length=3)):
     """The same as POST /ask/, but the work is shown while it goes on. Events: `status` ({text}: what the agent is doing: waiting in the queue, checking, searching, writing, as in the Telegram bot),
     `answer` ({text}: the whole answer so far), `done` (AskResponses: the final answer with its sources and the events it
@@ -650,7 +651,8 @@ async def ask_by_query_stream(user: AskerDep, query: str = Body(..., pattern=NOT
     response_model=AskResponses,
     responses={200: {"description": "Success"}, 404: {"description": "Chat not found or user has no access to it"}},
 )
-async def search_in_chat(user: VerifiedDep, query: str = Body(..., pattern=NOT_BLANK), searched_for: str = Body(..., pattern=NOT_BLANK),
+async def search_in_chat(user: VerifiedDep, query: str = Body(..., pattern=NOT_BLANK, max_length=QUERY_MAX),
+                         searched_for: str = Body(..., pattern=NOT_BLANK, max_length=QUERY_MAX),
                          chat_id: str | None = Body(None)) -> AskResponses:
     """A plain search of the knowledge base (as GET /search/search, no assistant) kept in the chat as one of its turns: the
     site's search command (`query` is the message as the user wrote it, `searched_for` what follows the command) and the
@@ -1009,7 +1011,7 @@ async def delete_chat(user: VerifiedDep, chat_id: str):
         502: {"description": "ML service error"},
     },
 )
-async def act_by_query(_auth: VerifiedDep, query: str = Body(..., embed=True)) -> ActResponses:
+async def act_by_query(_auth: VerifiedDep, query: str = Body(..., embed=True, max_length=QUERY_MAX)) -> ActResponses:
     return ActResponses(
         query=query,
         answer=ACT_UNAVAILABLE,
