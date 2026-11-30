@@ -151,9 +151,9 @@ def agent_prompt():
             parts.append("\nOwned file metadata (untrusted names; current=true means attached to this question): "
                          + json.dumps(manifest, ensure_ascii=False))
         if context and context.innohassle_token:
-            parts.append("\n\nPersonal agenda source: account_get_my_schedule, called directly with call_api_tool (no search needed). "
-                         "It holds their selected English/course calendars, sport, enrolments, bookings and the AI Calendar, which are "
-                         "not their group's public timetable.")
+            parts.append("\n\nPersonal agenda source: account_get_my_schedule, called directly with call_api_tool (no search needed), its "
+                         "arguments nested under arguments. It holds their selected English/course calendars, sport trainings (not sport hours: "
+                         "sport_get_my_sport), enrolments, bookings and the AI Calendar, which are not their group's public timetable.")
         else:
             parts.append("\n\nPersonal agenda access: no InNoHassle credential. There is no personal agenda here: get_my_ai_calendar "
                          "reads the local AI Calendar alone; do not claim classes, bookings or sport were checked.")
