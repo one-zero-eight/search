@@ -938,3 +938,23 @@ CREATE TABLE IF NOT EXISTS eduwiki_pages (
     redirect boolean NOT NULL DEFAULT false, deleted boolean NOT NULL DEFAULT false,
     timestamp timestamptz, wikitext text, fetched_at timestamptz
 );
+
+-- The academic calendar (КУГ, календарный учебный график) of every programme and year of study, parsed from the PDFs the eduwiki
+-- page AcademicCalendar links (docs/sources/academic_calendar.py); read by the agent's get_academic_calendar (db/academic_calendar.py).
+CREATE TABLE IF NOT EXISTS academic_calendar (
+    level text NOT NULL CHECK (level IN ('bachelor', 'master', 'phd')),
+    academic_year integer NOT NULL,        -- the first year: 2026 for 2026/2027
+    row_no integer NOT NULL,               -- № of the programme row in the КУГ
+    direction text NOT NULL,               -- '09.03.01 Информатика и вычислительная техника'
+    profile text NOT NULL,                 -- направленность (профиль); '' when the КУГ has no such column (PhD)
+    course smallint NOT NULL,              -- year of study, 1 for 'I'
+    first_day date NOT NULL,               -- Monday of week 1
+    periods jsonb NOT NULL,                -- [{"code","kind","name","from","to"}] by date, ISO dates
+    public_holidays date[] NOT NULL DEFAULT '{}',
+    file_url text NOT NULL,                -- the public Yandex Disk link from the eduwiki page
+    file_name text,
+    file_sha256 text NOT NULL,
+    file_modified timestamptz,
+    fetched_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (level, academic_year, row_no)
+);

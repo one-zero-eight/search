@@ -27,6 +27,7 @@ from catix.agent.web_tools import WEB_TOOLS
 from catix.agent.sources import Collector
 from catix.common import dates
 from catix import moodle_files
+from catix.db import academic_calendar
 from catix.db import rerank as joint_rerank
 from catix.db import store
 from catix.db import docs as doc_store
@@ -576,10 +577,44 @@ def read_wiki(page: str, runtime: ToolRuntime[AgentContext], clause: str | None 
     return collector.result(result, "read_wiki")
 
 
+class GetAcademicCalendarArgs(BaseModel):
+    group: str | None = Field(None, description="A study group the question names, like 'B26-DSAI-04'. Omit for the asker's own groups: they are known.")
+    date_from: date | None = Field(None, description="YYYY-MM-DD: the periods that end on or after it; default today.")
+    date_to: date | None = Field(None, description="YYYY-MM-DD inclusive: the periods that start on or before it; default a year after date_from.")
+
+
+@tool(args_schema=GetAcademicCalendarArgs)
+def get_academic_calendar(runtime: ToolRuntime[AgentContext], group: str | None = None, date_from: date | None = None,
+                          date_to: date | None = None) -> Command:
+    """The academic calendar (КУГ) of a study group's programme and year of study: when study, the exam sessions, the
+    vacations, practice and the final attestation are, and the public holidays."""
+    collector = Collector(runtime)
+    context = runtime.context
+    own = [*context.verified_study_groups] or ([context.study_group] if context.study_group else []) if context else []
+    if group and not (_named(group, runtime) or _norm(group) in {_norm(g) for g in own}):
+        return collector.result({"error": GROUP_UNKNOWN}, "get_academic_calendar")
+    groups = [group] if group else own
+    if not groups:
+        return collector.result({"error": GROUP_UNKNOWN}, "get_academic_calendar")
+    start = date_from or (context.asked_at if context else datetime.now(settings.tz)).date()
+    end = date_to or start + timedelta(days=365)
+    if end < start:
+        return collector.result({"error": "date_to is before date_from."}, "get_academic_calendar")
+    payload = academic_calendar.lookup(groups, start, end)
+    if "calendars" in payload:
+        hits = doc_store.page(academic_calendar.SOURCE_PAGE)
+        if hits:
+            payload = {"ref": collector.add_wiki(hits[0]), "document": hits[0].title, **payload}
+        else:
+            payload["source"] = academic_calendar.SOURCE_URL
+    return collector.result(payload, "get_academic_calendar")
+
+
 TOOLS = [
     search,
     read_chats,
     read_wiki,
+    get_academic_calendar,
     *API_TOOLS,
     *CALENDAR_TOOLS,
     *FEEDBACK_TOOLS,

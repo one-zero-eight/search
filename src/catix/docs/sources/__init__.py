@@ -4,6 +4,7 @@
     regulations.py  the documents the sites link (PDF, office files, archives): text, then documents under regulations/ by code
     rpd.py          course programmes (РПД) from the archives of sveden/education: documents under course-programmes/, by code only
     sites.py        the sites of the university and its services (its disclosure section sveden/ too): documents under sites/, their documents as regulations
+    academic_calendar.py  the КУГ PDFs the eduwiki page AcademicCalendar links: the periods of every programme and year (table academic_calendar)
     ocr_queue.py    the scans the sources queue for the OCR thread, and apart from it those too long for OCR;
                     `catix-docs regs queue` shows them, the run tells the admins when they grow
 
@@ -24,7 +25,7 @@ class Job:
     name: str
     every: timedelta  # how often it is asked
     run: Callable[[], int]  # brings what changed into Postgres; the number of changes
-    group: str  # the documents it changes (build.rebuild)
+    group: str | None  # the documents it changes (build.rebuild); None: it makes no documents
 
 
 # The modules are imported when a job runs, not here: they import each other, and a registry that imported them all at once
@@ -35,6 +36,12 @@ def _eduwiki() -> int:
     from catix.docs.sources import eduwiki
 
     return eduwiki.fetch([0])
+
+
+def _academic_calendar() -> int:
+    from catix.docs.sources import academic_calendar
+
+    return academic_calendar.fetch()
 
 
 def _rpd() -> int:
@@ -53,6 +60,7 @@ def _rpd_refresh() -> int:
 
 JOBS = [
     Job("eduwiki", timedelta(days=6), _eduwiki, "eduwiki"),
+    Job("academic-calendar", timedelta(days=1), _academic_calendar, None),
     Job("rpd", timedelta(hours=6), _rpd, "course-programmes"),
     Job("rpd-refresh", timedelta(days=7), _rpd_refresh, "course-programmes"),
 ]

@@ -362,7 +362,7 @@ def _this_run(messages: list[BaseMessage]) -> list[BaseMessage]:
     return messages[last_question + 1 :]
 
 
-RETRIEVAL_TOOLS = frozenset({"search", "read_chats", "read_wiki", "search_web", "read_web_page"})
+RETRIEVAL_TOOLS = frozenset({"search", "read_chats", "read_wiki", "get_academic_calendar", "search_web", "read_web_page"})
 RESULT_REF = re.compile(r'"ref"\s*:\s*"(m\d+)"')
 
 CITE_HINT = (
@@ -935,7 +935,7 @@ PRUNED_RESULT = "[earlier result removed; ask again if needed]"
 # The results a later question looks up afresh: once their question is answered they only take room. `call_api_tool` is one
 # unless it names an action (CONFIRMATION_TOOLS). What stays: the receipts of actions (done, or outcome unknown: the answer to
 # "did it work?" and the guard against doing it twice) and the files read for the user (the evidence of a follow-up).
-LOOKUP_RESULTS = frozenset({"search", "read_wiki", "read_chats", "search_web", "read_web_page", "search_api_tools",
+LOOKUP_RESULTS = frozenset({"search", "read_wiki", "get_academic_calendar", "read_chats", "search_web", "read_web_page", "search_api_tools",
                             "call_api_tool", "get_my_moodle"})
 
 

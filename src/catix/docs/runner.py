@@ -258,7 +258,7 @@ class Run:
                 continue
             asked[job.name] = now.isoformat(timespec="seconds")
             save_state(self.state)
-            if changed:
+            if changed and job.group:
                 self.dirty.add(job.group)
 
     # -- the crawl

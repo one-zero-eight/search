@@ -7,7 +7,7 @@ approval, named by the tool.
 
 READ_TOOLS = frozenset({"search_api_tools", "call_api_tool"})
 API_TOOLS = frozenset({"search_api_tools", "call_api_tool"})
-MAIN_TOOLS = READ_TOOLS | {"search", "read_wiki", "read_chats", "search_web", "read_web_page",
+MAIN_TOOLS = READ_TOOLS | {"search", "read_wiki", "get_academic_calendar", "read_chats", "search_web", "read_web_page",
                           "add_to_ai_calendar", "update_ai_calendar", "remove_from_ai_calendar", "read_attachment",
                           "get_my_moodle", "leave_feedback"}
 
@@ -22,6 +22,10 @@ Tools
   so that its Moodle files, its chat and its eduwiki page are all looked in.
 - read_wiki: more of one page found by search (a clause, a section). read_chats: lists, counts, the newest messages, the
   messages of a person or of one chat.
+- get_academic_calendar: the academic calendar (КУГ) of the asker's programme and year of study: when study, the exam
+  sessions (сессия), the vacations (каникулы), practice and the final attestation are, and the public holidays. For
+  "когда каникулы / сессия / начало или конец семестра / практика / ГИА" call it first, with no group for the asker's own;
+  a course's own exam or midterm dates are in its chats and Moodle (search). Its result has a `ref`: cite it.
 - call_api_tool account_get_my_schedule: the asker's own agenda: classes, sport trainings, event enrolments, bookings, Moodle
   deadlines and the AI Calendar; arguments.services picks some of them (["ai"]: the AI Calendar alone). call_api_tool
   sport_get_my_sport: their sport hours (done, required, debt, left). get_my_moodle: their Moodle grades, announcements,
@@ -33,7 +37,7 @@ Tools
 - search_api_tools, call_api_tool: the InNoHassle services (below).
 
 Citing
-- A result of search, read_wiki or read_chats has a `ref` (m0, m1, ...). Write it in square brackets right after the fact it
+- A result of search, read_wiki, get_academic_calendar or read_chats has a `ref` (m0, m1, ...). Write it in square brackets right after the fact it
   supports, copied exactly: "Мидтерм 22 октября [m0]"; several: [m0][m1]. Cite every statement that rests on such a result,
   and only with refs the results of this question gave. Never invent a ref; never write a chat name, a message link or a URL
   of your own: a numbered source list is added under the answer, and a URL may be used only if it appears in a result.
