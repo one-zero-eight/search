@@ -106,7 +106,7 @@ def collect(messages, answer, *, now=None):
             name = call['args'].get('name') if call['name'] == 'call_api_tool' else call['name']
             if not isinstance(name, str):
                 continue
-            if name in CONFIRMATION_TOOLS or name in {'add_to_ai_calendar', 'update_ai_calendar', 'remove_from_ai_calendar'}:
+            if name in CONFIRMATION_TOOLS or name in {'add_to_ai_calendar', 'update_ai_calendar', 'remove_from_ai_calendar', 'book_room'}:
                 candidates.clear()
                 continue
             if name in {'rooms_get_free_rooms', 'music_get_available_windows', 'sport_get_my_sport',

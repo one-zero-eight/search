@@ -38,6 +38,7 @@ from catix.agent.calendar_approval import LOCAL_CALENDAR_APPROVAL
 from catix.agent.calendar_tools import _mutation_key
 from catix.agent.feedback_tools import FEEDBACK_APPROVAL
 from catix.agent.form_tools import FORM_APPROVAL
+from catix.agent.room_tools import ROOM_TOOL
 from catix.agent.api_tools import API_APPROVAL
 from catix.agent.api_preflight import ApiPreflightMiddleware
 from catix.innohassle.mcp_access import CONFIRMATION_TOOLS, CREDENTIAL_MODES
@@ -700,7 +701,7 @@ class LocalCalendarAccessMiddleware(AgentMiddleware):
 
     @staticmethod
     def _without(request: ModelRequest) -> ModelRequest:
-        hidden = {**LOCAL_CALENDAR_APPROVAL, **FEEDBACK_APPROVAL, **FORM_APPROVAL} if _mutation_key(request.runtime)[0] is None else {}
+        hidden = {*LOCAL_CALENDAR_APPROVAL, *FEEDBACK_APPROVAL, *FORM_APPROVAL, ROOM_TOOL} if _mutation_key(request.runtime)[0] is None else set()
         # Shared API tools stay available on the site and in bots. Hidden writes are
         # also refused by each tool's runtime ownership guard if a model guesses a name.
         return request.override(tools=[t for t in request.tools if getattr(t, "name", None) not in hidden])
@@ -876,7 +877,7 @@ def _action_receipts(messages: list[BaseMessage]) -> list[dict]:
             target = call["args"].get("name")
             if not isinstance(target, str) or target not in CONFIRMATION_TOOLS:
                 continue
-        elif message.name not in LOCAL_CALENDAR_APPROVAL and message.name not in FEEDBACK_APPROVAL:
+        elif message.name not in LOCAL_CALENDAR_APPROVAL and message.name not in FEEDBACK_APPROVAL and message.name != ROOM_TOOL:
             continue
         try:
             data = json.loads(message.content)

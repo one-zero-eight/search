@@ -18,7 +18,7 @@ from fastmcp.dependencies import Depends
 from fastmcp.tools import tool
 from pydantic import AfterValidator, Field
 
-from catix.common.dates import ClockTime
+from catix.common.dates import ClockTime, next_start
 from catix.innohassle.identifiers import validate_outlook_id, validate_room_id
 from catix.innohassle.mcp_declarations import (
     invalid_arguments, metadata, optional_sport, require_account, require_innohassle, result_boundary,
@@ -342,11 +342,22 @@ def _bookings(token: str, start: date, end: date) -> tuple[list[dict], list[str]
     return (sorted(out, key=lambda b: (b["date"], b["time"])), problems, errors)
 
 
-def _future_span(day: date, time_from: time, time_to: time) -> str | None:
-    if _at(day, time_to) <= _at(day, time_from):
+OVERNIGHT = timedelta(hours=12)
+
+
+def _room_span(day: date, time_from: time, time_to: time) -> tuple[datetime, datetime]:
+    """A room interval: an end at or before the start ends the next day (19:00-01:00), if that is at most 12 hours."""
+    start, end = _at(day, time_from), _at(day, time_to)
+    if end <= start and _at(day + timedelta(days=1), time_to) - start <= OVERNIGHT:
+        end = _at(day + timedelta(days=1), time_to)
+    return start, end
+
+
+def _future_span(start: datetime, end: datetime) -> str | None:
+    if end <= start:
         return "time_to must be after time_from."
-    if _at(day, time_from) <= _now():
-        return "That time is already past: ask the asker for a time to come."
+    if start <= _now():
+        return "That time is already past: get a time to come from the user."
     return None
 
 
@@ -498,7 +509,7 @@ def _busy_rooms(bookings: list[dict], start: datetime, end: datetime) -> set[str
     return busy
 
 
-@tool(**metadata(usage="One exact interval: day, time_from, time_to (local HH:MM). If the user gave only a start, ask for the end or duration (on the site with request_details); never assume one hour or scan the day. A booking without a room named checks its interval here first. free = bookable by the asker at checked_at, booked = occupied, unavailable = access/time refusal with reasons; a failed check is not availability. Data may be cached; it reserves nothing and does not check the asker's calendar, so never say the room fits their schedule. A find/list/recommend request ends with these choices: do not call rooms_book_room unless the user asks to book."))
+@tool(**metadata(usage="One exact interval: time_from, time_to (local HH:MM), day optional. If the user gave only a start, ask for the end or duration (on the site with request_details); never assume one hour or scan the day. On the site a booking is book_room, not this. free = bookable by the asker at checked_at, booked = occupied, unavailable = access/time refusal with reasons; a failed check is not availability. Data may be cached; it reserves nothing and does not check the asker's calendar, so never say the room fits their schedule. A find/list/recommend request ends with these choices: do not call rooms_book_room unless the user asks to book."))
 @result_boundary()
 def rooms_get_free_rooms(
     time_from: ClockTime, time_to: ClockTime, day: date | None = None,
@@ -510,16 +521,16 @@ def rooms_get_free_rooms(
     Default for generic free/bookable room requests, including "find a room for me".
     Check room booking times, occupancy and the signed-in user's access, without reading their personal agenda.
     Returns free, booked and unavailable rooms with refusal reasons; does not create a booking or check calendar conflicts.
-    Missing day/start/end or duration: ask for all of them at once (on the site with the request_details form); never invent a duration from a start time alone.
+    No day named: omit day (the next such interval). An end before the start ends the next day (19:00-01:00, at most 12 hours). Only a missing start or end/duration is asked (on the site with the request_details form); never invent a duration from a start time alone.
     A find/list/recommend request is read-only, not permission to book. After this result, report choices and stop;
     do not call rooms_book_room or open approval unless the user explicitly requested booking.
     """
     from catix.innohassle import client as innohassle
 
-    day = day or _now().date()
-    if problem := _future_span(day, time_from, time_to):
+    day = day or next_start(time_from, _now())
+    start, end = _room_span(day, time_from, time_to)
+    if problem := _future_span(start, end):
         return {"error": problem}
-    start, end = (_at(day, time_from), _at(day, time_to))
     rooms = innohassle.bookable_rooms(token)
     bookings = innohassle.room_bookings(token, start, end)
     busy = _busy_rooms(bookings, start, end)
@@ -571,9 +582,9 @@ def rooms_book_room(
     """
     from catix.innohassle import client as innohassle
 
-    if problem := _future_span(day, time_from, time_to):
+    start, end = _room_span(day, time_from, time_to)
+    if problem := _future_span(start, end):
         return invalid_arguments(problem)
-    start, end = (_at(day, time_from), _at(day, time_to))
     try:
         allowed, why = innohassle.can_book_room(token, room_id, start, end)
         if not allowed:
@@ -587,7 +598,7 @@ def rooms_book_room(
     except (innohassle.ServiceError, httpx.HTTPError, ValueError, TypeError, KeyError):
         return {"done": False, "code": "availability_unverified",
                 "error": "Room availability could not be verified; nothing was booked."}
-    if problem := _future_span(day, time_from, time_to):
+    if problem := _future_span(start, end):
         return invalid_arguments(problem)
     try:
         booking = innohassle.book_room(token, room_id, title, start, end)
@@ -864,7 +875,7 @@ def music_book_music_room(
     """
     from catix.innohassle import client as innohassle
 
-    if problem := _future_span(day, time_from, time_to):
+    if problem := _future_span(_at(day, time_from), _at(day, time_to)):
         return invalid_arguments(problem)
     if time_from.minute % 30 or time_to.minute % 30:
         return invalid_arguments("Music Room bookings must start and end on the conservative local 30-minute grid.")

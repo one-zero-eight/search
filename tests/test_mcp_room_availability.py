@@ -271,3 +271,21 @@ def test_trace_booking_sends_required_empty_participants_without_extra_user_inpu
         "end": "2026-11-11T12:00:00+03:00", "participant_emails": [],
     }]
     assert [r.method for r in room_api["requests"]] == ["GET", "GET", "POST"]
+
+
+NIGHT = {"day": DAY, "time_from": "19:00", "time_to": "01:00"}
+NEXT_DAY_END = "2026-11-11T01:00:00+03:00"
+
+
+def test_an_end_before_the_start_ends_the_next_day(room_api):
+    assert not invoke(arguments=NIGHT).is_error
+    check = next(r for r in room_api["requests"] if r.url.path.endswith("/can-book"))
+    assert dict(check.url.params) == {"start": DAY + "T19:00:00+03:00", "end": NEXT_DAY_END}
+    assert invoke("rooms_book_room", {**NIGHT, "room_id": "r", "title": "Night"}).data["done"] is True
+    assert room_api["writes"][-1]["end"] == NEXT_DAY_END
+
+
+@pytest.mark.parametrize(("time_from", "day"), [("13:00", "2026-11-09"), ("10:00", "2026-11-10")])
+def test_no_day_means_the_next_such_interval(room_api, time_from, day):
+    data = invoke(arguments={"time_from": time_from, "time_to": "14:00" if time_from == "13:00" else "11:00"}).data
+    assert data["date"].startswith(day)

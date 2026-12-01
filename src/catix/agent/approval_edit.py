@@ -78,6 +78,12 @@ def fields(name: str, args: dict, prepared: dict | None = None) -> list[dict]:
             if field["options"]:
                 field["options"] = [{**option, "label": labels.get(key, {}).get(option["value"])} for option in field["options"]]
             result.append(field)
+    for key in (prepared or {}).get("editable") or []:
+        if all(field["name"] != key for field in result) and (field := schema_field(schema, key)) is not None:
+            field["value"] = "" if business.get(key) is None else str(business[key])
+            if field["options"]:
+                field["options"] = [{**option, "label": labels.get(key, {}).get(option["value"])} for option in field["options"]]
+            result.append(field)
     return result
 
 
@@ -94,7 +100,7 @@ def _number(text: str, kind: str | None):
         raise InvalidEdit("A number is expected.") from None
 
 
-def edit(name: str, args: dict, values: dict[str, str], schema: dict | None = None, missing=()) -> dict:
+def edit(name: str, args: dict, values: dict[str, str], schema: dict | None = None, missing=(), editable=()) -> dict:
     """The arguments of the tool call `name` with the user's `values`, validated; InvalidEdit when they do not hold."""
     target, business = target_and_args(name, args)
     if target == FORM_TOOL:
@@ -103,7 +109,7 @@ def edit(name: str, args: dict, values: dict[str, str], schema: dict | None = No
         except ValueError as error:
             raise InvalidEdit(str(error)) from None
     allowed = {key: kind for key, kind, _, _ in EDITABLE.get(target, ())}
-    for key in missing:
+    for key in [*missing, *editable]:
         if key not in allowed and (field := schema_field(schema or {}, key)) is not None:
             allowed[key] = field["kind"]
     for key in values:
@@ -153,7 +159,7 @@ def prepared_item(prepared: list[dict], name: str, args: dict) -> dict | None:
     return None
 
 
-def decision(name: str, args: dict, values: dict[str, str], schema: dict | None, missing=()) -> dict[str, Any]:
+def decision(name: str, args: dict, values: dict[str, str], schema: dict | None, missing=(), editable=()) -> dict[str, Any]:
     """The `edit` decision of one action."""
-    new = edit(name, args, values, schema, missing)
+    new = edit(name, args, values, schema, missing, editable)
     return {"type": "edit", "edited_action": {"name": name, "args": new}}

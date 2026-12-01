@@ -166,7 +166,7 @@ def _approval(interrupts, checkpoint: str, prepared: list[dict]) -> AskApproval:
             actions.append(AskAction(
                 name=name, target=target, args=shown,
                 fields=[AskField(**field) for field in
-                        approval_edit.fields(name, args, approval_edit.prepared_item(prepared, name, args))],
+                        approval_edit.fields(name, args, approval_edit.prepared_item(prepared, name, args) or request.get("prepared"))],
             ))
     return AskApproval(id=checkpoint, actions=actions)
 
@@ -194,7 +194,8 @@ def _decisions(found: list[dict], decision: str, edits: list[ActionEdit] | None 
             request = listed[n] if n < len(listed) else None
             if values is None and request and request["name"] == FORM_TOOL:
                 values = {}  # a form is checked whole: approve sends what it shows, its required fields filled
-            item = approval_edit.prepared_item(prepared, request["name"], request.get("args") or {}) if request else None
+            item = (approval_edit.prepared_item(prepared, request["name"], request.get("args") or {}) if request else None) \
+                or (request or {}).get("prepared")
             missing = (item or {}).get("missing") or []
             if values is None:
                 if missing:
@@ -204,7 +205,7 @@ def _decisions(found: list[dict], decision: str, edits: list[ActionEdit] | None 
             if request is None:
                 raise approval_edit.InvalidEdit("This action cannot be changed.")
             decisions.append(approval_edit.decision(request["name"], request.get("args") or {}, values,
-                                                    (item or {}).get("schema"), missing))
+                                                    (item or {}).get("schema"), missing, (item or {}).get("editable") or []))
         resume[i["id"]] = {"decisions": decisions}
     if changes:
         raise approval_edit.InvalidEdit("There is no such action to change.")

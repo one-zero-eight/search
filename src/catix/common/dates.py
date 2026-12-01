@@ -252,3 +252,9 @@ def found_dates(text: str, sent_at: datetime, now: datetime) -> list[tuple[str, 
         found.append((match.group(0), sent + timedelta(days=ahead)))
 
     return found
+
+
+def next_start(start: time, now: datetime) -> date:
+    """The day of the next interval that starts at `start`: today, or tomorrow once today's start has passed."""
+    today = now.date()
+    return today if datetime.combine(today, start, now.tzinfo) > now else today + timedelta(days=1)

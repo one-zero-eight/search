@@ -452,3 +452,20 @@ def test_pending_approval_survives_fresh_graph_and_preflight_outage(monkeypatch,
     assert writes == [{"name": TARGET, "arguments": arguments}]
     assert not fresh.get_state(CONFIG).interrupts
     assert [method for method, *_ in rpc] == ["search_tools"]
+
+
+def test_a_misnamed_argument_is_named_back_for_the_model_to_fix(monkeypatch, rpc):
+    monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
+    monkeypatch.setattr(core, "tool_call_token", lambda: None)
+    misnamed = {key: value for key, value in ARGUMENTS.items() if key != "room_id"} | {"title": "T", "room_number": "su-office"}
+    model = PlaceholderModel(responses=[
+        AIMessage(content="", tool_calls=[action(misnamed)]),
+        AIMessage(content="", tool_calls=[action({**ARGUMENTS, "title": "T"}, "repair")]),
+    ])
+    agent = core.build_agent(model, guardrail=False)
+    agent.invoke({"messages": [HumanMessage("Book SU office."), *discovery()]}, CONFIG, context=CONTEXT)
+    messages = agent.get_state(CONFIG).values["messages"]
+    error = next(m for m in messages if isinstance(m, ToolMessage) and m.tool_call_id == "write-1")
+    assert "room_number" in error.content and "room_id" in error.content and not error.artifact
+    assert model.bindings[-1]["tool_choice"] != "none"
+    assert agent.get_state(CONFIG).interrupts

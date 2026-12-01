@@ -86,6 +86,14 @@ def _validate(schema, arguments, *, form: bool = False) -> tuple[str, ...]:
     errors = list(validator(schema, format_checker=FormatChecker(), registry=Registry()).iter_errors(arguments))
     if not errors:
         return ()
+    unknown = sorted({key for error in errors if error.validator == "additionalProperties" and not error.path
+                      and isinstance(error.instance, dict)
+                      for key in error.instance if key not in ((error.schema or {}).get("properties") or {})})
+    if unknown:
+        raise PreflightError(
+            "Unknown arguments: " + ", ".join(unknown) + ". The operation takes: "
+            + ", ".join((schema.get("properties") or {}).keys()) + ". "
+            "Call it again with these names and the same values. No action was executed.")
     missing = sorted({field for error in errors if error.validator == "required"
                       and isinstance(error.validator_value, list) and isinstance(error.instance, dict)
                       for field in error.validator_value if field not in error.instance})
