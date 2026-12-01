@@ -34,9 +34,8 @@ def _settings(request: Req) -> dict:
     return PlanThinkingMiddleware()._with(request).model_settings
 
 
-@pytest.mark.parametrize("state", [{"answer_alone": False}, {"answer_alone": True}, {}], ids=["question", "small-talk", "no-screen"])
-def test_the_first_call_always_thinks_with_the_model_cards_sampling(state):
-    got = _settings(Req(QUESTION, state))
+def test_the_first_call_always_thinks_with_the_model_cards_sampling():
+    got = _settings(Req(QUESTION, {}))
     assert got["extra_body"]["chat_template_kwargs"] == {"enable_thinking": True}
     assert (got["temperature"], got["top_p"], got["presence_penalty"]) == (1.0, 0.95, 1.5)
     assert (got["extra_body"]["top_k"], got["extra_body"]["min_p"], got["extra_body"]["repetition_penalty"]) == (20, 0.0, 1.0)
@@ -46,7 +45,7 @@ def test_the_first_call_always_thinks_with_the_model_cards_sampling(state):
 
 
 def test_calls_after_results_and_terminal_hints_keep_thinking():
-    later = Req(REPORTED, {"answer_alone": False})
+    later = Req(REPORTED, {})
     for request in (later, later.override(messages=[*REPORTED, HumanMessage(core.FINAL_HINT)])):
         assert _settings(request)["extra_body"]["chat_template_kwargs"]["enable_thinking"] is True
 
@@ -56,7 +55,7 @@ def test_calls_after_results_and_terminal_hints_keep_thinking():
 def test_the_priority_keeps_the_thinking_of_the_plan():
     token = questions.PRIORITY.set(-5)
     try:
-        planned = PlanThinkingMiddleware()._with(Req(QUESTION, {"answer_alone": False}))
+        planned = PlanThinkingMiddleware()._with(Req(QUESTION, {}))
         extra = PriorityMiddleware._with(planned).model_settings["extra_body"]
     finally:
         questions.PRIORITY.reset(token)

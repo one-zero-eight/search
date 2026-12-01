@@ -80,7 +80,7 @@ def test_generic_sport_requests_do_not_filter_trainings_by_personal_calendar(mon
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})
     graph = core.build_agent(model, guardrail=False)
     config = {"configurable": {"thread_id": "generic-sport-" + str(question.isascii())}}
-    result = graph.invoke({"messages": [HumanMessage(question)], "answer_alone": False}, config, context=CONTEXT)
+    result = graph.invoke({"messages": [HumanMessage(question)]}, config, context=CONTEXT)
     calls = [call for message in result["messages"] if isinstance(message, AIMessage) for call in message.tool_calls]
     assert calls and all(call["name"] in {"search_api_tools", "call_api_tool"} for call in calls)
     assert all(call["args"].get("name") == "sport_get_sport_trainings" for call in calls if call["name"] == "call_api_tool")

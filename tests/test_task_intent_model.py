@@ -142,7 +142,7 @@ def intent_probe(monkeypatch, mcp_http_protocol, intent_token):
         graph = core.build_agent(guardrail=False)
         config = {"configurable": {"thread_id": "task-intent-" + uuid.uuid4().hex}, "callbacks": [boundary]}
         result = graph.invoke(
-            {"messages": [HumanMessage(question)], "answer_alone": False}, config, context=context,
+            {"messages": [HumanMessage(question)]}, config, context=context,
         )
         calls = [call for message in result["messages"] if isinstance(message, AIMessage) for call in message.tool_calls]
         pending = graph.get_state(config).interrupts

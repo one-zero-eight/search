@@ -446,6 +446,7 @@ CREATE TABLE IF NOT EXISTS api_answers (
     created_at   timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS api_answers_chat_idx ON api_answers (chat_id, id);
+UPDATE api_answers SET response = response - 'guardrail' WHERE response->>'guardrail' = 'small_talk';  -- the small talk label was removed
 -- A question whose answer waits for the user's decision on actions in InNoHassle (HumanInTheLoopMiddleware, api/ask.py): the
 -- checkpoint the agent paused at, which the decision resumes, and what the client got (AskResponses with its `approval`,
 -- and the interrupts with how many actions each). A new question drops it; an answer clears it.

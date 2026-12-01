@@ -19,6 +19,12 @@ from tests.helpers import ContainsAll
 
 SEARCH = {"name": "search", "args": {"queries": ["мидтерм итп"]}, "id": "call-1", "type": "tool_call"}
 TOOLS = [types.SimpleNamespace(name="search"), types.SimpleNamespace(name="read_chats")]
+# The reply of trace 69e6400b2e1438f664f53aab07c23947 ("Привет! Кто я?", `<tool_call>` banned): the user got it.
+BROKEN_MARKUP = (
+    "\n\nTo retrieve your profile information, I need to call the appropriate tool to fetch your account data.\n\n"
+    "Let me get your profile details:\n\n<call_api_tool>\n<parameter=name>\naccount_get_my_profile\n</parameter>\n"
+    "<parameter=arguments>\n{}\n</parameter>\n</function>\n</tool_call>"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -138,10 +144,17 @@ def test_a_chat_search_with_nothing_about_the_question_it_had_not_found_before_i
 
 
 
-def test_markup_on_a_call_without_tools_is_asked_again_with_why_it_was_not_made():
+@pytest.mark.parametrize(
+    "markup",
+    [
+        "<tool_call>\n<function=search>\n<parameter=queries>[\"мидтерм итп\"]</parameter>\n</function>\n</tool_call>",
+        BROKEN_MARKUP,
+    ],
+)
+def test_markup_on_a_call_without_tools_is_asked_again_with_why_it_was_not_made(markup):
     """Forced to report, the docs helper wrote a third read as text; asked the same again it wrote the same (the server's
     cache), and the report was TOOL_FAILURE_ANSWER. Its markup and the reason go after the conversation, the start stays."""
-    markup = AIMessage(content="<tool_call>\n<function=search>\n<parameter=queries>[\"мидтерм итп\"]</parameter>\n</function>\n</tool_call>")
+    markup = AIMessage(content=markup)
     report = AIMessage(content="Мидтерм в среду [m1].")
     seen = []
     before = Req(core.settings.agent_max_model_calls - 1)
@@ -150,6 +163,10 @@ def test_markup_on_a_call_without_tools_is_asked_again_with_why_it_was_not_made(
     assert seen[1].messages[: len(seen[0].messages)] == seen[0].messages and seen[1].tool_choice == "none"
     assert seen[1].messages[-2].content == markup.content
     assert_test(LLMTestCase(input="", actual_output=str(seen[1].messages[-1].content)), [ContainsAll(["was not made"], name="WhyNotMade")])
+
+    both_broken = lambda request: ModelResponse(result=[AIMessage(content=BROKEN_MARKUP)])  # noqa: E731
+    failed = RunGuardMiddleware().wrap_model_call(Req(core.settings.agent_max_model_calls - 1), both_broken)
+    assert failed.result[-1].content == core.TOOL_FAILURE_ANSWER
 
 
 def test_a_call_that_may_not_call_tools_may_not_start_the_markup_either(monkeypatch):
@@ -187,19 +204,6 @@ def test_a_call_carries_the_priority_of_its_question_with_the_models_extra_body(
         questions.PRIORITY.reset(token)
     assert seen[0].model_settings == seen[2].model_settings == {"logit_bias": {"1": -100}}
     assert seen[1].model_settings == {"logit_bias": {"1": -100}, "extra_body": {"chat_template_kwargs": {"enable_thinking": False}, "priority": -5}}
-
-
-def test_a_message_with_nothing_to_look_up_is_answered_without_tools(monkeypatch):
-    """Small talk disables tools without adding synthetic user instructions or a budget-exhaustion message."""
-
-    monkeypatch.setattr(core, "tool_call_token", lambda: 248058)
-    alone = Req(0)
-    alone.state = {"answer_alone": True}
-    seen = []
-    RunGuardMiddleware().wrap_model_call(alone, lambda request: seen.append(request) or ModelResponse(result=[AIMessage(content="Привет!")]))
-    assert seen[0].tool_choice == "none" and seen[0].messages == alone.messages and seen[0].model_settings == {"logit_bias": {"248058": -100}}
-    asked = Req(0)
-    assert RunGuardMiddleware()._final(asked).tool_choice is None
 
 
 def test_the_markup_token_is_asked_of_the_server_once_and_another_model_gets_no_ban(monkeypatch):

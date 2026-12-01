@@ -49,7 +49,7 @@ from catix.attachments import AttachmentInfo
 from catix.agent import events as calendar_events
 from catix.agent import approval_edit, titles, tracing
 from catix.agent.approval import DECLINED
-from catix.agent.core import SUPERVISOR_NAME, build_agent, final_answer
+from catix.agent.core import SUPERVISOR_NAME, TOOL_MARKUP, build_agent, final_answer
 from catix.agent.guardrail import pause_end_of, stopped_by
 from catix.agent.questions import QuestionQueue
 from catix.agent.tools import AgentContext
@@ -273,7 +273,7 @@ async def stream_agent(inputs: dict, config: dict, context: AgentContext, events
             call_text += chunk.text
             started = started or bool(call_text)
             text = partial_text(call_text)
-            if text and "<tool_call>" not in call_text:
+            if text and not TOOL_MARKUP.search(call_text):
                 if text != shown:
                     shown = text
                     await show_phase(WRITING)
@@ -570,7 +570,7 @@ async def _run(
     history = AnswerHistory(_history(result['messages']))
     history.calendar_origins = calendar_events.origins(result['messages'])
     history.signup_offers, history.signup_targets = signup.collect(result['messages'], cited.answer) if decision is None else ([], {})
-    history.guardrail = stopped_by(result["messages"][-1]) or ("small_talk" if result.get("answer_alone") else None)
+    history.guardrail = stopped_by(result["messages"][-1])
     history.paused_until = pause_end_of(result["messages"][-1])
     return cited.answer, cited.sources, history, traced.id, after.config["configurable"]["checkpoint_id"]
 

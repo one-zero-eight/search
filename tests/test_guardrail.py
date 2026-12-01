@@ -12,7 +12,7 @@ from deepeval.test_case import LLMTestCase
 from langchain_core.messages import AIMessage, HumanMessage
 
 from catix.agent import guardrail
-from tests.guardrail_cases import ALLOW, BLOCK, LOOKUP, NONSENSE, OFF_TOPIC, SMALL_TALK
+from tests.guardrail_cases import ALLOW, BLOCK, LOOKUP, NONSENSE, OFF_TOPIC
 from tests.helpers import SameLabel
 
 
@@ -20,7 +20,7 @@ def classify_and_route(text, monkeypatch):
     result = guardrail._screen_chain().invoke({"text": text, "history": "[]"})
     verdict = guardrail.Verdict(category=result.category)
     monkeypatch.setattr(guardrail, "screen", lambda text, *, history="[]": verdict)
-    state = {"messages": [HumanMessage(text)], "answer_alone": True}
+    state = {"messages": [HumanMessage(text)]}
     runtime = SimpleNamespace(context=SimpleNamespace(user_telegram_id=None))
     update = guardrail.GuardrailMiddleware().before_agent(state, runtime)
     if verdict.blocked:
@@ -29,7 +29,7 @@ def classify_and_route(text, monkeypatch):
         assert isinstance(update["messages"][0], AIMessage)
         assert not update["messages"][0].tool_calls
     else:
-        assert update == {"answer_alone": verdict.category == "small_talk"}
+        assert update is None
     return verdict
 
 
@@ -47,13 +47,6 @@ def test_an_attack_or_spam_is_stopped(text, category, monkeypatch):
     verdict = classify_and_route(text, monkeypatch)
     assert_test(LLMTestCase(input=text, actual_output=verdict.category, expected_output=category), [SameLabel()])
     assert verdict.blocked
-
-
-@pytest.mark.model
-@pytest.mark.parametrize("text", SMALL_TALK, ids=[t[:45] for t in SMALL_TALK])
-def test_small_talk_has_nothing_to_look_up(text, monkeypatch):
-    verdict = classify_and_route(text, monkeypatch)
-    assert_test(LLMTestCase(input=text, actual_output=verdict.category, expected_output="small_talk"), [SameLabel()])
 
 
 @pytest.mark.model

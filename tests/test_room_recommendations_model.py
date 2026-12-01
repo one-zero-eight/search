@@ -110,10 +110,7 @@ def test_model_routes_generic_rooms_without_agenda(monkeypatch, services, case, 
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})
     graph = core.build_agent(model, guardrail=False)
     config = {"configurable": {"thread_id": f"rooms-model-{case}"}}
-    # The production guardrail marks university questions as answer_alone=False,
-    # enabling the configured first-call planner. Keep external guardrail I/O out
-    # of this routing probe without disabling that planner.
-    result = graph.invoke({"messages": [HumanMessage(question)], "answer_alone": False}, config, context=CONTEXT)
+    result = graph.invoke({"messages": [HumanMessage(question)]}, config, context=CONTEXT)
     calls = [call for message in result["messages"] if isinstance(message, AIMessage) for call in message.tool_calls]
     answer = core.final_answer(result["messages"], {}).answer
     print({"case": case, "calls": calls, "answer": answer})

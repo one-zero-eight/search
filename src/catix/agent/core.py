@@ -294,9 +294,16 @@ EMPTY_FINAL_HINT = "Your reply was empty. Write your answer now as plain text, w
 
 # Qwen writes a tool call as text: <tool_call><function=NAME><parameter=KEY>VALUE</parameter></function></tool_call>.
 # The server normally turns that into a structured call, but now and then it returns the text as the message, and the
-# agent then takes it for the answer: a user saw the raw markup in Telegram.
+# agent then takes it for the answer: a user saw the raw markup in Telegram. It can also come without the `<tool_call>` opener.
 TOOL_CALL_RE = re.compile(r"<tool_call>\s*<function=([\w.\-]+)>(.*?)</function>\s*</tool_call>", re.S)
 PARAMETER_RE = re.compile(r"<parameter=([\w.\-]+)>\s*(.*?)\s*</parameter>", re.S)
+# Any piece of a tool call's markup in a reply's text. Besides Qwen's own format, the fragments the model writes when
+# `<tool_call>` is banned (_no_markup): "<call_api_tool>\n<parameter=name>…</parameter>\n</function>\n</tool_call>"
+# reached a user as the answer (small talk, "Привет! Кто я?").
+TOOL_MARKUP = re.compile(
+    r"</?tool_call>|<function=[\w.\-]+>|</function>|<parameter=[\w.\-]+>|</parameter>|</?(?:%s)>"
+    % "|".join(sorted((re.escape(t.name) for t in TOOLS), key=len, reverse=True))
+)
 TOOL_FAILURE_ANSWER = (
     "Не получилось обработать запрос. Попробуйте переформулировать вопрос или повторить его чуть позже."
 )
@@ -338,7 +345,7 @@ def tool_call_token() -> int | None:
 def _repair_text_tool_call(message: AIMessage, known_tools: set[str] | None = None) -> AIMessage | None:
     """A message with a tool call written as text becomes a message with a real tool call; None if it is fine."""
     text = message.text
-    if message.tool_calls or "<tool_call>" not in text:
+    if message.tool_calls or not TOOL_MARKUP.search(text):
         return None
     calls = parse_text_tool_calls(text, known_tools if known_tools is not None else {t.name for t in TOOLS})
     if not calls:
@@ -479,15 +486,14 @@ class RunGuardMiddleware(AgentMiddleware):
 
     - A tool call identical to an earlier one in the same run is not executed again; the model gets a hint instead.
     - A tool call the model wrote as text (`<tool_call>…`, a quirk of Qwen) is turned into a real one, or the model is asked
-      again, its markup and why that call was not made after the conversation; the markup never reaches the user. A call that
-      may not call tools may not start the markup either (`_no_markup`).
+      again, its markup and why that call was not made after the conversation; the markup never reaches the user. Broken
+      markup (no `<tool_call>` opener, stray `</function>`, a tool's name as a tag) counts too. A call that may not call
+      tools may not start the markup either (`_no_markup`).
     - On the last model call, after EMPTY_SEARCHES model calls in a row whose searches found nothing, and after a model call
       that only repeated calls already made, the model may not call tools (`tool_choice` "none") and is told to answer,
       instead of the run being cut off by the call limit with an error message as the "answer". The tools stay in the request
       and the hint goes after the conversation: the tool list and the system prompt are at the start of what the model server
       reads, and changing them made it read the whole conversation again (12k tokens, 20 s on the V100).
-    - The agent may not call tools at all for small talk, which has nothing to look up (`answer_alone`, set by the screen,
-      guardrail.GuardrailMiddleware).
     """
 
     def __init__(self, tool_names: Iterable[str] | None = None) -> None:
@@ -495,8 +501,6 @@ class RunGuardMiddleware(AgentMiddleware):
         self.tool_names = set(tool_names) if tool_names is not None else None
 
     def _final(self, request: ModelRequest) -> ModelRequest:
-        if request.state.get("answer_alone"):
-            return request.override(tool_choice="none")  # (no order to answer: a greeting is not the end of a budget)
         run = _this_run(request.messages)
         if sum(isinstance(m, AIMessage) for m in run) >= settings.agent_max_model_calls - 1:
             log.info("last model call of this run: no tool calls, the model must answer")
