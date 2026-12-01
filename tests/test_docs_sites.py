@@ -614,6 +614,9 @@ def test_a_video_block_of_bitrix_and_a_banner_in_a_style_are_in_the_text():
     assert "![](https://hotel.innopolis.university/upload/landing/120/Visa_Inc._logo.svg@1x.png)" in text  # (a partner's logo is content)
     assert sites.video_url("https://youtu.be/abc") == "https://www.youtube.com/watch?v=abc"
     assert sites.video_url("https://example.org/page") is None
+    assert sites.video_url("https://m.youtube.com/watch?v=abc") == "https://www.youtube.com/watch?v=abc"
+    assert sites.video_url("https://notyoutube.com/watch?v=abc") is None
+    assert sites.video_url("https://notyoutube.com/embed/abc") is None
 
 
 def test_the_lines_every_page_repeats_are_a_page_of_their_own_which_each_page_names(monkeypatch, docs_db):
@@ -785,7 +788,7 @@ def test_a_link_with_no_words_is_none_a_link_keeps_the_spaces_around_it_and_a_li
     _, text, links = read(html, "https://innopolis.university/ru")
     assert text.splitlines() == ["[Время работы:](https://innopolis.university/hours) С 9:00 до 20:00",
                                  "- [Об университете](https://innopolis.university/about/)", "  - [Учредители](https://innopolis.university/board/)"]
-    assert "https://apply.innopolis.university/" in {u for u, _ in links}  # (the link of Tilda's redirect block is followed, its words are not the page's)
+    assert any(u == "https://apply.innopolis.university/" for u, _ in links)  # (the link of Tilda's redirect block is followed, its words are not the page's)
 
 
 def test_a_form_is_no_words_of_the_page_but_its_links_are_followed_and_a_button_out_of_a_form_stays():

@@ -704,7 +704,7 @@ def video_url(src: str) -> str | None:
     any other frame (a map, a form, a widget)."""
     parts = urlsplit(src)
     host, path, query = parts.netloc.lower().removeprefix("www."), parts.path, parse_qs(parts.query)
-    if host.endswith(("youtube.com", "youtube-nocookie.com")) and path.startswith("/embed/"):
+    if any(host == d or host.endswith("." + d) for d in ("youtube.com", "youtube-nocookie.com")) and path.startswith("/embed/"):
         return f"https://www.youtube.com/watch?v={path.split('/')[2]}"
     if host == "rutube.ru" and path.startswith("/play/embed/"):
         return f"https://rutube.ru/video/{path.split('/')[3]}/"
@@ -714,7 +714,7 @@ def video_url(src: str) -> str | None:
         return f"https://vimeo.com/{path.split('/')[2]}"
     if host == "youtu.be" and path.strip("/"):
         return f"https://www.youtube.com/watch?v={path.strip('/')}"
-    if host.endswith("youtube.com") and path == "/watch" and "v" in query:
+    if (host == "youtube.com" or host.endswith(".youtube.com")) and path == "/watch" and "v" in query:
         return f"https://www.youtube.com/watch?v={query['v'][0]}"
     return src if VIDEO_FILE.search(path) else None
 

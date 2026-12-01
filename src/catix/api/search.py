@@ -273,16 +273,17 @@ async def pdf_by_url(_auth: VerifiedDep, url: str) -> Response:
     """The original PDF of a page of the knowledge base, for a preview in a frame: the university's sites forbid showing
     their files in a frame of another site (X-Frame-Options: SAMEORIGIN), this answer does not. Only documents the
     knowledge base has a page of: not a proxy to anywhere."""
-    if not await asyncio.to_thread(doc_store.has_resource, url):
+    stored = await asyncio.to_thread(doc_store.stored_resource, url)
+    if stored is None:
         raise HTTPException(status_code=404, detail="Document not found")
     try:
-        body = await download_pdf(url)
+        body = await download_pdf(stored)
     except TimeoutError:
         raise HTTPException(status_code=504, detail="The site did not answer in time") from None
     except httpx.HTTPError as error:
-        log.warning("pdf %s: %r", url, error)
+        log.warning("pdf %s: %r", stored, error)
         raise HTTPException(status_code=502, detail="The site did not answer") from None
-    name = unquote(urlsplit(url).path.rsplit("/", 1)[-1]) or "document.pdf"
+    name = unquote(urlsplit(stored).path.rsplit("/", 1)[-1]) or "document.pdf"
     return Response(body, media_type="application/pdf", headers={
         "Content-Disposition": f"inline; filename*=UTF-8''{quote(name)}",
         "Cache-Control": "private, max-age=3600",

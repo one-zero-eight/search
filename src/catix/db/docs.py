@@ -414,10 +414,10 @@ def page(path: str) -> list[DocHit]:
     return hits
 
 
-def has_resource(resource: str) -> bool:
-    """Whether a page of the wiki is the copy of the original at `resource`."""
+def stored_resource(resource: str) -> str | None:
+    """The original address of a page of the wiki as the knowledge base stores it, if `resource` is one; None otherwise."""
     with pg.connection() as conn:
-        return pg.scalar(conn, "SELECT 1 FROM documents WHERE resource = %s LIMIT 1", (resource,)) is not None
+        return pg.scalar(conn, "SELECT resource FROM documents WHERE resource = %s LIMIT 1", (resource,))
 
 
 def find_page(name: str) -> str | None:

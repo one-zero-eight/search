@@ -2,6 +2,9 @@ name: Run prek
 
 on: [ push, pull_request ]
 
+permissions:
+  contents: read
+
 jobs:
   prek:
     runs-on: ubuntu-latest
