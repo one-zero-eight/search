@@ -427,6 +427,28 @@ def test_stream_agent_says_it_writes_when_the_answer_starts_without_a_search(mon
     assert sent == [("status", {"phase": CHECKING}), ("status", {"phase": WRITING}), ("answer", {"text": "Привет"})]
 
 
+def test_stream_agent_does_not_show_tool_call_markup(monkeypatch):
+    from langchain_core.messages import AIMessageChunk
+
+    from catix.agent.core import SUPERVISOR_NAME
+    from catix.common.status import CHECKING, WRITING
+
+    model = {"langgraph_node": "model", "lc_agent_name": SUPERVISOR_NAME}
+    parts = ["Let me get your profile details:\n\n", "<call", "_api_tool>", "\n<parameter=name>\naccount_get_my_profile\n</parameter>"]
+
+    class MarkupAgent:
+        async def astream(self, *args, **kwargs):
+            for part in parts:
+                yield "messages", (AIMessageChunk(content=part, id="a"), model)
+            yield "values", {"messages": [AIMessage("x")]}
+
+    monkeypatch.setattr(ask, "agent", lambda: MarkupAgent())
+    events: asyncio.Queue = asyncio.Queue()
+    asyncio.run(ask.stream_agent({}, {}, None, events))
+    sent = [events.get_nowait() for _ in range(events.qsize())]
+    assert sent == [("status", {"phase": CHECKING}), ("status", {"phase": WRITING}), ("answer", {"text": "Let me get your profile details:"})]
+
+
 @pytest.mark.parametrize("reason,until", [("blocked", None), ("blocked", "2099-01-01T10:15:00+00:00"), ("paused", "2099-01-01T10:15:00+00:00")])
 def test_stream_agent_tells_once_that_the_guardrail_stopped_the_question(monkeypatch, reason, until):
     refusal = AIMessage("Нет", additional_kwargs={"guardrail": reason, **({"paused_until": until} if until else {})})
