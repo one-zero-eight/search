@@ -28,7 +28,7 @@ docker compose -f docker-compose.prod.yml ps
 | `docs` | `docs` | всё перечисленное и Chromium (`playwright`: сайты со скриптами) |
 | `full` (по умолчанию) | — | все профили в одном образе: `docker build .` |
 
-Библиотеки чтения PDF (`opendataloader-pdf`, `pdfplumber`) и `playwright` — группы зависимостей `pdf` и `browser` в `pyproject.toml`: профили без них их не ставят (`uv sync --no-default-groups --group pdf`); обычный `uv sync` ставит всё для разработки. Образ для CI (`deploy.yaml`) — `full`.
+Библиотеки чтения PDF (`opendataloader-pdf`, `pdfplumber`) и `playwright` — группы зависимостей `pdf` и `browser` в `pyproject.toml`: профили без них их не ставят (`uv sync --no-default-groups --group pdf`); обычный `uv sync` ставит всё для разработки.
 
 `mcp` — отдельный HTTP-сервер инструментов. Он собирает каталог при старте, доступен приложениям как `http://mcp:8010/mcp` и не публикует порт наружу. API и боты ждут его `/health`. Подтверждения выполняет клиент Catix по списку имён инструментов; сервер проверяет пользовательские credentials и аргументы, но не требует билетов или Redis для согласия. Другой клиент с действительными credentials может вызвать изменение напрямую. Для обновления инструментов перезапускайте также `mcp`; при изменении клиентского списка подтверждений — приложения. Логи: `docker compose -f docker-compose.prod.yml logs -f mcp`. Локально вне Docker сервер запускается командой `uv run catix-mcp` на `127.0.0.1:8010`, а `scripts/catix.sh up` управляет им вместе с приложениями.
 
@@ -40,13 +40,6 @@ docker compose -f docker-compose.prod.yml ps
 Документы хранятся только в Postgres: таблицы `documents` и `document_chunks` (текст, метаданные, куски и векторы для поиска агента), `source_files` (состояние обхода источников в JSON, извлечённый текст, кэш страниц сайтов). Оригиналы (PDF, Word, архивы, картинки) нигде не хранятся: источник скачивает файл во временный каталог, читает и удаляет. Нужен оригинал (OCR, предпросмотр) — он скачивается заново.
 
 Сервис `docs` (`catix-docs run --loop`) опрашивает источники по расписанию, пишет только в Postgres и обслуживает заявки `POST /{section}/parse`. Образ содержит Chromium (сайты, которым нужен скрипт) и LibreOffice (Word/RTF в PDF). Сайт за входом (`profile` в `sites.yaml`) требует профиля Chromium с выполненным входом: скопируйте его в `/app/data/chromium-profile` тома `catix_data`; без него такие сайты падают, остальные обходятся.
-
-Каталог сайтов лежит в Postgres (`source_files`, путь `catalog/sites.json`); `sites.yaml` в корне репозитория — только начальное содержимое. Загрузить его: `catix-docs sites catalog import sites.yaml`. Дальше каталог правится удалённо, без деплоя; процессы подхватывают изменения за 15 секунд:
-```bash
-docker compose -f docker-compose.prod.yml run --rm docs catix-docs sites catalog add lab base=https://lab.example/ language=en about='Lab' skip='' 'aliases=[old.lab.example]'
-docker compose -f docker-compose.prod.yml run --rm docs catix-docs sites catalog remove lab    # также block HOST, unblock HOST, export
-```
-Автоматического поиска сайтов нет.
 
 Первый запуск на существующей установке: `catix-db init` (один раз переименует таблицы `wiki_*` в `documents`/`document_chunks`/…, перепишет пути без `/raw/` и `.md`; векторы сохраняются), затем одноразовый импорт состояния прежней вики:
 ```bash
@@ -374,7 +367,7 @@ DEEPSEEK_PROXY=             # необязательно; HTTP-прокси ви
 
 ## 6. Эксплуатация
 - Обновление: `git pull && docker compose -f docker-compose.prod.yml up -d --build` (схема применяется сама; вики обновляется отдельно, раздел 2a).
-- Резервная копия БД: `scripts/backup.sh /srv/backups` (хранит 14 последних), поставить в cron на ночь. Восстановление: `gunzip -c файл.sql.gz | docker compose -f docker-compose.prod.yml exec -T db psql -U ctx -d ctx`.
+- Резервная копия БД: на сервере inh-compute её делает systemd-таймер `catix-backup.timer` (раз в сутки, 03:00), дампы в `~/backups/catix`, хранятся 5 последних; см. `OPERATIONS.md`. Вручную: `scripts/backup.sh <каталог>` (число копий — `KEEP`, по умолчанию 14). Восстановление: `gunzip -c файл.sql.gz | docker compose -f docker-compose.prod.yml exec -T db psql -U ctx -d ctx`.
 - Состояние: `docker compose -f docker-compose.prod.yml exec worker catix-db status`.
 - Алерты: воркер каждую минуту проверяет `/health` моделей, эмбеддингов и реранкера и длину очереди эмбеддингов; о проблеме (после двух неудачных проверок подряд), напоминании каждые 6 часов и восстановлении пишет всем администраторам бота в Telegram. Отключить: `ALERTS=false`.
 - Очередь вопросов: агент отвечает на `AGENT_PARALLEL_QUESTIONS` вопросов сразу (по умолчанию 4), остальные ждут по очереди, по кругу между пользователями. В личке Telegram ожидающий видит «⏳ … Перед вами: N». На 1Cat-vLLM 12 вопросов разом по 4 отвечены за 106–111 с, по одному за 136 с, среднее ожидание почти то же (`experiments/load_agent.py`). Вызовы модели несут приоритет своего вопроса (`LLM_PRIORITY`, по умолчанию включён; vLLM запущен с `--scheduling-policy priority`): раньше начатый вопрос и любой вопрос бота обслуживаются раньше фоновой работы.
