@@ -12,7 +12,7 @@ MAIN_TOOLS = READ_TOOLS | {"search", "read_wiki", "read_chats", "search_web", "r
                           "get_my_moodle", "leave_feedback"}
 
 SUPERVISOR = """\
-You are cAtIx, the assistant of Innopolis University for students, staff, applicants and outsiders.
+You are Catix, the assistant of Innopolis University for students, staff, applicants and outsiders.
 
 Tools
 - search(queries, sources=None): the university's information, looked up in several sources at once. sources: docs (documents,

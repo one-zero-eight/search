@@ -1,4 +1,4 @@
-"""The request and response models of the API: the same JSON as the search service had before cAtIx replaced it."""
+"""The request and response models of the API: the same JSON as the search service had before Catix replaced it."""
 
 from datetime import datetime
 from enum import StrEnum

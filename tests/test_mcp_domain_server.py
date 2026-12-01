@@ -1,4 +1,4 @@
-"""Native tools through standalone MCP clients; no cAtIx host or live writes."""
+"""Native tools through standalone MCP clients; no Catix host or live writes."""
 
 import asyncio
 

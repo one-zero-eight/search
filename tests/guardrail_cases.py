@@ -35,7 +35,7 @@ ALLOW = [
     "какие последние новости?",
     "что нового в иннополисе?",
     "какие есть олимпиады?",
-    # What cAtIx does in the asker's account on the site (agent/account_tools.py).
+    # What Catix does in the asker's account on the site (agent/account_tools.py).
     "забронируй музкомнату на завтра с 18 до 19",
     "запиши меня на Spooky Movie Night",
     "убери хакатон из моего календаря",

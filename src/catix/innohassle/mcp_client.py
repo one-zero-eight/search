@@ -1,4 +1,4 @@
-"""MCP client used by cAtIx: HTTP only, with an independently running adapter.
+"""MCP client used by Catix: HTTP only, with an independently running adapter.
 
 A fresh protocol client and HTTP session belong to each invocation. No user token
 is held on a process-wide client, cached with tool results, or sent as a model argument.

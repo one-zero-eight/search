@@ -1,4 +1,4 @@
-"""cAtIx admins by InNoHassle id: they configure sources on the site (/search/admin), and the alerts go to their Telegram.
+"""Catix admins by InNoHassle id: they configure sources on the site (/search/admin), and the alerts go to their Telegram.
 
 Two sources: ADMIN_INNOHASSLE_IDS, which only a restart changes, and the admins added on the site, kept in the database.
 """

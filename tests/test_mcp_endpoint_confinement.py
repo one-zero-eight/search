@@ -64,7 +64,7 @@ async def wire(monkeypatch, signed_user):
                 return httpx2.AsyncClient(transport=StreamingASGITransport(app), headers=headers, timeout=timeout, auth=auth, **kwargs)
 
             async def call(name, arguments, *, generic=False):
-                # A normal independent MCP client: credentials, no cAtIx approval ticket.
+                # A normal independent MCP client: credentials, no Catix approval ticket.
                 transport = StreamableHttpTransport("http://testserver/mcp", headers={
                     "X-Innohassle-Token": signed_user,
                 }, httpx_client_factory=factory)

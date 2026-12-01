@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts, stops and checks everything cAtIx needs. Run from anywhere.
+# Starts, stops and checks everything Catix needs. Run from anywhere.
 #   scripts/catix.sh up [--tunnel]   docker (db, redis) -> schema -> SSH tunnel to the GPU server -> model check -> apps
 #   scripts/catix.sh down            stops the apps (docker and the SSH tunnel stay)
 #   scripts/catix.sh status          what runs and what answers

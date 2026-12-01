@@ -1,4 +1,4 @@
-# The image of every cAtIx process, in profiles: a process gets only what it uses (docker build --target <profile>).
+# The image of every Catix process, in profiles: a process gets only what it uses (docker build --target <profile>).
 # See docker-compose.prod.yml for which service runs which profile.
 #
 #   core    mcp, migrate                  Python only

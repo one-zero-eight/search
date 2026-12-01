@@ -1,7 +1,7 @@
-"""The HTTP API (`catix-api`): the paths and JSON of the InNoHassle search service, answered by cAtIx.
+"""The HTTP API (`catix-api`): the paths and JSON of the InNoHassle search service, answered by Catix.
 
     GET  /search/search                    cards from the wiki          POST /ask/   the agent, a conversation by chat_id
-    POST /search/search/{id}/feedback      likes of the cards           POST /act/   mock (cAtIx has no actions)
+    POST /search/search/{id}/feedback      likes of the cards           POST /act/   mock (Catix has no actions)
     POST /ask/{id}/feedback                👍/👎 on an answer (an annotation on its trace in Phoenix)
     GET  /ask/chats, /ask/chats/{id}       the user's chats with the assistant, to come back to one (kept in Postgres)
     PATCH /ask/chats/{id}                  the user renames a chat (the model names it by its first question)
@@ -9,7 +9,7 @@
     POST /{section}/parse                a request for the wiki's own run (Redis queue)   GET /parse/{id}   where it is
     POST /sites/new                      a new site for the wiki's run (Redis queue)
     GET  /users/my-calendar.ics          the user's personal calendar (the events they added under the answers)
-    GET/POST/PUT/DELETE /admin/*          the cAtIx admin panel of the site (/search/admin): admins, Telegram and MAX sources, proposals, abuse
+    GET/POST/PUT/DELETE /admin/*          the Catix admin panel of the site (/search/admin): admins, Telegram and MAX sources, proposals, abuse
     POST /users/my-calendar/events/{id}  the "➕ В мой календарь" button under an answer of /ask/ (its calendar_events)
 """
 
@@ -63,7 +63,7 @@ def unique_operation_id(route: APIRoute) -> str:
 app = FastAPI(
     title="InNoHassle Search API",
     summary="Search service for InNoHassle ecosystem.",
-    description="Answers questions about Innopolis University with cAtIx: its wiki, the chats and the campus.\n\n"
+    description="Answers questions about Innopolis University with Catix: its wiki, the chats and the campus.\n\n"
     "Note: API is unstable. Endpoints and models may change in the future.",
     version="0.1.0",
     contact={"name": "one-zero-eight (Telegram)", "url": "https://t.me/one_zero_eight"},

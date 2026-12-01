@@ -1,4 +1,4 @@
-"""cAtIx uses the MCP protocol, not the old local catalogue, and never gives credentials to the model."""
+"""Catix uses the MCP protocol, not the old local catalogue, and never gives credentials to the model."""
 
 import asyncio
 from contextlib import asynccontextmanager

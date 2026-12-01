@@ -1,4 +1,4 @@
-# Production / beta: everything cAtIx needs in one place.
+# Production / beta: everything Catix needs in one place.
 #   docker compose -f docker-compose.prod.yml up -d --build            db, redis, migrate, docs, mcp, tgbot, userbot, maxuserbot, worker, api, phoenix (five images, one per Dockerfile profile)
 #   docker compose -f docker-compose.prod.yml --profile tunnel up -d    + an SSH tunnel to the GPU server (see DEPLOY.md)
 # Own project name and volumes: it does not touch the development docker-compose.yml (project `ctx`).

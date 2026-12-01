@@ -110,7 +110,7 @@ def render_cited_answer(result: CitedAnswer) -> str:
                 line += " (документ университета)"
             elif source.kind == "guide":
                 based = ", ".join(_link(item.title, item.url) for item in source.based_on)
-                line += " (сводка cAtIx" + (f" по документам: {based})" if based else ")")
+                line += " (сводка Catix" + (f" по документам: {based})" if based else ")")
             elif source.kind == "moodle":
                 line += " (Moodle)"
             elif source.kind in {"website", "web"}:

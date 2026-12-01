@@ -1,4 +1,4 @@
-"""The cAtIx admin API (/admin/*): who gets in, and the MAX, Telegram and abuse calls behind it."""
+"""The Catix admin API (/admin/*): who gets in, and the MAX, Telegram and abuse calls behind it."""
 
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -203,7 +203,7 @@ def test_a_non_admin_is_refused_and_an_admin_is_remembered(client, seen_calls, m
     monkeypatch.setattr(state, "list_sources", lambda: [])
     monkeypatch.setattr(state, "get_account", lambda: None)
     response = client.get("/admin/chats", headers=USER)
-    assert response.status_code == 403 and response.json()["detail"] == "Only for cAtIx admins"
+    assert response.status_code == 403 and response.json()["detail"] == "Only for Catix admins"
     assert seen_calls == []
     assert client.get("/admin/chats", headers=ADMIN).status_code == 200
     assert seen_calls == [(ADMIN_ID, "a@innopolis.university", 5)]

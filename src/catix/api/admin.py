@@ -1,4 +1,4 @@
-"""cAtIx administration on the site (/search/admin): the admins, the Telegram and MAX sources, the chat proposals and the abuse list.
+"""Catix administration on the site (/search/admin): the admins, the Telegram and MAX sources, the chat proposals and the abuse list.
 
 Access is decided here: `AdminDep` (api/auth.py) lets in the admins by InNoHassle id (admins.py) only.
 """

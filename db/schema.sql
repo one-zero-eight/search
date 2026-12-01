@@ -182,7 +182,7 @@ CREATE TABLE IF NOT EXISTS userbot_meta (
 DROP TABLE IF EXISTS members;
 
 DROP TABLE IF EXISTS bot_admins;
--- cAtIx admins by InNoHassle id. added_by NULL: the row of an ADMIN_INNOHASSLE_IDS admin, kept only for their contacts.
+-- Catix admins by InNoHassle id. added_by NULL: the row of an ADMIN_INNOHASSLE_IDS admin, kept only for their contacts.
 -- email and telegram_id are copied from the admin's own token on each admin request (alerts go to telegram_id).
 CREATE TABLE IF NOT EXISTS admins (
     innohassle_id text PRIMARY KEY,

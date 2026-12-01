@@ -144,7 +144,7 @@ async def build_server() -> FastMCP:
     """Register decorated functions directly; the server owns their tool objects."""
     from catix.innohassle import mcp_tools
 
-    root = FastMCP("cAtIx InNoHassle", strict_input_validation=True, mask_error_details=True, on_duplicate="error")
+    root = FastMCP("Catix InNoHassle", strict_input_validation=True, mask_error_details=True, on_duplicate="error")
     root.add_middleware(_RequestBoundary())
     status: dict[str, dict[str, Any]] = {}
     for function in vars(mcp_tools).values():

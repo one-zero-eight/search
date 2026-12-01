@@ -1,4 +1,4 @@
-"""Exercise MCP without the cAtIx host, approval state, or client package."""
+"""Exercise MCP without the Catix host, approval state, or client package."""
 import asyncio
 from contextlib import asynccontextmanager
 

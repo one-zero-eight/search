@@ -1,4 +1,4 @@
-"""POST /ask/: a question to the website's cAtIx agent, with a conversation by `chat_id`. The chats
+"""POST /ask/: a question to the website's Catix agent, with a conversation by `chat_id`. The chats
 are kept in Postgres: the agent's memory of each (LangGraph's AsyncPostgresSaver) and the answers as the client got them
 (api/chats.py), so that the user comes back to a chat (GET /ask/chats, GET /ask/chats/{chat_id}) and goes on with it, after a
 restart as well. The model names a chat by its first question while the agent answers it (agent/titles.py); the user
@@ -21,7 +21,7 @@ done) alongside the assistant's explanation, and the question waits in the chat 
 the fields the action offers: agent/approval_edit.py): the agent goes on from where it paused, with the token
 of that request, and its answer is the answer to the question. An answer to a new question in the chat drops what waited.
 
-POST /act/ is a mock kept from the search service, which had an agent for actions only; cAtIx does them in /ask/.
+POST /act/ is a mock kept from the search service, which had an agent for actions only; Catix does them in /ask/.
 """
 
 import asyncio

@@ -1,4 +1,4 @@
-"""Exercise cAtIx's configured HTTP client branch against the actual adapter ASGI app."""
+"""Exercise Catix's configured HTTP client branch against the actual adapter ASGI app."""
 
 import asyncio
 

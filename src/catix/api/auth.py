@@ -105,7 +105,7 @@ AskerDep = Annotated[UserTokenData, Depends(verify_asker)]
 
 def verify_admin(user: VerifiedDep) -> UserTokenData:
     if not admins.is_admin(user.innohassle_id):
-        raise HTTPException(403, "Only for cAtIx admins")
+        raise HTTPException(403, "Only for Catix admins")
     admins.seen(user.innohassle_id, user.email, user.telegram_id)
     return user
 

@@ -165,7 +165,7 @@ async def _save(message: Message, *, observed_at: datetime | None = None) -> Non
 @router.message(CommandStart())
 async def start(message: Message) -> None:
     await message.answer(
-        "Привет! Я cAtIx. Читаю подключённые чаты Университета Иннополис.\n\n"
+        "Привет! Я Catix. Читаю подключённые чаты Университета Иннополис.\n\n"
         "Вопросы ассистенту и календарь — на https://innohassle.ru/search/ask."
     )
 
@@ -236,12 +236,12 @@ def profile_texts(username: str) -> dict[str | None, tuple[str, str]]:
     profile and of a link to it (at most 120)."""
     return {
         None: (
-            "Привет! Я cAtIx. Читаю подключённые чаты Университета Иннополис.\n\n"
+            "Привет! Я Catix. Читаю подключённые чаты Университета Иннополис.\n\n"
             "Вопросы ассистенту и календарь — на https://innohassle.ru.",
             "Чтение учебных чатов. Ассистент — на innohassle.ru.",
         ),
         "en": (
-            "Hi! I'm cAtIx. I read configured Innopolis University chats.\n\n"
+            "Hi! I'm Catix. I read configured Innopolis University chats.\n\n"
             "Ask the assistant and manage your calendar at https://innohassle.ru.",
             "Study chat reader. Assistant at innohassle.ru.",
         ),

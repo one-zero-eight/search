@@ -317,7 +317,7 @@ def ics(user_key: str, *, include_sources: bool = True) -> str:
             (user_key,),
         )
     stamp = lambda t: t.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")  # noqa: E731
-    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//ctx//personal//RU", "CALSCALE:GREGORIAN", "X-WR-CALNAME:Мои события (cAtIx)"]
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//ctx//personal//RU", "CALSCALE:GREGORIAN", "X-WR-CALNAME:Мои события (Catix)"]
     now = datetime.now(timezone.utc)
     for r in rows:
         starts = r.starts_at

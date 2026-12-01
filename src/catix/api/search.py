@@ -1,4 +1,4 @@
-"""GET /search/search: the knowledge base of cAtIx (its wiki) and the asker's Moodle courses as cards that link to the sources."""
+"""GET /search/search: the knowledge base of Catix (its wiki) and the asker's Moodle courses as cards that link to the sources."""
 
 import asyncio
 import json

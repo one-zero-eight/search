@@ -1,4 +1,4 @@
-"""The HTTP API (api/): the search service's paths answered by cAtIx. The wiki and the agent are replaced, the token is faked."""
+"""The HTTP API (api/): the search service's paths answered by Catix. The wiki and the agent are replaced, the token is faked."""
 
 import asyncio
 import contextlib

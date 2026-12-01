@@ -125,7 +125,7 @@ class Settings(BaseSettings):
     redis_url: str | None = None
     # Telegram ids that always get the alerts.
     admin_telegram_ids: list[int] = []
-    # InNoHassle ids (the `uid` of their tokens) of the fixed cAtIx admins; more are added on the site (/search/admin).
+    # InNoHassle ids (the `uid` of their tokens) of the fixed Catix admins; more are added on the site (/search/admin).
     admin_innohassle_ids: list[str] = []
     # The HTTP API (`catix-api`, src/catix/api/): the search service's paths and the users' personal calendars
     # (/users/my-calendar.ics), behind an HTTPS proxy. In a container it listens on all interfaces: Docker's published
