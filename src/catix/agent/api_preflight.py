@@ -15,7 +15,7 @@ from langgraph.errors import GraphBubbleUp
 from referencing import Registry
 from typing_extensions import NotRequired
 
-from catix.agent.api_tools import _credential_mode, _credentials, _needs_approval, _reviewed_args
+from catix.agent.api_tools import _needs_approval, _reviewed_args
 from catix.innohassle import mcp_client
 
 

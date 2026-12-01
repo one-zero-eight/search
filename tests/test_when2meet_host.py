@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 from pydantic import SecretStr
 
-from catix.agent import api_tools, core, roles
+from catix.agent import api_tools, core
 from catix.agent.tools import AgentContext
 from catix.innohassle import client, token
 from tests.test_roles import ScriptedModel

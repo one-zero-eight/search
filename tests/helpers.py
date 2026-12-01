@@ -1,6 +1,5 @@
 """Shared pieces of the test suite: the local model as DeepEval judge, a way to ask the real agent, small metrics."""
 
-import json
 import os
 import random
 import re

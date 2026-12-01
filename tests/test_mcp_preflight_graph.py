@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMe
 from pydantic import Field, SecretStr
 
 from catix.agent import api_tools, core
+from catix.agent.approval import WAITING_FOR_USER
 from catix.agent.tools import AgentContext
 
 

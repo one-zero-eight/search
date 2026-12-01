@@ -2,7 +2,7 @@
 import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace as NS
-from unittest.mock import ANY, AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telethon.tl.custom.message import Message as TgMessage
@@ -338,7 +338,7 @@ def test_maxuserbot_reordered_album_rejects_old_claim(max_media):
     media, client, job, source = max_media
     job["refs"] = ["photo:11", "photo:12"]
     client._rpc.return_value = {"messages": [max_message(attachments=[
-        {"_type": "PHOTO", "photoId": 12, "baseUrl": "https://i.oneme.ru/new"}, MAX_IMAGE])]} 
+        {"_type": "PHOTO", "photoId": 12, "baseUrl": "https://i.oneme.ru/new"}, MAX_IMAGE])]}
     with pytest.raises(ValueError, match="message_changed"):
         asyncio.run(media.download(client, job, "photo:11"))
     assert list(media.state.apply_snapshot.call_args.args[1]["photos"]) == [{"photo_id": 12}, {"photo_id": 11}]

@@ -9,7 +9,6 @@ from langchain_core.messages import AIMessage
 from catix import groups
 from catix.api import ask
 from catix.innohassle import client as upstream
-from catix.settings import settings
 from tests.test_api import client, kept  # noqa: F401 - isolated auth/chat fixtures
 from tests.test_sources import db, sources_database  # noqa: F401 - disposable SQL only
 

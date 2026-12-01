@@ -270,4 +270,3 @@ def status() -> None:
         print(f"queued for a vector: {pg.scalar(conn, 'SELECT count(*) FROM document_embedding_queue')}")
         for r in conn.execute("SELECT split_part(path, '/', 1) AS source, count(*) AS n FROM documents GROUP BY 1 ORDER BY 1").fetchall():
             print(f"{r['source']:<20} {r['n']:>6} documents")
-

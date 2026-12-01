@@ -1,6 +1,5 @@
 """Native operations reuse domain tools, not generated HTTP write endpoints."""
 
-import json
 
 import pytest
 from tests.mcp_native_helpers import call
@@ -155,7 +154,6 @@ def test_room_music_and_event_domain_rules_survive_native_dispatch(monkeypatch):
 
 
 def test_room_availability_and_account_schedule_keep_aggregations(monkeypatch):
-    from datetime import date
     from catix.innohassle import client as api, mcp_account as account_tools
 
     kwargs = {'token': 'ih-secret', 'sport_token': 'sport-secret', 'uid': 'verified'}

@@ -54,7 +54,7 @@ def test_course_archive_download_is_bounded(tmp_path, monkeypatch, docs_db):
 
 
 def test_an_archive_that_cannot_be_unpacked_is_not_asked_again_at_once(tmp_path, monkeypatch, docs_db):
-    from catix.docs.sources import archive_documents, archives, regulations, rpd
+    from catix.docs.sources import archive_documents, archives, rpd
 
     monkeypatch.setattr(rpd.time, "sleep", lambda _: None)
     url = "https://innopolis.university/broken.zip"

@@ -210,4 +210,3 @@ def update_ai_calendar(
 CALENDAR_TOOLS = [remove_from_ai_calendar, add_to_ai_calendar, update_ai_calendar]
 for _tool in CALENDAR_TOOLS:
     _tool.handle_validation_error = _readable_error
-

@@ -4,12 +4,11 @@ from copy import deepcopy
 from datetime import datetime
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
-from catix.agent import api_tools, calendar_tools, core
-from catix.innohassle import mcp_server
+from catix.agent import calendar_tools, core
 from catix.settings import settings
 from catix.agent.tools import AgentContext
 

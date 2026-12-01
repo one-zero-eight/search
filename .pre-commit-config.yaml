@@ -19,8 +19,6 @@ repos:
       - id: ruff
         args: [ --fix, --exit-zero ]
         name: "ruff: fixing"
-      - id: ruff-format
-        name: "ruff: formatting"
 
   # Lint Python files with Ruff
   - repo: https://github.com/astral-sh/ruff-pre-commit

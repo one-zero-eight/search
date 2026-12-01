@@ -150,11 +150,14 @@ def kept(monkeypatch) -> FakeChats:
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(token, "claims", lambda t: {"uid": "u1", "email": "a@innopolis.university", "telegram_id": 7} if t == "good" else None)
+    monkeypatch.setattr(search, "_moodle", lambda *args: [])  # (nor Moodle, nor the chats)
+    monkeypatch.setattr(search, "_chats", lambda *args: [])
+    monkeypatch.setattr(search.settings, "reranker_route", None)  # (each source keeps its own order: no reranker server is asked)
     return TestClient(app)  # (not entered: the app's start, which opens the agent's memory in Postgres, does not run)
 
 
 def test_a_search_is_kept_in_its_chat(client, kept, monkeypatch):
-    monkeypatch.setattr(search.doc_store, "search", lambda query, limit: [hit("guide/telegram.ru", "catix в Telegram", "https://t.me/catlxbot")])
+    monkeypatch.setattr(search.doc_store, "search", lambda query, limit, rerank, filters: [hit("guide/telegram.ru", "catix в Telegram", "https://t.me/catlxbot")])
     response = client.post("/ask/search", json={"query": "/search бот", "searched_for": "бот"}, headers=AUTH)
     assert response.status_code == 200
     body = response.json()
@@ -192,7 +195,7 @@ def test_search_cards(client, monkeypatch):
         hit("regulations/r", "Regulation", "https://example.org/r.pdf", trust="official", relevance=None),
         hit("guide/catix.ru", "Что умеет catix", "https://innohassle.ru/search/ask"),
     ]
-    monkeypatch.setattr(search.doc_store, "search", lambda query, limit: hits)
+    monkeypatch.setattr(search.doc_store, "search", lambda query, limit, rerank, filters: hits)
     body = client.get("/search/search", params={"query": "retake", "response_types": "link_to_source"}, headers=AUTH).json()
     assert body["searched_for"] == "retake"
     assert [(r["source"]["type"], r["source"]["display_name"]) for r in body["responses"]] == [
@@ -206,7 +209,7 @@ def test_search_cards(client, monkeypatch):
 
 
 def test_search_feedback(client, monkeypatch):
-    monkeypatch.setattr(search.doc_store, "search", lambda query, limit: [hit("eduwiki/a", "A", "https://e/a")])
+    monkeypatch.setattr(search.doc_store, "search", lambda query, limit, rerank, filters: [hit("eduwiki/a", "A", "https://e/a")])
     search_id = client.get("/search/search", params={"query": "q", "response_types": "pdf"}, headers=AUTH).json()["search_query_id"]
     url = f"/search/search/{search_id}/feedback"
     assert client.post(url, params={"response_index": 0, "feedback": "like"}, headers=AUTH).json()["status"] == "success"

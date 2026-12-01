@@ -1,7 +1,7 @@
 """Ingestion and follower behavior using actual policy decisions."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace as NS
 
 import pytest

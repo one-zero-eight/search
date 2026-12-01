@@ -9,7 +9,6 @@ the date stamped into the message text, with and without the resolved dates: it 
 Usage: uv run python experiments/eval_relative_dates.py [N K] [--reps N]
 """
 
-import re
 import statistics
 import sys
 import time

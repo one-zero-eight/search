@@ -1,6 +1,5 @@
 """Small real-model probes with synthetic account reads and no allowed writes."""
 import asyncio
-import re
 from copy import deepcopy
 from datetime import datetime
 

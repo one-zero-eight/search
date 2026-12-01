@@ -3,7 +3,6 @@ from datetime import UTC, datetime
 from copy import deepcopy
 import asyncio
 import json
-from datetime import date
 from types import SimpleNamespace
 
 import httpx

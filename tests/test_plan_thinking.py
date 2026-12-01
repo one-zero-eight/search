@@ -2,7 +2,6 @@
 
 import types
 
-import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from catix.agent import core, questions

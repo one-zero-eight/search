@@ -111,7 +111,6 @@ def test_unavailable_or_malformed_source_does_not_become_empty(source, monkeypat
 
 def test_instructor_schedule_discovery_and_shared_guidance():
     import asyncio
-    from catix.agent import roles
     from tests.mcp_native_helpers import connection
 
     async def check():

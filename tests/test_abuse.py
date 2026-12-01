@@ -5,7 +5,7 @@ the pause and its doubling, what a paused user gets, who is never counted, and /
 """
 
 import asyncio
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest

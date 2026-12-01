@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from catix.agent import api_tools, core, roles
+from catix.agent import api_tools, core
 from catix.agent.tools import AgentContext
 
 

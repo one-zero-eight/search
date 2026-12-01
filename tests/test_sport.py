@@ -9,7 +9,7 @@ import httpx
 import pytest
 from fastmcp.exceptions import ToolError
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 from pydantic import SecretStr
 

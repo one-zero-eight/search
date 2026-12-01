@@ -58,12 +58,12 @@ def main() -> None:
                 with pg.connection() as conn:
                     sources = pg.column(conn, "SELECT search_text FROM document_chunks WHERE path = %s", (question["source"],))
                 labelled = bool(words) and any(pattern.search(text.lower().replace("ё", "е")) for text in sources)
-                matches = lambda hit: bool(pattern.search(f"{hit.title}\n{hit.heading}\n{hit.text}".lower().replace("ё", "е")))
+                matches = lambda hit: bool(pattern.search(f"{hit.title}\n{hit.heading}\n{hit.text}".lower().replace("ё", "е")))  # noqa: E731
             else:
                 with pg.connection() as conn:
                     expected = relevant(conn, question["page"], question["text"])
                 labelled = bool(len(expected))
-                matches = lambda hit: hit in expected
+                matches = lambda hit: hit in expected  # noqa: E731
             if not labelled:
                 skipped.append(question["question"])
                 continue

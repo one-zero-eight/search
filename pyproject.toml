@@ -77,6 +77,7 @@ dev = [
     "deepeval>=4.3.1",
     "deepteam>=1.0.10",
     "ipykernel>=7.4.0",
+    "prek>=0.5.12",
     "pytest>=9.1.1",
     "sentry-sdk>=2.72.0",
 ]
@@ -89,3 +90,7 @@ default-groups = ["dev", "pdf", "browser"]
 [tool.uv.sources]
 html-to-markdown = { path = "vendor/html_to_markdown-3.21.0-cp311-abi3-manylinux_2_34_x86_64.whl" }
 maxapi-python = { git = "https://github.com/MaxApiTeam/PyMax", rev = "c4cb917d354a1179be625925530d72c8aaa969ff" }
+
+[tool.ruff.lint.per-file-ignores]
+# pytest fixtures imported from another test module are redefined by the parameters that use them
+"tests/**" = ["F811"]

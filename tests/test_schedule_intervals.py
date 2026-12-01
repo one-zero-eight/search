@@ -1,7 +1,6 @@
 """Calendar and Sport projections retain exact, aware intervals for conflict checks."""
 
 from datetime import date, datetime
-from types import SimpleNamespace
 
 import pytest
 

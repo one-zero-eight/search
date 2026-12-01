@@ -8,7 +8,7 @@ from icalendar import Calendar, Event
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from pydantic import Field, SecretStr
 
-from catix.agent import calendar_tools, core
+from catix.agent import core
 from catix.agent.tools import AgentContext
 from catix.innohassle import agenda as agenda_module, client as backend, mcp_account, mcp_server
 from catix.settings import settings

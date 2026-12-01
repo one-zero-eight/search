@@ -14,7 +14,6 @@ from catix import personal_calendar
 from catix.api import ask
 from catix.api.app import app
 from catix.db import pg
-from catix.innohassle import client as innohassle
 from catix.innohassle import token as innohassle_token
 from catix.settings import settings
 from tests.test_api import FakeChats
@@ -141,6 +140,8 @@ TG, IH = f"tg:{TELEGRAM_ID}", "ih:test-calendar-account"
 
 @pytest.fixture
 def events():
+    if not settings.database_url:
+        pytest.skip("needs the database (DATABASE_URL)")
     def add(key: str, title: str, day: int) -> None:
         with pg.connection() as conn:
             conn.execute(

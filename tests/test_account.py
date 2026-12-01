@@ -13,7 +13,7 @@ from langgraph.types import Command
 from pydantic import SecretStr
 
 from catix import personal_calendar
-from catix.agent import calendar_approval, calendar_tools, roles
+from catix.agent import calendar_approval, roles
 from catix.agent.approval import DECLINED
 from catix.agent.core import LocalCalendarAccessMiddleware, build_agent
 from catix.agent.tools import TOOLS, AgentContext

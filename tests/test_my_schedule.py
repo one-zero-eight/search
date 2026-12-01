@@ -15,7 +15,7 @@ from catix.innohassle import agenda, mcp_account, mcp_client, mcp_server
 from catix.innohassle.client import ServiceError
 
 from tests.mcp_native_helpers import call
-from tests.test_schedule_source_timeouts import DAY as SOURCE_DAY, SPORT_TOKEN, TOKEN, sources, training_row
+from tests.test_schedule_source_timeouts import DAY as SOURCE_DAY, SPORT_TOKEN, TOKEN, sources, training_row  # noqa: F401 - pytest fixtures
 DAY = "2026-11-09"
 PERIOD = {"date_from": DAY, "date_to": DAY}
 ASKED = datetime.fromisoformat(DAY + "T06:00:00+03:00")

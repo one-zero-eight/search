@@ -13,7 +13,7 @@ from deepeval.test_case import LLMTestCase
 from langchain.agents.middleware.types import ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from catix.agent import core, roles
+from catix.agent import core
 from catix.agent.core import RunGuardMiddleware
 from tests.helpers import ContainsAll
 
@@ -174,7 +174,7 @@ def test_a_call_that_may_not_call_tools_may_not_start_the_markup_either(monkeypa
     such a call, and only there (a bias is a sampling setting, the server's cache stays)."""
     monkeypatch.setattr(core, "tool_call_token", lambda: 248058)
     seen = []
-    model = lambda request: seen.append(request) or ModelResponse(result=[AIMessage(content="Мидтерм в среду [m1].")])
+    model = lambda request: seen.append(request) or ModelResponse(result=[AIMessage(content="Мидтерм в среду [m1].")])  # noqa: E731
     RunGuardMiddleware().wrap_model_call(Req(core.settings.agent_max_model_calls - 1), model)
     RunGuardMiddleware().wrap_model_call(Req(1), model)
     assert seen[0].tool_choice == "none" and seen[0].model_settings == {"logit_bias": {"248058": -100}}
@@ -189,7 +189,7 @@ def test_a_call_carries_the_priority_of_its_question_with_the_models_extra_body(
     from catix.agent.core import PriorityMiddleware
 
     seen = []
-    model = lambda request: seen.append(request) or ModelResponse(result=[AIMessage(content="ok")])
+    model = lambda request: seen.append(request) or ModelResponse(result=[AIMessage(content="ok")])  # noqa: E731
     request = Req(0)
     request.model = types.SimpleNamespace(extra_body={"chat_template_kwargs": {"enable_thinking": False}})
     request.model_settings = {"logit_bias": {"1": -100}}

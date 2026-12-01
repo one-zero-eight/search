@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from catix.agent import core
 from catix.agent.tools import AgentContext
 from catix.innohassle.mcp_access import CONFIRMATION_TOOLS, CREDENTIAL_MODES
-from tests.test_mcp_event_drafts import CREATE, ID, signed, upstream
+from tests.test_mcp_event_drafts import CREATE, ID, signed, upstream  # noqa: F401 - pytest fixtures
 from tests.test_roles import ScriptedModel
 
 MUTATIONS = [('events_create_draft', CREATE),

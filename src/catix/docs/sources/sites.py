@@ -62,6 +62,7 @@ from catix.docs.store import AUDIENCES, PRODUCER, Document
 from catix.settings import settings
 
 if TYPE_CHECKING:
+    from catix.docs import parse_requests
     from catix.docs.frontier import Row
 
 REVALIDATE = timedelta(days=28)  # a page the site answered 304 is still read whole this often, so a change of the reading code reaches it
@@ -571,7 +572,7 @@ def service_catalog(js: str) -> list[dict]:
     out = []
     for m in re.finditer(r"\{url:`([^`]*)`.*?category:`([^`]*)`", js, flags=re.S):
         chunk = m.group(0)
-        field = lambda key: (lambda f: f.group(1) if f and f.group(1) is not None else "")(re.search(rf"\b{key}:(?:`([^`]*)`|null)", chunk))
+        field = lambda key: (lambda f: f.group(1) if f and f.group(1) is not None else "")(re.search(rf"\b{key}:(?:`([^`]*)`|null)", chunk))  # noqa: E731
         out.append({"url": m.group(1), "category": m.group(2), "name": field("resource"), "name_ru": field("resourceRu"), "title": field("title"),
                     "title_ru": field("titleRu"), "text": field("description"), "text_ru": field("descriptionRu")})
     return out

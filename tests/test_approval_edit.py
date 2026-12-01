@@ -4,7 +4,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from catix.agent import approval_edit
 from catix.agent.approval_edit import InvalidEdit, edit, fields
 from catix.api import ask
 from catix.api.schemas import ActionEdit

@@ -1,5 +1,4 @@
 """Automatic calendar offers must not duplicate service recommendations or bookings."""
-import asyncio
 import json
 from datetime import datetime, time, timedelta
 from types import SimpleNamespace

@@ -47,5 +47,3 @@ def test_unconfigured_message_discovers_chat_without_writing_content(monkeypatch
     put.assert_not_called()
     asyncio.run(bot._save(msg))
     assert register.call_count == 1  # no extra metadata write for every ignored message
-
-

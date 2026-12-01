@@ -13,7 +13,6 @@ import sys
 import time
 import uuid
 
-from langchain_core.messages import AIMessage
 
 from catix.db import pg
 from catix.agent.core import build_agent, final_answer

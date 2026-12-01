@@ -369,7 +369,7 @@ def clubs_get_clubs(
             "short_description": club["short_description"],
             "description": description[:1200],
             "leader": leader and {"name": leader["name"], "telegram": leader["telegram_alias"]},
-            "links": [{"label": l.get("label"), "url": l["link"]} for l in club["links"]],
+            "links": [{"label": link.get("label"), "url": link["link"]} for link in club["links"]],
         }))
     ranked.sort(key=lambda scored: scored[0])
     found = [item for _, item in ranked]

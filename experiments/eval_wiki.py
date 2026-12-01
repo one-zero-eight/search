@@ -8,7 +8,6 @@ reranked (what the `docs` source of the agent's `search` does). Small sample: re
 Usage: uv run python experiments/eval_wiki.py [--check]   (--check: only count the relevant pieces of each question)
 """
 
-import re
 import statistics
 import sys
 import time

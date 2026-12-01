@@ -11,7 +11,7 @@ import pytest
 from deepeval import assert_test
 from deepeval.test_case import LLMTestCase
 
-from tests.helpers import MatchesAny, NoMatch, ask
+from tests.helpers import MatchesAny, ask
 
 GENERAL = [
     "что такое did?",

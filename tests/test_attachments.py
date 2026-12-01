@@ -228,7 +228,7 @@ def test_bind_rejects_invalid_ids_before_db(monkeypatch, ids):
 def test_list_requires_chat_ownership_and_returns_only_metadata(monkeypatch):
     a = module()
     assert hasattr(a, "list_for_chat"), "list is missing"
-    conn = fake_connection(monkeypatch, rows=[record(chat_id="chat")])
+    fake_connection(monkeypatch, rows=[record(chat_id="chat")])
     assert [x.model_dump() for x in a.list_for_chat("alice", "chat")] == [{k: record()[k] for k in ("id", "filename", "media_type", "size_bytes", "pages")}]
     fake_connection(monkeypatch, rows=[record(chat_id="chat")], chat=False)
     with pytest.raises(a.AttachmentError) as error:

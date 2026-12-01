@@ -4,7 +4,6 @@ Business rules belong to the server. Host preflight validates discovered JSON
 schemas before approval; execution still sends the original business arguments.
 """
 
-import json
 from collections.abc import Mapping
 from typing import Any
 

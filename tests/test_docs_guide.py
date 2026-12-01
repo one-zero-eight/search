@@ -9,7 +9,7 @@ from catix.docs.sources import guide
 
 def test_the_real_guide_has_six_documents_with_stable_meta():
     docs = guide.compile_all()
-    assert [d.path for d in docs] == sorted(f"guide/{t}.{l}" for t in guide.LINKS for l in ("ru", "en"))
+    assert [d.path for d in docs] == sorted(f"guide/{t}.{lang}" for t in guide.LINKS for lang in ("ru", "en"))
     for d in docs:
         assert d.meta["title"]
         assert d.meta["resource"] == guide.LINKS[d.path.split("/")[1].rsplit(".", 1)[0]]

@@ -88,7 +88,7 @@ def test_the_section_a_page_of_the_site_names_first_is_not_part_of_the_documents
     assert (academic_year_of(old), academic_year_of(admission), academic_year_of(acts)) == (2024, 2026, 2026)
     assert series_of("Информация о приеме на 2026/27 учебный год — Сроки проведения приема") is None, "a section's own year is not a document's"
     staff = "Список научно-педагогических работников с окончанием срока действия трудового договора — В {} учебном году"
-    assert series_of(staff.format("2024/2025")) == series_of(staff.format("2025/2026")) != series_of(f"Приказ о стипендиях — В 2025/2026 учебном году")
+    assert series_of(staff.format("2024/2025")) == series_of(staff.format("2025/2026")) != series_of("Приказ о стипендиях — В 2025/2026 учебном году")
 
 
 def test_an_older_version_is_said_to_be_replaced():
