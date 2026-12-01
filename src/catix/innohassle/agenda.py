@@ -1,8 +1,8 @@
-"""The asker's whole agenda: InNoHassle feeds and bookings merged with the local AI Calendar; read by MCP account_get_my_schedule."""
+"""The asker's whole agenda: InNoHassle feeds and bookings merged with the local AI Calendar and Moodle deadlines; read by MCP account_get_my_schedule."""
 
 from datetime import date, datetime, time, timedelta
 
-from catix import personal_calendar
+from catix import moodle_sync, personal_calendar
 from catix.settings import settings
 
 MAX_EVENTS = 40
@@ -46,6 +46,36 @@ def read_ai_calendar(key: str, start: date, end: date) -> dict:
     return result
 
 
+_MOODLE_FIELDS = ("course", "shared", "url", "submission_status", "grading_status", "attempts_allowed", "attempts_used",
+                  "best_grade", "max_grade", "event_type", "pending")
+
+
+def _moodle_row(item: dict) -> dict:
+    """One moodle_sync.deadlines() item as an agenda row."""
+    due = item["due"].astimezone(settings.tz)
+    row = {"kind": "deadline", "deadline_type": item["kind"], "title": item["name"],
+           "date": f"{due:%Y-%m-%d %a}", "time": f"{due:%H:%M}", "starts_at": due.isoformat()}
+    row.update({k: item[k] for k in _MOODLE_FIELDS if item.get(k) is not None})
+    for k in ("cutoff", "opens"):
+        if item.get(k) is not None:
+            row[k] = item[k].astimezone(settings.tz).isoformat()
+    return row
+
+
+def read_moodle(innohassle_id: str, study_groups: list[str], start: date, end: date) -> dict:
+    """Moodle deadlines for an explicit period."""
+    period = [start.isoformat(), end.isoformat()]
+    found = moodle_sync.scopes(innohassle_id, study_groups)
+    if not found:
+        return {"range": period, "not_synced": True}
+    since = datetime.combine(start, time.min, settings.tz)
+    until = datetime.combine(end + timedelta(days=1), time.min, settings.tz)
+    rows = [_moodle_row(i) for i in sorted(moodle_sync.deadlines(innohassle_id, found, since, until),
+                                           key=lambda i: i["due"])]
+    return {"range": period, "events": rows[:MAX_EVENTS], "truncated": len(rows) > MAX_EVENTS}
+
+
+
 def _event(row, source):
     item = dict(row)
     if (not item.get("starts_at") and not item.get("date")) or any(
@@ -73,11 +103,19 @@ def _event(row, source):
     return item
 
 
-def merge_schedule(period, external, local):
-    """Keep usable components when another source fails; never mistake partial for empty."""
+def merge_schedule(period, external, local, moodle=None):
+    """Keep usable components when another source fails; never mistake partial for empty.
+
+    A None part was not requested. not_synced means Moodle sync is off; it does not make the agenda incomplete."""
     events, sources, not_read, source_errors = [], {}, [], {}
-    parts = [("innohassle", external, ("schedule", "bookings")), ("ai_calendar", local, ("events",))]
+    parts = [("innohassle", external, ("schedule", "bookings")), ("ai_calendar", local, ("events",)),
+             ("moodle", moodle, ("events",))]
     for source, data, fields in parts:
+        if data is None:
+            continue
+        if isinstance(data, dict) and data.get("not_synced") is True and data.get("range") == period:
+            sources[source] = {"status": "not_synced", "truncated": False}
+            continue
         if (not isinstance(data, dict) or "error" in data or data.get("range") != period):
             sources[source] = {"status": "unavailable", "truncated": False}
             reason = "sign_in_required" if isinstance(data, dict) and data.get("sign_in_required") is True else "unavailable"
@@ -122,7 +160,8 @@ def merge_schedule(period, external, local):
         not_read.extend(f"{source}: {problem}" for problem in dict.fromkeys(problems))
     events.sort(key=lambda item: (item.get("starts_at") or item.get("date", ""), item.get("title") or ""))
     return {"range": period, "timezone": str(settings.tz), "events": events, "total": len(events),
-            "sources": sources, "complete": all(s["status"] == "complete" for s in sources.values()),
+            "sources": sources,
+            "complete": all(s["status"] == "complete" for s in sources.values() if s["status"] != "not_synced"),
             "not_read": not_read, "source_errors": source_errors,
             "truncated": any(s["truncated"] for s in sources.values()),
             "checked_at": datetime.now(settings.tz).isoformat()}

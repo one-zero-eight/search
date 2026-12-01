@@ -37,7 +37,6 @@ def test_ask_uses_all_verified_groups_without_telegram(
             (1, 'Public', 'all', false), (2, 'First', 'B26', true), (3, 'Second', 'B27', true),
             (4, 'Legacy first', 'B26', false), (5, 'Other', 'B99', true),
             (6, 'Not public', 'all', true), (7, 'Legacy other', 'B99', false)""")
-    monkeypatch.setattr(settings, "innohassle_service_token", None)
     monkeypatch.setattr(token, "claims", lambda t: {"uid": "u1", "email": "a@innopolis.university"})
     monkeypatch.setattr(ask, "_asker_name", lambda token: None)
     seen = []

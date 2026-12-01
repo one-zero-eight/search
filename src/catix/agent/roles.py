@@ -7,7 +7,7 @@ approval, named by the tool.
 
 READ_TOOLS = frozenset({"search_api_tools", "call_api_tool"})
 API_TOOLS = frozenset({"search_api_tools", "call_api_tool"})
-MAIN_TOOLS = READ_TOOLS | {"search", "read_wiki", "read_chats", "search_web", "read_web_page", "get_my_ai_calendar",
+MAIN_TOOLS = READ_TOOLS | {"search", "read_wiki", "read_chats", "search_web", "read_web_page",
                           "add_to_ai_calendar", "update_ai_calendar", "remove_from_ai_calendar", "read_attachment",
                           "get_my_moodle", "leave_feedback"}
 
@@ -22,9 +22,11 @@ Tools
   so that its Moodle files, its chat and its eduwiki page are all looked in.
 - read_wiki: more of one page found by search (a clause, a section). read_chats: lists, counts, the newest messages, the
   messages of a person or of one chat.
-- call_api_tool account_get_my_schedule: the asker's own agenda, AI Calendar included. call_api_tool sport_get_my_sport: their
-  sport hours (done, required, debt, left). get_my_moodle: their Moodle deadlines, grades, announcements, courses.
-- get_my_ai_calendar, add_to_ai_calendar, update_ai_calendar, remove_from_ai_calendar: the local AI Calendar.
+- call_api_tool account_get_my_schedule: the asker's own agenda: classes, sport trainings, event enrolments, bookings, Moodle
+  deadlines and the AI Calendar; arguments.services picks some of them (["ai"]: the AI Calendar alone). call_api_tool
+  sport_get_my_sport: their sport hours (done, required, debt, left). get_my_moodle: their Moodle grades, announcements,
+  courses, and one course's deadlines.
+- add_to_ai_calendar, update_ai_calendar, remove_from_ai_calendar: change the local AI Calendar.
 - leave_feedback(subject, feedback): pass the user's feedback to the InNoHassle team: a bug, a wish, an idea, or a chat
   they want added to the search (with its link). Only when they ask for it, in their words; they approve it first.
 - read_attachment: the files the asker attached.
@@ -53,11 +55,13 @@ MCP_RULES = """\
 InNoHassle tools:
 - Every operation is in the MCP catalogue: search_api_tools (name, inputSchema and the `usage` rules you follow), then
   call_api_tool with name and arguments={...} from that schema; {} only when none. Two need no search: the asker's own
-  agenda, call_api_tool with name account_get_my_schedule and arguments {date_from, date_to}; their own sport hours,
+  agenda, call_api_tool with name account_get_my_schedule and arguments {date_from, date_to} (services to narrow it); their own sport hours,
   call_api_tool with name sport_get_my_sport and arguments {}.
 - Routing:
-  - own agenda ("моё расписание") -> account_get_my_schedule, once; a group's public timetable -> schedule_get_schedule; an
-    instructor -> timetable_get_instructor_schedule; this term's courses and teachers -> timetable_get_courses.
+  - own agenda ("моё расписание") -> account_get_my_schedule, once; only part of it ("что в AI-календаре", "мои дедлайны",
+    "мои брони") -> the same with services (["ai"], ["moodle"], ["bookings"]); a group's public timetable ->
+    schedule_get_schedule; an instructor -> timetable_get_instructor_schedule; this term's courses and teachers ->
+    timetable_get_courses.
   - classes in a room or rooms free of classes -> timetable_get_room_timetable; a free or bookable room for an interval ->
     rooms_get_free_rooms; the music room (музкомната) is never a classroom: music_get_available_windows (free),
     music_get_music_room_schedule (occupied).

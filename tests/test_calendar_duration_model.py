@@ -18,7 +18,7 @@ from catix.settings import settings
 def test_model_leaves_unknown_end_to_explicit_host_proposal(monkeypatch, known_end):
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"get_my_ai_calendar", "add_to_ai_calendar", "search_api_tools", "call_api_tool"}))
+    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"add_to_ai_calendar", "search_api_tools", "call_api_tool"}))
     monkeypatch.setattr(settings, "agent_max_model_calls", 4)
     monkeypatch.setattr(personal_calendar, "account_key", lambda *a: "ih:synthetic")
     monkeypatch.setattr(personal_calendar, "add_event", lambda *a, **kw: pytest.fail("Stop at approval; no write"))

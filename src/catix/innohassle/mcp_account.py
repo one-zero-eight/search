@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from time import perf_counter
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, get_args
 
 if TYPE_CHECKING:
     from catix.innohassle import client as innohassle
@@ -30,6 +30,9 @@ _timeout_log = logging.getLogger("catix.mcp.schedule_sources")
 
 
 DEFAULT_DAYS = 7
+AgendaService = Literal["classes", "sport", "events", "bookings", "ai", "moodle"]
+AGENDA_SERVICES: tuple[str, ...] = get_args(AgendaService)
+_FEEDS = (("classes", "class"), ("sport", "sport"), ("events", "event"))  # service -> `kind` of _calendar
 
 
 def _now() -> datetime:
@@ -254,17 +257,22 @@ def _sport_calendar(token: str, start: date, end: date) -> list[dict]:
     return _calendar_items(calendar.to_ical(), "sport", start, end)
 
 
-def _calendar(token: str, start: date, end: date, sport_token: str | None = None) -> tuple[list[dict], dict[str, str], dict[str, str]]:
+def _calendar(token: str, start: date, end: date, sport_token: str | None = None,
+              kinds: frozenset[str] = frozenset({"class", "sport", "event"})) -> tuple[list[dict], dict[str, str], dict[str, str]]:
     """The asker's InNoHassle calendars in the period (classes, sport, the events they enrolled in), each
     item with its `kind`; and what could not be read, by kind. Read concurrently rather than waiting on each service in turn.
     Raises ServiceError 401 when InNoHassle does not accept the token."""
     from catix.innohassle import client as innohassle
 
+    if not kinds:
+        return ([], {}, {})
     with ThreadPoolExecutor(max_workers=len(innohassle.MY_CALENDARS) + 1) as pool:
-        asked: dict[str, Future] = {"class": pool.submit(_read_source, "class_calendar", _class_calendar, token, start, end)}
+        asked: dict[str, Future] = {}
+        if "class" in kinds:
+            asked["class"] = pool.submit(_read_source, "class_calendar", _class_calendar, token, start, end)
         asked.update({kind: pool.submit(_read_source, f"{kind}_calendar", innohassle.my_calendar_ics, token, kind)
-                      for kind in innohassle.MY_CALENDARS if kind != "sport" or not sport_token})
-        if sport_token:
+                      for kind in innohassle.MY_CALENDARS if kind in kinds and (kind != "sport" or not sport_token)})
+        if sport_token and "sport" in kinds:
             asked["sport"] = pool.submit(_read_source, "sport_calendar", _sport_calendar, sport_token, start, end)
     items, problems, errors = ([], {}, {})
     for kind, future in asked.items():
@@ -340,14 +348,25 @@ def _future_span(day: date, time_from: time, time_to: time) -> str | None:
     return None
 
 
-def _external_schedule(token: str, start: date, end: date, sport_token: str | None) -> dict:
+def _moodle_agenda(token: str, uid: str, start: date, end: date) -> dict:
+    """The asker's Moodle deadlines in the period: their synced courses and those their verified study groups share."""
+    from catix import groups
+    from catix.innohassle import agenda
+    return agenda.read_moodle(uid, groups.website_groups(token), start, end)
+
+
+def _external_schedule(token: str, start: date, end: date, sport_token: str | None, kinds: frozenset[str],
+                       bookings: bool) -> dict:
     """The InNoHassle part of the agenda: classes, sport, event enrolments, bookings. Raises ServiceError."""
     result: dict = {"now": _now().strftime("%Y-%m-%d %H:%M"), "range": [start.isoformat(), end.isoformat()]}
-    schedule, problems, errors = _calendar(token, start, end, sport_token)
+    schedule, problems, errors = _calendar(token, start, end, sport_token, kinds)
     result["schedule"] = schedule[:MAX_ITEMS]
     if len(schedule) > MAX_ITEMS:
         result["note"] = f"Only the first {MAX_ITEMS} of {len(schedule)} are shown; narrow the dates."
-    result["bookings"], not_booked, booking_errors = _bookings(token, start, end)
+    if bookings:
+        result["bookings"], not_booked, booking_errors = _bookings(token, start, end)
+    else:
+        result["bookings"], not_booked, booking_errors = [], [], {}
     errors.update(booking_errors)
     if errors:
         result["source_errors"] = errors
@@ -357,15 +376,19 @@ def _external_schedule(token: str, start: date, end: date, sport_token: str | No
     return result
 
 
-@tool(**metadata(usage="The asker's whole agenda for one period: selected class/English calendars, sport, event enrolments, room and music bookings AND their AI Calendar. Call it directly with date_from/date_to (no search needed), once. Report not_read, truncated and complete=false; a partial or unavailable source never establishes free time. Not a public group timetable. Keep calendar_event_id and booking_id for changes."))
+@tool(**metadata(usage="The asker's own agenda for one period: selected class/English calendars (classes), checked-in sport trainings (sport), event enrolments (events), room and music bookings (bookings), the AI Calendar (ai) and Moodle deadlines (moodle). Call it directly with date_from/date_to (no search needed), once. services picks sources: omit it or [] for all; [\"ai\"] reads the AI Calendar alone, [\"moodle\"] the deadlines. Report not_read, truncated and complete=false; a partial or unavailable source never establishes free time. sources.moodle status not_synced: Moodle sync is off in the InNoHassle browser extension; say so only when deadlines were asked. Moodle deadlines (kind=deadline) are due moments, not busy time. Not a public group timetable. Keep calendar_event_id and booking_id for changes."))
 @result_boundary()
 def account_get_my_schedule(
     date_from: date | None = None, date_to: date | None = None,
+    services: Annotated[list[AgendaService] | None, Field(description=(
+        "Sources to read; omit or [] for all. classes: selected class and English calendars; sport: checked-in sport "
+        "trainings; events: event enrolments; bookings: room and music room bookings; ai: the AI Calendar; "
+        "moodle: Moodle deadlines."))] = None,
     *, token: str = Depends(require_innohassle), sport_token: str | None = Depends(optional_sport),
     account: tuple[str, int | None] = Depends(require_account),
 ) -> dict:
-    """The signed-in user's CURRENT PERSONAL agenda: selected/subscribed class calendars (English and course selections), sport, event enrolments, personal room/music bookings and the local AI Calendar.
-    Моё расписание, мой календарь, что у меня завтра: выбранный английский, курсы, спорт, мои бронирования и личные события.
+    """The signed-in user's CURRENT PERSONAL agenda: selected/subscribed class calendars (English and course selections), sport, event enrolments, personal room/music bookings, Moodle deadlines and the local AI Calendar.
+    Моё расписание, мой календарь, что у меня завтра: выбранный английский, курсы, спорт, мои бронирования, дедлайны Moodle, только AI-календарь и личные события.
 
     Uses the user's authenticated calendar feeds, not the public academic-group timetable, which can contain other English
     streams. No group argument. Seven days from today by default.
@@ -377,18 +400,30 @@ def account_get_my_schedule(
     end = date_to or start + timedelta(days=DEFAULT_DAYS - 1)
     if end < start:
         return invalid_arguments("date_to must not be before date_from.")
-    try:
-        external = _external_schedule(token, start, end, sport_token)
-    except innohassle.ServiceError as e:
-        if e.status == 401:
-            return {"error": _why(e, "The InNoHassle schedule")}
-        external = {"error": _why(e, "The InNoHassle schedule")}
-    try:
-        local = agenda.read_ai_calendar(personal_calendar.account_key(*account), start, end)
-    except Exception:  # noqa: BLE001 - the database being down must not hide the InNoHassle agenda
-        _timeout_log.warning("AI Calendar unavailable for the agenda")
-        local = {"error": "unavailable"}
-    return agenda.merge_schedule([start.isoformat(), end.isoformat()], external, local)
+    wanted = set(services or AGENDA_SERVICES)
+    kinds = frozenset(kind for service, kind in _FEEDS if service in wanted)
+    external = local = moodle = None
+    if kinds or "bookings" in wanted:
+        try:
+            external = _external_schedule(token, start, end, sport_token, kinds, "bookings" in wanted)
+        except innohassle.ServiceError as e:
+            if e.status == 401:
+                return {"error": _why(e, "The InNoHassle schedule")}
+            external = {"error": _why(e, "The InNoHassle schedule")}
+    if "ai" in wanted:
+        try:
+            local = agenda.read_ai_calendar(personal_calendar.account_key(*account), start, end)
+        except Exception:  # noqa: BLE001 - the database being down must not hide the InNoHassle agenda
+            _timeout_log.warning("AI Calendar unavailable for the agenda")
+            local = {"error": "unavailable"}
+    if "moodle" in wanted:
+        try:
+            moodle = _moodle_agenda(token, account[0], start, end)
+        except Exception:  # noqa: BLE001 - the database being down must not hide the rest of the agenda
+            _timeout_log.warning("Moodle deadlines unavailable for the agenda")
+            moodle = {"error": "unavailable"}
+    result = agenda.merge_schedule([start.isoformat(), end.isoformat()], external, local, moodle)
+    return {**result, "services": [s for s in AGENDA_SERVICES if s in wanted]}
 
 
 @tool(**metadata(usage="The asker's own profile only, never anyone else's. Use the name only where the request needs it (signing a "

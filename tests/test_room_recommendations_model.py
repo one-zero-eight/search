@@ -104,7 +104,7 @@ def test_model_routes_generic_rooms_without_agenda(monkeypatch, services, case, 
     monkeypatch.setattr(agenda, "events_between", local_events)
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"get_my_ai_calendar", "search_api_tools", "call_api_tool"}))
+    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"search_api_tools", "call_api_tool"}))
     model = ChatOpenAI(base_url=str(settings.llm_route), api_key=SecretStr("not-needed"), model=settings.llm_model,
                        max_completion_tokens=900, temperature=0, timeout=60, max_retries=0,
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})

@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 from pydantic import SecretStr
 
+from fastmcp.exceptions import ToolError
+
 from catix.agent.tools import AgentContext
 from catix.innohassle import agenda, mcp_account, mcp_client, mcp_server
 from catix.innohassle.client import ServiceError
@@ -37,7 +39,7 @@ def external_is(monkeypatch, external):
     """Stub the InNoHassle half of the MCP agenda; an exception instance is raised instead. Returns the calls."""
     seen = []
 
-    def read(token, start, end, sport_token):
+    def read(token, start, end, sport_token, *services):
         seen.append((token, start, end, sport_token))
         if isinstance(external, Exception):
             raise external
@@ -185,7 +187,7 @@ def test_all_failed_is_not_a_successful_empty_agenda(monkeypatch):
     monkeypatch.setattr(agenda, "events_between", broken)
     result = agenda_of()
     assert result["complete"] is False and result["events"] == []
-    assert all(s["status"] == "unavailable" for s in result["sources"].values())
+    assert all(s["status"] == "unavailable" for name, s in result["sources"].items() if name != "moodle")
     assert "sensitive" not in str(result)
 
 
@@ -253,3 +255,62 @@ def test_agenda_progress_is_shown_before_any_tool_result(monkeypatch, tool_name)
     monkeypatch.setattr(ask, "agent", lambda: Stream())
     asyncio.run(ask.stream_agent({}, {}, CONTEXT, queue))
 
+
+
+def test_services_reads_only_the_named_sources(monkeypatch):
+    kinds_seen = []
+
+    def calendar(token, start, end, sport_token=None, kinds=None):
+        kinds_seen.append(kinds)
+        return [], {}, {}
+
+    def no_bookings(*args):
+        pytest.fail("bookings were not asked for")
+
+    def no_local(*args):
+        pytest.fail("the AI Calendar was not asked for")
+
+    monkeypatch.setattr(mcp_account, "_calendar", calendar)
+    monkeypatch.setattr(mcp_account, "_bookings", no_bookings)
+    monkeypatch.setattr(agenda, "events_between", no_local)
+    out = agenda_of(**PERIOD, services=["sport"])
+    assert kinds_seen == [frozenset({"sport"})]
+    assert out["sources"].keys() == {"innohassle"} and out["services"] == ["sport"]
+
+    monkeypatch.setattr(agenda, "events_between", lambda *a: [])
+    monkeypatch.setattr(mcp_account, "_bookings", lambda *a: ([], [], {}))
+    out = agenda_of(**PERIOD, services=[])
+    assert out["services"] == ["classes", "sport", "events", "bookings", "ai", "moodle"]
+    assert out["sources"].keys() == {"innohassle", "ai_calendar", "moodle"}
+    assert out["sources"]["moodle"]["status"] == "not_synced" and out["complete"] is True
+
+
+def test_unknown_service_is_refused(monkeypatch):
+    def no_read(*args, **kwargs):
+        pytest.fail("a refused request must not read anything")
+
+    monkeypatch.setattr(mcp_account, "_external_schedule", no_read)
+    monkeypatch.setattr(agenda, "events_between", no_read)
+    with pytest.raises(ToolError):
+        agenda_of(**PERIOD, services=["calendar"])
+
+
+def test_moodle_deadlines_join_the_agenda(monkeypatch):
+    from datetime import timezone
+
+    from catix.moodle_sync import Scope
+
+    monkeypatch.setattr(mcp_account, "_moodle_agenda", lambda token, uid, s, e: agenda.read_moodle(uid, [], s, e))
+    due = datetime.fromisoformat(DAY + "T23:59:00+03:00").astimezone(timezone.utc)
+    scopes = []
+    monkeypatch.setattr(agenda.moodle_sync, "scopes", lambda *a, **k: scopes)
+    monkeypatch.setattr(agenda.moodle_sync, "deadlines", lambda *a, **k: [
+        {"kind": "assignment", "name": "Homework 3", "course": "Algebra", "due": due, "shared": False}])
+    scopes.append(Scope("synthetic-owner", 7, True))
+    out = agenda_of(**PERIOD, services=["moodle"])
+    [event] = out["events"]
+    assert (event["source"], event["kind"], event["deadline_type"], event["time"]) == ("moodle", "deadline", "assignment", "23:59")
+    assert out["sources"]["moodle"]["status"] == "complete"
+    scopes.clear()
+    out = agenda_of(**PERIOD, services=["moodle"])
+    assert out["sources"]["moodle"]["status"] == "not_synced" and out["not_read"] == [] and out["complete"] is True

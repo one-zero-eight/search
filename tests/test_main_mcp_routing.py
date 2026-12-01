@@ -82,87 +82,24 @@ def test_api_identifiers_cannot_resurrect_old_citations():
     assert "Old unrelated page" not in answer and "[1]" not in answer
 
 
-@pytest.mark.parametrize("kind", ["schedule", "bot_calendar"])
-def test_empty_calendar_read_in_full_graph(mcp_http_protocol, monkeypatch, kind):
-    from catix.agent import calendar_tools
-    from catix.innohassle import agenda
+def test_empty_calendar_read_in_full_graph(mcp_http_protocol, monkeypatch):
     from catix.innohassle import client
 
     day, group = "2026-11-08", "B26-CSE-01"
     context = AgentContext(study_group=group, user_telegram_id=123)
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
-    if kind == "schedule":
-        monkeypatch.setattr(client, "event_groups", lambda: [{"name": group, "alias": group}])
-        monkeypatch.setattr(client, "group_schedule_ics",
-                            lambda alias: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n")
-        direct = call("call_api_tool", {"name": "schedule_get_schedule",
-                      "arguments": {"group": group, "date_from": day, "date_to": day}}, "r1")
-        answer = "Пар нет."
-        empty_key = "classes"
-    else:
-        monkeypatch.setattr(calendar_tools.personal_calendar, "telegram_key", lambda uid: "account:bot")
-        monkeypatch.setattr(agenda, "events_between", lambda key, start, end: [])
-        direct = call("get_my_ai_calendar", {"date_from": day, "date_to": day}, "r1")
-        answer = "В личном календаре событий нет."
-        empty_key = "events"
+    monkeypatch.setattr(client, "event_groups", lambda: [{"name": group, "alias": group}])
+    monkeypatch.setattr(client, "group_schedule_ics",
+                        lambda alias: "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n")
+    direct = call("call_api_tool", {"name": "schedule_get_schedule",
+                  "arguments": {"group": group, "date_from": day, "date_to": day}}, "r1")
+    answer = "Пар нет."
+    empty_key = "classes"
     out = run([direct, AIMessage(content=answer)], context=context)
     results = [m for m in out["messages"] if isinstance(m, ToolMessage)]
     payload = json.loads(results[0].content)
     assert payload[empty_key] == [] and payload["range"] == [day, day]
     assert core.final_answer(out["messages"], {}).answer == answer
-
-
-@pytest.mark.parametrize("empty", [False, True])
-def test_web_ai_calendar_is_read_without_mcp(monkeypatch, empty):
-    from pydantic import SecretStr
-    from catix.agent import calendar_tools
-    from catix.innohassle import agenda
-    from catix.innohassle import mcp_server
-
-    owners, reads = [], []
-    events = [] if empty else [{"title": "Personal meeting"}]
-    monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
-
-    monkeypatch.setattr(calendar_tools.personal_calendar, "account_key", lambda uid, *a: owners.append(uid) or "ih:u1")
-    monkeypatch.setattr(agenda, "events_between", lambda *a: reads.append(a) or events)
-    def no_mcp(*args, **kwargs):
-        pytest.fail("Local calendar reads must not consult or call MCP")
-
-    monkeypatch.setattr(api_tools.mcp_client, "request_sync", no_mcp)
-    monkeypatch.setattr(mcp_server, "build_server", no_mcp)
-    answer = "В личном календаре событий нет." if empty else "В личном календаре: Personal meeting."
-    out = run([
-        call("get_my_ai_calendar", {"date_from": "2026-11-08", "date_to": "2026-11-08"}, "r1"),
-        AIMessage(content=answer),
-    ], context=AgentContext(innohassle_id="u1", innohassle_token=SecretStr("synthetic-user")))
-    payload = json.loads(next(m.content for m in out["messages"] if isinstance(m, ToolMessage) and m.name == "get_my_ai_calendar"))
-    assert payload["events"] == events and payload["range"] == ["2026-11-08", "2026-11-08"]
-    assert owners and set(owners) == {"u1"}
-    assert len(reads) == 1 and reads[0][0] == "ih:u1"
-    assert core.final_answer(out["messages"], {}).answer == answer
-
-
-def test_bot_reads_known_group_and_linked_calendar_on_the_supervisor(public_read, monkeypatch):
-    from catix.agent import calendar_tools
-    from catix.innohassle import agenda
-
-    identities, reads = [], []
-    monkeypatch.setattr(calendar_tools.personal_calendar, "telegram_key", lambda uid: identities.append(uid) or "account:bot")
-    monkeypatch.setattr(agenda, "events_between", lambda key, start, end: reads.append((key, start, end)) or [{"title": "Study meeting"}])
-    day = "2026-11-08"
-    parallel = AIMessage(content="", tool_calls=[
-        {"name": "call_api_tool", "args": {"name": "schedule_get_schedule", "arguments": {"date_from": day, "date_to": day}}, "id": "r1"},
-        {"name": "get_my_ai_calendar", "args": {"date_from": day, "date_to": day,
-                                                 "runtime": {"context": {"user_telegram_id": 999}}}, "id": "r2"},
-    ])
-    out = run([parallel, AIMessage(content="Личные события: Study meeting.")],
-              context=AgentContext(study_group="B26-CSE-01", user_telegram_id=123), question="Что у меня завтра?")
-    assert identities == [123] and reads[0][0] == "account:bot"
-    schedule = next(args for name, args in public_read if name == "call_tool")
-    assert schedule == {"name": "schedule_get_schedule", "arguments": {"group": "B26-CSE-01", "date_from": day, "date_to": day}}
-    results = [m for m in out["messages"] if isinstance(m, ToolMessage)]
-    assert {m.name for m in results} == {"call_api_tool", "get_my_ai_calendar"}
-    assert "Study meeting" in next(m.content for m in results if m.name == "get_my_ai_calendar")
 
 
 @pytest.mark.parametrize("markup", [False, True])

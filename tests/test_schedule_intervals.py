@@ -64,10 +64,9 @@ def test_all_day_interval_uses_exclusive_end_date():
 
 
 @pytest.mark.parametrize("count,truncated", [(40, False), (41, True)])
-def test_local_calendar_reads_a_sentinel_and_reports_truncation(monkeypatch, count, truncated):
-    from catix.agent import calendar_tools
+def test_ai_calendar_reads_a_sentinel_and_reports_truncation(monkeypatch, count, truncated):
+    from catix.innohassle import agenda
     from catix.personal_calendar import PersonalEvent
-    from tests.sport_helpers import CONTEXT
 
     seen = []
     def between(key, start, end, limit=40):
@@ -75,7 +74,7 @@ def test_local_calendar_reads_a_sentinel_and_reports_truncation(monkeypatch, cou
         return [PersonalEvent(i, "Appointment", datetime.fromisoformat("2026-11-09T10:00:00+03:00"),
                               datetime.fromisoformat("2026-11-09T11:00:00+03:00"), False, None)
                 for i in range(count)][:limit]
-    monkeypatch.setattr(calendar_tools.personal_calendar, "between", between)
-    result = calendar_tools.get_my_ai_calendar.func(SimpleNamespace(context=CONTEXT), date(2026, 11, 9), date(2026, 11, 9))
+    monkeypatch.setattr(agenda.personal_calendar, "between", between)
+    result = agenda.read_ai_calendar("ih:u1", date(2026, 11, 9), date(2026, 11, 9))
     assert seen == [41]
     assert len(result["events"]) == 40 and result["truncated"] is truncated

@@ -87,9 +87,6 @@ def test_unknown_names_cannot_pass_the_single_catalogue(gateway, name):
 
 @pytest.mark.parametrize('token', [None, ''])
 def test_missing_token_cannot_use_service_credentials(gateway, monkeypatch, token):
-    from pydantic import SecretStr
-    from catix.settings import settings
-    monkeypatch.setattr(settings, 'innohassle_service_token', SecretStr('service-secret'))
     with pytest.raises(actions.ReadError, match='sign in'):
         read(NAME, {}, token)
     assert not gateway.asked

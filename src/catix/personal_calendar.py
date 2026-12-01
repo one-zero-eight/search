@@ -2,36 +2,22 @@
 
 The events are kept under the person's InNoHassle account, 'ih:<InNoHassle id>', and only there. The site (api/users.py:
 the button POST /users/my-calendar/events/{id} and the calendar GET /users/my-calendar.ics) takes the account from the
-token, the Telegram bot asks InNoHassle for the account linked to the Telegram id (accounts/v0/users/by-telegram-id). A
-user of the bot InNoHassle does not know adds nothing: the bot asks them to link the Telegram to InNoHassle first.
-Events added under 'tg:<telegram id>' before move to the account as soon as it is known.
+token. Events added under 'tg:<telegram id>' before move to the account as soon as it is known.
 """
 
 import json
-import logging
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from psycopg.errors import UniqueViolation
 
-from catix.common import cache
 from catix.db import pg
-from catix.innohassle import client as innohassle
 from catix.settings import settings
 
-log = logging.getLogger("catix.calendar")
 
 MAX_PROPOSALS = 3
 PROPOSED_DURATION_MINUTES = 90
-ACCOUNT_TTL = 3600.0  # The InNoHassle account of a Telegram id is trusted for an hour; a miss is asked again each time.
-
-CONNECT_TELEGRAM = "https://innohassle.ru/account/connect-telegram"
-NOT_LINKED = (
-    "Календарь хранится в вашем аккаунте InNoHassle, а этот Telegram к нему не привязан. "
-    f"Привяжите его: {CONNECT_TELEGRAM}, и нажмите ещё раз."
-)
-UNAVAILABLE = "InNoHassle сейчас не отвечает, а календарь хранится там. Попробуйте позже."
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,31 +49,6 @@ def account_key(innohassle_id: str, telegram_id: int | None = None) -> str:
             )
             conn.execute("UPDATE personal_events SET user_key = %s WHERE user_key = %s", (key, old))
     return key
-
-
-class NoAccount(Exception):
-    """No InNoHassle account to keep a Telegram user's events under; the message is what to tell them."""
-
-
-def telegram_key(telegram_id: int) -> str:
-    """The calendar key of a user of the Telegram bot: the InNoHassle account linked to their Telegram id. Raises
-    NoAccount when InNoHassle knows no such account (NOT_LINKED) or cannot be asked: no service token, down (UNAVAILABLE)."""
-    key = f"innohassle-account:tg:{telegram_id}"
-    found, account = cache.get(key)
-    if found:
-        return account_key(account, telegram_id)
-    try:
-        account = innohassle.user_id_by_telegram_id(telegram_id)
-    except innohassle.ServiceTokenError as e:
-        log.warning("no InNoHassle account lookup for telegram id %s: %s", telegram_id, e)
-        raise NoAccount(UNAVAILABLE) from e
-    except Exception as e:
-        log.exception("InNoHassle account lookup for telegram id %s failed", telegram_id)
-        raise NoAccount(UNAVAILABLE) from e
-    if account is None:
-        raise NoAccount(NOT_LINKED)
-    cache.put(key, account, ACCOUNT_TTL)
-    return account_key(account, telegram_id)
 
 
 # ---- events ---------------------------------------------------------------------------------------------------

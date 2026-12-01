@@ -321,7 +321,7 @@ def test_references_are_local_only(monkeypatch, rpc, external):
 def test_invalid_parallel_batch_pairs_every_call_and_executes_none(monkeypatch, rpc):
     calls = [action({**ARGUMENTS, "title": "Planning"}, "valid"), action(ARGUMENTS, "invalid"),
              action({}, "read", "maps_scenes_scenes"),
-             {"name": "get_my_ai_calendar", "args": {}, "id": "local-read"}]
+             {"name": "read_chats", "args": {"chat_id": 1}, "id": "local-read"}]
     agent, model = graph(monkeypatch, calls)
     initial = {"messages": [HumanMessage("Book the room and read my calendar."), *discovery()],
                "api_prepared": [{"call_id": "invalid", "target": TARGET, "arguments": ARGUMENTS, "schema": {}}]}

@@ -140,7 +140,7 @@ def test_a_past_action_is_refused_at_execution_and_by_direct_mcp(music_room):
 
 
 def test_only_local_calendar_writes_require_the_site_token_and_owner():
-    public = ["search", "read_wiki", "search_api_tools", "call_api_tool", "get_my_ai_calendar"]
+    public = ["search", "read_wiki", "search_api_tools", "call_api_tool"]
     writes = ["add_to_ai_calendar", "update_ai_calendar", "remove_from_ai_calendar"]
     tools = [SimpleNamespace(name=name) for name in public + writes]
 
@@ -184,7 +184,7 @@ def test_external_tools_are_registered_only_through_shared_mcp():
     assert set(API_APPROVAL) == {"call_api_tool"}
     shared = {"search_api_tools", "call_api_tool"}
     assert shared <= roles.MAIN_TOOLS <= known
-    assert {"get_my_ai_calendar", "add_to_ai_calendar", "update_ai_calendar", "remove_from_ai_calendar"} <= known
+    assert {"add_to_ai_calendar", "update_ai_calendar", "remove_from_ai_calendar"} <= known
     assert not {name for name in known if name.endswith("my_schedule")}  # The agenda is the MCP tool account_get_my_schedule.
     assert not {"book_music_room", "sport_checkin", "get_courses", "get_schedule",
                 "get_clubs", "get_university_events", "find_room"} & known
@@ -244,12 +244,6 @@ def ai_calendar(monkeypatch):
     monkeypatch.setattr(personal_calendar, "event_of", lambda key, event_id: HACKATHON if (key, event_id) == ("ih:u1", 5) else None)
     monkeypatch.setattr(personal_calendar, "delete_event", lambda key, event_id: removed.append((key, event_id)) or event_id == 5)
 
-    def telegram_key(telegram_id):
-        if telegram_id != 7:
-            raise personal_calendar.NoAccount(personal_calendar.NOT_LINKED)
-        return "ih:u1"
-
-    monkeypatch.setattr(personal_calendar, "telegram_key", telegram_key)
     return removed
 
 
@@ -289,10 +283,12 @@ def test_the_schedule_has_every_calendar_of_the_asker_and_says_what_it_could_not
     assert out["sources"]["ai_calendar"]["status"] == "complete", "MCP reads the local calendar too"
     assert [(i["source"], i["calendar_event_id"], i["title"]) for i in out["events"] if i["source"] == "ai_calendar"] == [
         ("ai_calendar", 5, "Хакатон")]  # fmt: skip
-    local = calendar_tools.get_my_ai_calendar.func(SimpleNamespace(context=SITE), DAY, DAY)
+    local = call("account_get_my_schedule", {"date_from": DAY.isoformat(), "date_to": DAY.isoformat(), "services": ["ai"]}, token="user-token")
+    assert local["services"] == ["ai"] and set(local["sources"]) == {"ai_calendar"}
     assert local["events"] == [{"calendar_event_id": 5, "date": HACKATHON.starts_at.strftime("%Y-%m-%d %a"), "title": "Хакатон",
-                                   "all_day": False, "starts_at": HACKATHON.starts_at.isoformat(), "ends_at": HACKATHON.ends_at.isoformat(),
-                                   "time": "10:00-18:00", "place": "108", "source": "https://t.me/c/1/2"}]  # fmt: skip
+                                "all_day": False, "starts_at": HACKATHON.starts_at.isoformat(), "ends_at": HACKATHON.ends_at.isoformat(),
+                                "time": "10:00-18:00", "place": "108", "source_url": "https://t.me/c/1/2", "source": "ai_calendar",
+                                "kind": "personal"}]  # fmt: skip
     assert out["not_read"] == [], "the retired Moodle calendar must not leave a warning"
     day = DAY.isoformat()
     dentist = {"calendar_event_id": 5, "title": "Dentist", "date": DAY.strftime("%Y-%m-%d %a"), "all_day": False,
@@ -309,15 +305,6 @@ def test_a_sign_in_that_innohassle_refuses_is_the_error_of_the_schedule(calendar
 
     monkeypatch.setattr(innohassle, "my_calendar_ics", refused)
     assert "sign in" in call("account_get_my_schedule", {"date_from": DAY.isoformat(), "date_to": DAY.isoformat()}, token="user-token")["error"]
-
-
-def test_the_ai_calendar_is_read_on_the_site_and_in_the_telegram_bot(ai_calendar):
-    read = lambda context: calendar_tools.get_my_ai_calendar.func(SimpleNamespace(context=context), DAY, DAY)  # noqa: E731
-    assert [e["title"] for e in read(SITE)["events"]] == ["Хакатон"]
-    assert [e["title"] for e in read(AgentContext(user_telegram_id=7))["events"]] == ["Хакатон"], "the account linked to the Telegram"
-    assert personal_calendar.CONNECT_TELEGRAM in read(AgentContext(user_telegram_id=8))["error"], "not linked: how to link it"
-    assert read(AgentContext())["error"] == calendar_tools.NO_CALENDAR  # the CLI
-    assert read(AgentContext(user_telegram_id=-7))["error"] == calendar_tools.NO_CALENDAR, "the Max bot: -its id, no Telegram"
 
 
 def test_an_event_is_removed_from_the_ai_calendar_once_the_user_approves(ai_calendar):

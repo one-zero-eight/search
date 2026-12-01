@@ -74,6 +74,15 @@ CREATE TEMP TABLE eduwiki_pages (
 """
 
 
+@pytest.fixture(autouse=True)
+def moodle_not_synced(monkeypatch):
+    """No test reaches Postgres or the study-group lookup through the Moodle part of the agenda."""
+    from catix.innohassle import mcp_account
+
+    monkeypatch.setattr(mcp_account, "_moodle_agenda",
+                        lambda token, uid, start, end: {"range": [start.isoformat(), end.isoformat()], "not_synced": True})
+
+
 @pytest.fixture
 def docs_db(monkeypatch):
     """A real Postgres (DOCS_TEST_DATABASE_URL, a disposable database): temporary tables for everything the docs service keeps,

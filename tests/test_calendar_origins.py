@@ -39,7 +39,7 @@ def extraction(monkeypatch):
 def service_turn(day, name='sport_get_sport_trainings', data=None):
     training = {'training_id': 49071, 'name': 'Football', 'starts_at': f'{day}T18:30:00+03:00',
                 'ends_at': f'{day}T20:30:00+03:00', 'place': 'Stadium', 'can_check_in': True, 'checked_in': False}
-    native = name in {'get_my_schedule', 'get_my_ai_calendar'}
+    native = name == 'get_my_schedule'
     call = {'id': 'read', 'name': name if native else 'call_api_tool',
             'args': {'day': str(day)} if native else {'name': name, 'arguments': {}}}
     return [HumanMessage('на какие я могу записаться занятия на завтра (спорт)?'),
@@ -101,7 +101,7 @@ def test_sport_recommendations_do_not_start_calendar_extraction(http_answer, ext
     assert proposals == []
 
 
-@pytest.mark.parametrize('name', ['get_my_schedule', 'get_my_ai_calendar', 'account_get_my_schedule',
+@pytest.mark.parametrize('name', ['get_my_schedule', 'account_get_my_schedule',
                                   'account_get_booking', 'sport_get_my_sport', 'sport_get_training',
                                   'sport_get_sport_trainings', 'rooms_book_room', 'music_book_music_room'])
 def test_schedule_and_booking_answers_do_not_offer_duplicates(http_answer, extraction, name):
@@ -139,6 +139,19 @@ def test_shared_moodle_deadline_stays_offerable(extraction):
     found = events.extract(messages[-1].text, origins=events.origins(messages))
     assert [item['title'] for item in found] == ['Football']
     assert len(calls) == 1
+
+
+def test_agenda_shared_moodle_deadline_is_addable_own_is_not(extraction):
+    day = extraction[0]
+    rows = [{'source': 'moodle', 'shared': shared, 'title': title, 'date': f'{day:%Y-%m-%d %a}', 'time': '18:30',
+             'starts_at': f'{day}T18:30:00+03:00'} for shared, title in ((True, 'Shared quiz'), (False, 'Own quiz'))]
+    messages = [HumanMessage('мои дедлайны'),
+                AIMessage('', tool_calls=[{'id': 'agenda', 'name': 'call_api_tool', 'args': {
+                    'name': 'account_get_my_schedule', 'arguments': {'services': ['moodle']}}}]),
+                ToolMessage(json.dumps({'events': rows}), name='call_api_tool', tool_call_id='agenda')]
+    context = events.origins(messages)
+    assert [item['names'] for item in context['independent']] == [['Shared quiz']]
+    assert [item['names'] for item in context['excluded']] == [['Own quiz']]
 
 
 def test_moodle_due_is_read_as_local_day_and_time():

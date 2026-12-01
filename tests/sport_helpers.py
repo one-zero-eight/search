@@ -28,11 +28,9 @@ CLASS = interval("09:00", "10:30", title="Logic and Discrete Math (lec)", kind="
 
 
 def read_messages(name, data, ident, arguments=None):
-    local = name == "get_my_ai_calendar"
     return [AIMessage(content="", tool_calls=[{
-        "name": name if local else "call_api_tool", "id": ident,
-        "args": (arguments or PERIOD) if local else {"name": name, "arguments": arguments or PERIOD},
-    }]), ToolMessage(content=json.dumps(data), name=name if local else "call_api_tool", tool_call_id=ident)]
+        "name": "call_api_tool", "id": ident, "args": {"name": name, "arguments": arguments or PERIOD},
+    }]), ToolMessage(content=json.dumps(data), name="call_api_tool", tool_call_id=ident)]
 
 
 def action(training_id=48591, cancel=None, ident="write"):

@@ -99,7 +99,7 @@ def history() -> list[BaseMessage]:
         *turn(4, [BOOKING]),
         *turn(5, [UNKNOWN]),
         *turn(6, [("get_my_moodle", {}, json.dumps({"classes": ["y"] * 300})),
-                  ("get_my_ai_calendar", {}, json.dumps({"events": []})),
+                  ("call_api_tool", {"name": "account_get_my_schedule", "arguments": {"services": ["ai"]}}, json.dumps({"events": []})),
                   ("read_chats", {"chat_id": 1}, "[]"),
                   ("get_my_moodle", {"kind": "deadlines"}, "{}")]),
         *turn(7, [("add_to_ai_calendar", {"title": "t"}, json.dumps({"done": True})),
@@ -458,7 +458,7 @@ def test_when_the_summarizer_fails_the_question_goes_on_with_the_earlier_message
 
 def test_the_messages_kept_never_split_a_tool_call_from_its_results():
     """Four messages from the end would start at the second of two results: the call with both stays."""
-    history = [*turn(1, [docs_search()]), *turn(2, [("get_my_moodle", {}, "{}"), ("get_my_ai_calendar", {}, "{}")]), HumanMessage("новый", id="h3")]
+    history = [*turn(1, [docs_search()]), *turn(2, [("get_my_moodle", {}, "{}"), ("read_chats", {"chat_id": 1}, "{}")]), HumanMessage("новый", id="h3")]
     update = small_summarizer(Summarizer(error=connection())).before_model({"messages": history}, None)
     _, placeholder, *kept = update["messages"]
     assert isinstance(kept[0], AIMessage) and len(kept[0].tool_calls) == 2

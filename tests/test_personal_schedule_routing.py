@@ -53,7 +53,7 @@ def test_signed_in_schedule_prompt_does_not_replace_personal_calendar_with_known
     assert 'Use it for schedule questions' not in prompt
     assert 'Personal agenda source: account_get_my_schedule' in prompt
     assert 'date_from=2026-11-08, date_to=2026-11-14' in prompt
-    assert 'get_my_ai_calendar' in prompt
+    assert 'services' in prompt and 'get_my_ai_calendar' not in prompt
 
 
 def test_the_asker_name_is_quoted_into_the_prompt_only_when_known(monkeypatch):
@@ -138,20 +138,6 @@ def personal_sources(monkeypatch):
         yield observed
 
 
-def test_trace_calendar_day_argument_is_refused_instead_of_silently_expanding_period(personal_sources):
-    model = ScriptedModel(responses=[
-        AIMessage(content='', tool_calls=[{'name': 'get_my_ai_calendar', 'args': {'day': START},
-                                          'id': 'bad-day', 'type': 'tool_call'}]),
-        AIMessage(content='sentinel'),
-    ])
-    out = core.build_agent(model, guardrail=False).invoke(
-        {'messages': [HumanMessage('какое у меня рассписание?')]},
-        {'configurable': {'thread_id': 'bad-calendar-day'}}, context=context())
-    assert personal_sources['local'] == []
-    result = next(m for m in out['messages'] if isinstance(m, ToolMessage))
-    assert result.status == 'error' or 'error' in result.content.lower()
-
-
 def test_current_personal_feeds_and_ai_calendar_cover_all_sources_for_the_same_period(personal_sources):
     period = {'date_from': START, 'date_to': END}
     model = ScriptedModel(responses=[
@@ -196,12 +182,15 @@ def test_explicit_public_group_request_remains_public_even_when_signed_in(person
 
 
 def test_explicit_ai_calendar_read_does_not_fetch_external_calendars(personal_sources):
+    arguments = {'date_from': START, 'date_to': START, 'services': ['ai']}
     model = ScriptedModel(responses=[
-        AIMessage(content='', tool_calls=[{'name': 'get_my_ai_calendar', 'args': {'date_from': START, 'date_to': START},
+        AIMessage(content='', tool_calls=[{'name': 'call_api_tool', 'args': {'name': 'account_get_my_schedule', 'arguments': arguments},
                                           'id': 'local-only', 'type': 'tool_call'}]), AIMessage(content='sentinel'),
     ])
-    core.build_agent(model, guardrail=False).invoke({'messages': [HumanMessage('Что в AI-календаре на 8 ноября?')]},
+    out = core.build_agent(model, guardrail=False).invoke({'messages': [HumanMessage('Что в AI-календаре на 8 ноября?')]},
         {'configurable': {'thread_id': 'local-only'}}, context=context())
     assert personal_sources['http'] == []
     assert len(personal_sources['local']) == 1
     assert personal_sources['local'][0][1] == personal_sources['local'][0][2]
+    payload = json.loads(next(m.content for m in out['messages'] if isinstance(m, ToolMessage)))
+    assert set(payload['sources']) == {'ai_calendar'} and payload['services'] == ['ai']

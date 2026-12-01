@@ -153,10 +153,12 @@ def agent_prompt():
         if context and context.innohassle_token:
             parts.append("\n\nPersonal agenda source: account_get_my_schedule, called directly with call_api_tool (no search needed), its "
                          "arguments nested under arguments. It holds their selected English/course calendars, sport trainings (not sport hours: "
-                         "sport_get_my_sport), enrolments, bookings and the AI Calendar, which are not their group's public timetable.")
+                         "sport_get_my_sport), enrolments, bookings, Moodle deadlines and the AI Calendar, which are not their group's "
+                         "public timetable. arguments.services narrows it to the sources asked about (classes, sport, events, bookings, "
+                         "ai, moodle); omit it for the whole agenda.")
         else:
-            parts.append("\n\nPersonal agenda access: no InNoHassle credential. There is no personal agenda here: get_my_ai_calendar "
-                         "reads the local AI Calendar alone; do not claim classes, bookings or sport were checked.")
+            parts.append("\n\nPersonal agenda access: no InNoHassle credential. There is no personal agenda here: neither the AI Calendar "
+                         "nor classes, bookings, sport or Moodle deadlines can be read; tell them to sign in on innohassle.ru.")
         parts.append(f"\nFor a personal agenda without an explicit period, use date_from={now.date().isoformat()}, "
                      f"date_to={(now + timedelta(days=6)).date().isoformat()} (seven days inclusive). One period covers every "
                      "source. If the user specified a period, use that instead. There is no day argument.")
@@ -649,13 +651,13 @@ class PlanThinkingMiddleware(AgentMiddleware):
 
 
 class LocalCalendarAccessMiddleware(AgentMiddleware):
-    """Offer local writes only with an authenticated site owner; retain reads and shared API tools everywhere.
+    """Offer local writes only with an authenticated site owner; retain shared API tools everywhere.
     Each local write also enforces ownership at execution, even if the model guesses a hidden name; leave_feedback likewise."""
 
     @staticmethod
     def _without(request: ModelRequest) -> ModelRequest:
         hidden = {**LOCAL_CALENDAR_APPROVAL, **FEEDBACK_APPROVAL} if _mutation_key(request.runtime)[0] is None else {}
-        # Local reads are available on the site as well as in bots. Hidden writes are
+        # Shared API tools stay available on the site and in bots. Hidden writes are
         # also refused by each tool's runtime ownership guard if a model guesses a name.
         return request.override(tools=[t for t in request.tools if getattr(t, "name", None) not in hidden])
 
@@ -934,7 +936,7 @@ PRUNED_RESULT = "[earlier result removed; ask again if needed]"
 # unless it names an action (CONFIRMATION_TOOLS). What stays: the receipts of actions (done, or outcome unknown: the answer to
 # "did it work?" and the guard against doing it twice) and the files read for the user (the evidence of a follow-up).
 LOOKUP_RESULTS = frozenset({"search", "read_wiki", "read_chats", "search_web", "read_web_page", "search_api_tools",
-                            "call_api_tool", "get_my_ai_calendar", "get_my_moodle"})
+                            "call_api_tool", "get_my_moodle"})
 
 
 def _prunable(message: ToolMessage, calls: dict[str, dict]) -> bool:

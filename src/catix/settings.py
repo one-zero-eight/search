@@ -74,8 +74,6 @@ class Settings(BaseSettings):
     innohassle_clubs_api: HttpUrl | None = None
     # Independently running MCP HTTP server; Docker uses the private http://mcp:8010/mcp endpoint.
     innohassle_mcp_url: HttpUrl = HttpUrl("http://127.0.0.1:8010/mcp")
-    # Token of a service with the `users` scope: the Telegram bot finds the InNoHassle account of a Telegram id with it (personal_calendar.py).
-    innohassle_service_token: SecretStr | None = None
     # InNoHassle Sport (sport.innopolis.university): shared API tools read the asker's sport and check them in to a
     # training with their own Sport token, which only the site has (api/auth.py verify_asker, innohassle/mcp_sport.py).
     sport_api: HttpUrl = HttpUrl("https://sport.innopolis.university/api/v3")

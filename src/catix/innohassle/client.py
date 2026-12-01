@@ -99,34 +99,6 @@ def music_room_bookings(day: date, *, fresh: bool = False) -> list[dict]:
     return _get(path, params=parameters, ttl=BOOKINGS_TTL)
 
 
-class ServiceTokenError(Exception):
-    """The service token is missing or lacks the `users` scope."""
-
-
-def _user_by_telegram_id(telegram_id: int) -> dict | None:
-    """The InNoHassle account linked to a Telegram id; None if the person is not registered there. Needs a token with the
-    `users` scope."""
-    if not settings.innohassle_service_token:
-        raise ServiceTokenError("INNOHASSLE_SERVICE_TOKEN is not set")
-    resp = _client.get(
-        f"accounts/v0/users/by-telegram-id/{telegram_id}",
-        headers={"Authorization": f"Bearer {settings.innohassle_service_token.get_secret_value()}"},
-        timeout=10,  # A calendar button waits for it, and Telegram drops an answer to a button after 15 seconds.
-    )
-    if resp.status_code == 404:
-        return None
-    if resp.status_code in (401, 403):
-        raise ServiceTokenError(f"InNoHassle refused the service token: {resp.text[:120]}")
-    resp.raise_for_status()
-    return resp.json()
-
-
-def user_id_by_telegram_id(telegram_id: int) -> str | None:
-    """The InNoHassle id (the `uid` of the account's tokens) linked to a Telegram id; None if the person is not registered."""
-    user = _user_by_telegram_id(telegram_id)
-    return str(user["id"]) if user else None
-
-
 def event_groups(*, fresh: bool = False) -> list[dict]:
     """All schedule groups (academic groups, electives, sport, ...) with aliases and names."""
     if fresh:

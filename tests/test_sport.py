@@ -129,7 +129,6 @@ def test_checking_in_waits_for_the_askers_approval(sport, decision, cancel, monk
     script = ([] if cancel else [AIMessage(content="", tool_calls=[
         {"name": "call_api_tool", "args": {"name": "sport_get_sport_trainings", "arguments": period}, "id": "trainings"},
         {"name": "call_api_tool", "args": {"name": "account_get_my_schedule", "arguments": period}, "id": "agenda"},
-        {"name": "get_my_ai_calendar", "args": period, "id": "local"},
     ])]) + [
         AIMessage(content="", tool_calls=[{"name": "call_api_tool", "args": {
             "name": "sport_sport_checkin", "arguments": {"training_id": training_id, "cancel": cancel}}, "id": "h1"}]),

@@ -180,7 +180,7 @@ def test_direct_tool_calls_validate_before_any_lookup_or_write(monkeypatch, tool
     def forbidden(*args, **kwargs):
         pytest.fail("Invalid arguments reached account lookup or database writes")
 
-    for name in ("account_key", "telegram_key", "add_event", "update_event"):
+    for name in ("account_key", "add_event", "update_event"):
         monkeypatch.setattr(personal_calendar, name, forbidden)
     args: dict = {"title": "Exam", "day": "2099-11-20", "start_time": "10:00"}
     if tool_name == "update_ai_calendar":
@@ -223,7 +223,7 @@ def test_mutations_require_site_account_and_user_token(monkeypatch, tool_name, c
     def forbidden(*args, **kwargs):
         pytest.fail("An unauthenticated mutation reached account lookup or database writes")
 
-    for name in ("account_key", "telegram_key", "add_event", "update_event", "delete_event"):
+    for name in ("account_key", "add_event", "update_event", "delete_event"):
         monkeypatch.setattr(personal_calendar, name, forbidden)
     args: dict = {"title": "Exam", "day": "2099-11-20", "start_time": "10:00"}
     if tool_name == "remove_from_ai_calendar":
