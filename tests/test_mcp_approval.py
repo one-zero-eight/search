@@ -192,8 +192,8 @@ def test_action_receipt_survives_unrelated_failed_lookup(monkeypatch, receipt, a
         if payload["name"] == "account_get_booking":
             assert token == "user-token" and kwargs == {}
             assert payload["arguments"] == args["arguments"]
-            return {"booking": {**args["arguments"], "title": "Study group", "room": "314",
-                                "date": "2099-01-02", "time": "10:00-11:00"}}
+            return {"booking": {**args["arguments"], "title": "Study group", "place": "314",
+                                "starts_at": "2099-01-02T10:00:00+03:00", "ends_at": "2099-01-02T11:00:00+03:00"}}
         sent.append(payload)
         return receipt
 
@@ -211,6 +211,44 @@ def test_action_receipt_survives_unrelated_failed_lookup(monkeypatch, receipt, a
                 ToolMessage(content=core.TOOL_FAILURE_ANSWER, name="search", tool_call_id="h1"),
                 out["messages"][-1]]
     assert core.final_answer(messages, {}).answer == answer
+
+
+def _cancel_graph(monkeypatch, booking):
+    sent = []
+    args = {"name": "account_cancel_booking", "arguments": {"service": "room", "booking_id": "booking-5"}}
+
+    def request(method, payload, token=None, **kwargs):
+        if method == "search_tools":
+            return {"tools": [{"name": payload["query"], "inputSchema": input_schema(payload["query"])}]}
+        sent.append(payload["name"])
+        if payload["name"] == "account_get_booking":
+            return booking
+        return {"done": True}
+
+    monkeypatch.setattr(api_tools.mcp_client, "request_sync", request)
+    script: list[BaseMessage] = [AIMessage(content="", tool_calls=[{"name": "call_api_tool", "args": args, "id": "w1"}]),
+                                 AIMessage(content="Готово.")]
+    agent = core.build_agent(ScriptedModel(responses=script), guardrail=False)
+    config = {"configurable": {"thread_id": "cancel-card"}}
+    context = AgentContext(innohassle_token=SecretStr("user-token"))
+    out = agent.invoke({"messages": [HumanMessage("Отмени бронь.")]}, config, context=context)
+    return agent, config, out, sent
+
+
+def test_the_cancel_card_shows_the_booking_not_its_id(monkeypatch):
+    from catix.api import ask
+    details = {"title": "Study group", "starts_at": "2099-01-02T10:00:00+03:00",
+               "ends_at": "2099-01-02T11:00:00+03:00", "place": "314"}
+    agent, config, _, _ = _cancel_graph(monkeypatch, {"booking": details})
+    state = agent.get_state(config)
+    assert ask._approval(state.interrupts, "cp", state.values["api_prepared"]).actions[0].details == details
+
+
+def test_an_unreadable_booking_gets_no_cancel_card(monkeypatch):
+    agent, config, out, sent = _cancel_graph(monkeypatch, {"error": "not found"})
+    assert not agent.get_state(config).interrupts
+    assert any("could not be read" in str(m.content) for m in out["messages"] if isinstance(m, ToolMessage))
+    assert "account_cancel_booking" not in sent
 
 
 @pytest.mark.parametrize("name,target,receipt,paired,expected", [

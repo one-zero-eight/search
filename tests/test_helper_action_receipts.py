@@ -37,8 +37,8 @@ def mutation(monkeypatch):
         assert method == "call_tool"
         if args["name"] == "account_get_booking":
             assert args["arguments"]["service"] == "room" and kwargs == {}
-            return {"booking": {**args["arguments"], "title": "Study group", "room": "314",
-                                "date": "2099-01-02", "time": "10:00-11:00"}}
+            return {"booking": {**args["arguments"], "title": "Study group", "place": "314",
+                                "starts_at": "2099-01-02T10:00:00+03:00", "ends_at": "2099-01-02T11:00:00+03:00"}}
         assert args["name"] == "account_cancel_booking"
         sent.append(args)
         result = payload["result"]

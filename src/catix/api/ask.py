@@ -163,10 +163,11 @@ def _approval(interrupts, checkpoint: str, prepared: list[dict]) -> AskApproval:
             name = request.get("name") or "action"
             args = request.get("args") or {}
             target, shown = approval_edit.target_and_args(name, args)
+            item = approval_edit.prepared_item(prepared, name, args) or request.get("prepared")
             actions.append(AskAction(
                 name=name, target=target, args=shown,
-                fields=[AskField(**field) for field in
-                        approval_edit.fields(name, args, approval_edit.prepared_item(prepared, name, args) or request.get("prepared"))],
+                fields=[AskField(**field) for field in approval_edit.fields(name, args, item)],
+                details=(item or {}).get("details"),
             ))
     return AskApproval(id=checkpoint, actions=actions)
 

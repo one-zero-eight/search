@@ -148,6 +148,19 @@ def _room_choices(schema: dict, runtime) -> tuple[dict, dict]:
                                   if isinstance(room.get("title"), str) and room["title"].strip()}}
 
 
+def _booking_details(arguments: dict, runtime) -> dict:
+    """What the cancel card shows instead of the opaque id: the booking's title, start, end and place, read from the
+    service (only the asker's own bookings are found). PreflightError when it cannot be read: no card for an unknown id."""
+    result = mcp_client.request_sync("call_tool", {"name": "account_get_booking", "arguments": {
+        "service": arguments["service"], "booking_id": arguments["booking_id"]}}, _token(runtime))
+    booking = result.get("booking") if isinstance(result, dict) else None
+    keys = ("title", "starts_at", "ends_at", "place")
+    if not isinstance(booking, dict) or not all(isinstance(booking.get(key), str) and booking[key] for key in keys):
+        raise PreflightError("The booking could not be read: take its service and booking_id from account_get_my_schedule "
+                             "again. No action was executed.")
+    return {key: booking[key] for key in keys}
+
+
 def _prepared(call, args, state, schema, runtime):
     # The site shows the arguments themselves; `schema` validates the user's edit of them.
     displayed = {key: deepcopy(field["default"]) for key, field in schema.get("properties", {}).items()
@@ -157,9 +170,10 @@ def _prepared(call, args, state, schema, runtime):
     labels = {}
     if args.name == "rooms_book_room" and "room_id" in missing:
         schema, labels = _room_choices(schema, runtime)
+    details = _booking_details(args.arguments, runtime) if args.name == "account_cancel_booking" and not missing else None
     return {"call_id": call["id"], "target": args.name, "arguments": deepcopy(args.arguments),
             "schema": deepcopy(schema), **({"missing": list(missing)} if missing else {}),
-            **({"labels": labels} if labels else {})}
+            **({"labels": labels} if labels else {}), **({"details": details} if details else {})}
 
 
 class ApiPreflightState(AgentState):

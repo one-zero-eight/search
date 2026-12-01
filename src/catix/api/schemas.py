@@ -215,6 +215,8 @@ class AskAction(BaseModel):
     "The arguments of the operation as the assistant chose them: the site shows them in its own language."
     fields: list[AskField] = Field(default_factory=list)
     "The arguments the user may change before approving."
+    details: dict[str, str] | None = None
+    "What the action is about, read by the server, for the site to show instead of ids: for `account_cancel_booking` the booking's `title`, `starts_at`, `ends_at` (RFC 3339) and `place`."
 
 
 class AskApproval(BaseModel):
