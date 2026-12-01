@@ -13,14 +13,14 @@ from catix.docs import parse_requests
 from catix.docs.sources import sites as site_source
 
 router = APIRouter()
-Section = InfoSources | Literal["wiki", "sites"]
-SOURCE_OF = {"wiki": "eduwiki", "eduwiki": "eduwiki", "sites": "sites", "resources": "sites", "hotel": "sites", "campuslife": "sites"}
+Section = InfoSources | Literal["wiki", "sites", "academic-calendar"]
+SOURCE_OF = {"wiki": "eduwiki", "eduwiki": "eduwiki", "academic-calendar": "academic-calendar", "sites": "sites", "resources": "sites", "hotel": "sites", "campuslife": "sites"}
 
 
 class ParseRequest(BaseModel):
     id: str
     section: str
-    source: Literal["eduwiki", "sites", "new-site"]
+    source: Literal["eduwiki", "academic-calendar", "sites", "new-site"]
     sites: list[str] = Field(default_factory=list, description="The sites the run reads (names of GET /sites); new-site: the name it gets")
     parsing: bool = Field(True, description="False: no source is asked, the run rebuilds the documents from the data it holds")
     url: str = Field("", description="new-site: the base of the site the run adds to the catalog")
@@ -87,7 +87,8 @@ def run_parse_route(
 ) -> ParseRequest:
     """Queue an update of the source for `catix-docs run` and answer at once (202) with the request; GET /parse/{id} follows it.
 
-    wiki/eduwiki: the pages of the eduwiki whose revision changed; sites/resources: the trusted sites named (all of them when
+    wiki/eduwiki: the pages of the eduwiki whose revision changed; academic-calendar: the КУГ PDFs the eduwiki page
+    AcademicCalendar links, read again when their hash on Yandex Disk changed (no documents are made of them); sites/resources: the trusted sites named (all of them when
     none is), their pages and the documents they link; hotel/campuslife: that site. The run asks the source and rebuilds
     the documents in Postgres. parsing_is_needed=false asks no source: the run rebuilds the documents from the data it
     already holds. The same request still waiting is queued once: asking again answers with it.
@@ -95,6 +96,8 @@ def run_parse_route(
     names = selected_sites(section, sites)
     if not parsing_is_needed and not indexing_is_needed:
         raise HTTPException(400, "Enable parsing or indexing")
+    if section == "academic-calendar" and not parsing_is_needed:
+        raise HTTPException(400, "The academic calendar makes no documents: there is nothing to rebuild without parsing")
     try:
         request = parse_requests.submit(section, SOURCE_OF[section], names, parsing_is_needed)
     except parse_requests.Unavailable as e:

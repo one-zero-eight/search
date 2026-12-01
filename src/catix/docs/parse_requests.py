@@ -26,7 +26,7 @@ RUNNING = f"{PREFIX}:running"
 NEXT = f"{PREFIX}:next"
 KEEP = 30 * 24 * 3600  # seconds a finished request keeps its status
 ATTEMPTS = 3  # runs that may die while serving a request before it fails (a request that brings the run down is not taken for ever)
-SOURCES = ("eduwiki", "sites", "new-site")  # the sources a request may name (eduwiki: sources/__init__.py JOBS; sites, new-site: the runner)
+SOURCES = ("eduwiki", "academic-calendar", "sites", "new-site")  # the sources a request may name (eduwiki, academic-calendar: sources/__init__.py JOBS; sites, new-site: the runner)
 
 
 class Unavailable(RuntimeError):
@@ -37,7 +37,7 @@ class Unavailable(RuntimeError):
 class Request:
     id: str
     section: str  # the path it was asked by: 'sites', 'resources', 'hotel', 'eduwiki', ...
-    source: str  # 'eduwiki', 'sites' or 'new-site'
+    source: str  # 'eduwiki', 'academic-calendar', 'sites' or 'new-site'
     sites: list[str] = field(default_factory=list)  # the sites `sites` reads (names of the catalog); new-site: the name it gets
     parsing: bool = True  # False: no source is asked, the run builds and checks what the data already holds
     url: str = ""  # new-site: the base of the site

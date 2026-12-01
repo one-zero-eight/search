@@ -169,3 +169,10 @@ def test_a_new_site_request_is_queued_with_its_name(client, parse_queue):
     assert taken.status_code == 400 and "hotel" in taken.json()["detail"]
     assert client.post("/sites/new?url=notaurl", headers=AUTH).status_code == 400
     assert len(queued(parse_queue)) == 1
+
+
+def test_academic_calendar_request_is_queued_and_needs_parsing(client, parse_queue):
+    body = client.post("/academic-calendar/parse", headers=AUTH).json()
+    assert (body["source"], body["status"], body["sites"]) == ("academic-calendar", "queued", [])
+    assert [(r.id, r.source) for r in queued(parse_queue)] == [(body["id"], "academic-calendar")]
+    assert client.post("/academic-calendar/parse?parsing_is_needed=false", headers=AUTH).status_code == 400

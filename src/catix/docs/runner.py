@@ -169,7 +169,9 @@ class Run:
         print(f"[{datetime.now(timezone.utc):%Y-%m-%d %H:%M}] requests: {', '.join(r.describe() for r in requests)}", flush=True)
         plain = [r for r in requests if r.parsing and r.source == "sites"]
         for request in requests:
-            if not request.parsing:  # (nothing is read: the documents are made again from what the tables hold)
+            if request.source == "academic-calendar":
+                self.finish_academic_calendar(request)
+            elif not request.parsing:  # (nothing is read: the documents are made again from what the tables hold)
                 self.finish_with_rebuild(request, None)
             elif request.source == "eduwiki":
                 self.finish_with_rebuild(request, "eduwiki")
@@ -183,6 +185,16 @@ class Run:
                 print(f"  not in the catalog of sites (passed by): {', '.join(gone)}", flush=True)
             frontier.request(known)
             self.servings.append(Serving(plain, known))
+
+    def finish_academic_calendar(self, request: parse_requests.Request) -> None:
+        """A request of the academic calendar: the job runs now; it makes no documents, so nothing is rebuilt."""
+        try:
+            files = next(j for j in sources.JOBS if j.name == "academic-calendar").run()
+        except Exception as e:  # noqa: BLE001 - the loop goes on; the request says why
+            traceback.print_exc()
+            parse_requests.finish([request], "error", f"the run failed: {type(e).__name__}: {e}", failed=True)
+            return
+        parse_requests.finish([request], "changed" if files else "unchanged", f"academic calendar: {files} files read again")
 
     def finish_with_rebuild(self, request: parse_requests.Request, job: str | None) -> None:
         """A request of the eduwiki (the job runs now) or without parsing (nothing is read): the documents are rebuilt, the request told."""
