@@ -54,7 +54,7 @@ def test_preflight_prepares_exact_arguments_and_schema_without_rpc(monkeypatch, 
 
 @pytest.mark.parametrize("change", ["target", "arguments", "bool_vs_int", "missing"])
 def test_edit_schema_is_found_only_for_the_prepared_call(change):
-    from catix.agent.approval_edit import prepared_schema
+    from catix.agent.approval_edit import prepared_item
 
     prepared = [{"call_id": "write-1", "target": "sport_sport_checkin", "arguments": ARGUMENTS, "schema": SCHEMA}]
     name, args = "call_api_tool", {"name": "sport_sport_checkin", "arguments": dict(ARGUMENTS)}
@@ -67,7 +67,7 @@ def test_edit_schema_is_found_only_for_the_prepared_call(change):
         args["arguments"] = {"training_id": True}
     elif change == "missing":
         prepared = []
-    assert prepared_schema(prepared, name, args) is None
+    assert prepared_item(prepared, name, args) is None
 
 
 @pytest.mark.parametrize("token", [None, SecretStr("synthetic-user")])

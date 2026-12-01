@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from catix.agent.api_preflight import schema_field
 from catix.agent.approval_edit import InvalidEdit, edit, fields
 from catix.api import ask
 from catix.api.schemas import ActionEdit
@@ -116,3 +117,51 @@ def test_a_decision_without_changes_stays_a_plain_approve_and_bad_changes_are_re
         ask._decisions(found, "reject", [ActionEdit(index=0, values={"subject": "x"})], paused)
     with pytest.raises(InvalidEdit):
         ask._decisions(found, "approve", [ActionEdit(index=0, values={"nope": "x"})], paused)
+
+
+CANCEL_SCHEMA = {"type": "object", "required": ["service", "booking_id"], "properties": {
+    "service": {"type": "string", "enum": ["music_room", "room"]}, "booking_id": {"type": "string", "maxLength": 200}}}
+CANCEL = {"name": "account_cancel_booking", "arguments": {"booking_id": "48994"}}
+CANCEL_PREPARED = {"target": "account_cancel_booking", "arguments": {"booking_id": "48994"},
+                   "schema": CANCEL_SCHEMA, "missing": ["service"]}
+
+
+def test_a_required_argument_the_model_left_out_is_offered_empty_from_the_schema():
+    assert fields("call_api_tool", CANCEL, CANCEL_PREPARED) == [
+        {"name": "service", "kind": "select", "value": "", "required": True, "max_length": None, "options": ["music_room", "room"]}]
+
+
+def test_the_missing_argument_filled_on_the_form_completes_the_action():
+    assert edit("call_api_tool", CANCEL, {"service": "room"}, CANCEL_SCHEMA, ["service"]) == {
+        "name": "account_cancel_booking", "arguments": {"booking_id": "48994", "service": "room"}}
+    with pytest.raises(InvalidEdit):
+        edit("call_api_tool", CANCEL, {"service": "pool"}, CANCEL_SCHEMA, ["service"])
+    with pytest.raises(InvalidEdit, match="service"):
+        edit("call_api_tool", CANCEL, {"service": ""}, CANCEL_SCHEMA, ["service"])
+
+
+def test_approving_without_the_missing_fields_is_refused_but_declining_is_not():
+    found = [{"id": "i1", "actions": 1}]
+    paused = _paused("call_api_tool", CANCEL, [CANCEL_PREPARED])
+    with pytest.raises(InvalidEdit, match="Fill in the required fields: service."):
+        ask._decisions(found, "approve", None, paused)
+    assert ask._decisions(found, "reject", None, paused) == {"i1": {"decisions": [{"type": "reject", "message": ask.DECLINED}]}}
+    resume = ask._decisions(found, "approve", [ActionEdit(index=0, values={"service": "room"})], paused)
+    assert resume["i1"]["decisions"][0]["edited_action"]["args"]["arguments"] == {"booking_id": "48994", "service": "room"}
+
+
+def test_a_missing_title_of_a_room_booking_is_an_editable_field():
+    arguments = {key: value for key, value in BOOKING.items() if key != "title"}
+    form = fields("call_api_tool", {"name": "rooms_book_room", "arguments": arguments},
+                  {"target": "rooms_book_room", "arguments": arguments, "schema": SCHEMA, "missing": ["title"]})
+    title = next(f for f in form if f["name"] == "title")
+    assert title["kind"] == "text" and title["value"] == "" and title["required"] is True and title["max_length"] == 100
+
+
+def test_a_boolean_argument_is_a_yes_no_list_and_a_list_argument_has_no_field():
+    schema = {"type": "object", "properties": {"cancel": {"type": "boolean"}, "who": {"type": "array", "items": {"type": "string"}}}}
+    field = schema_field(schema, "cancel")
+    assert field["kind"] == "select" and field["options"] == ["true", "false"]
+    assert schema_field(schema, "who") is None
+    call = {"name": "sport_sport_checkin", "arguments": {"training_id": 7}}
+    assert edit("call_api_tool", call, {"cancel": "true"}, schema, ["cancel"])["arguments"] == {"training_id": 7, "cancel": True}

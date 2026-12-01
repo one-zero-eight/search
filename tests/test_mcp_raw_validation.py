@@ -5,7 +5,6 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime, time
 
 import pytest
-from fastmcp import Client
 
 from catix.innohassle import client as backend
 from catix.innohassle import mcp_server
@@ -108,9 +107,6 @@ def test_typed_time_conversion_preserves_disallowed_components(value):
 def test_native_defaults_remain_unchanged():
     declared = registered_tools()
     assert declared['sport_sport_checkin'].parameters['properties']['cancel']['default'] is False
-    fields = declared['events_events_list_events'].parameters['properties']
-    assert set(fields) == {'from', 'to', 'club'}
-    assert all(field['default'] is None for field in fields.values())
 
 
 @pytest.mark.parametrize("generic", [False, True], ids=["direct", "generic"])
@@ -140,8 +136,8 @@ def test_generic_proxy_rejects_nested_interfaces_and_malformed_raw_payloads(room
         {"name": "search_tools", "arguments": {"query": "calendar"}},
         {"name": "service_status"}, {"name": "call_api_tool"}, {"name": "unknown"},
         {"name": [NAME], "arguments": ARGS}, {"arguments": ARGS},
-        {"name": "maps_scenes_scenes", "arguments": False},
-        {"name": "maps_scenes_scenes", "arguments": 0},
+        {"name": "maps_scenes_search_areas", "arguments": False},
+        {"name": "maps_scenes_search_areas", "arguments": 0},
         {"name": NAME, "arguments": ARGS, "approval": "arbitrary"},
     ]
 
@@ -174,57 +170,6 @@ def test_valid_room_time_contract(room_storage, generic, times):
     start, end = time.fromisoformat(times["time_from"]), time.fromisoformat(times["time_to"])
     assert room_storage == [("synthetic-token", "r", ARGS["title"],
         datetime.combine(date(2099, 1, 1), start, settings.tz), datetime.combine(date(2099, 1, 1), end, settings.tz))]
-
-
-@pytest.mark.parametrize("generic", [False, True], ids=["direct", "generic"])
-def test_datetime_alias_defaults_and_integer_zero_reach_read_unchanged(monkeypatch, generic):
-    import httpx
-    from catix.innohassle import client as backend
-
-    requests = []
-    def reply(request):
-        requests.append(request)
-        return httpx.Response(200, json=[])
-
-    stamp = "2099-01-01T10:30:59.123456+05:00"
-
-    async def run():
-        with backend._http_client("https://backend.test", transport=httpx.MockTransport(reply)) as http:
-            monkeypatch.setattr(backend, "_client", http)
-            async with mcp_server.adapter() as root:
-                async with Client(root) as client:
-                    for arguments in ({}, {"from": stamp, "club": 0}):
-                        result = await call(client, "events_events_list_events", arguments, generic)
-                        assert not result.is_error, result
-                        assert result.data["data"] == []
-                    assert (await call(client, "events_events_list_events", {"club": False}, generic)).is_error
-
-    asyncio.run(run())
-    assert [dict(request.url.params) for request in requests] == [{}, {"from": stamp, "club": "0"}]
-
-
-@pytest.mark.parametrize("generic", [False, True], ids=["direct", "generic"])
-@pytest.mark.parametrize("field", ["from", "to"])
-@pytest.mark.parametrize("invalid", ["2099-01-01T10:30:00", "2099-01-01 10:30:00+03:00"])
-def test_datetime_wire_format_rejects_non_rfc3339_before_read(monkeypatch, generic, field, invalid):
-    import httpx
-
-    requests = []
-    def reply(request):
-        requests.append(request)
-        return httpx.Response(200, json=[])
-
-    async def run():
-        with backend._http_client("https://synthetic.test", transport=httpx.MockTransport(reply)) as http:
-            monkeypatch.setattr(backend, "_client", http)
-            async with mcp_server.adapter() as root, Client(root) as client:
-                denied = await call(client, "events_events_list_events", {field: invalid}, generic)
-                assert denied.is_error
-                assert requests == []
-                allowed = await call(client, "events_events_list_events", {field: "2099-01-01T10:30:00+03:00"}, generic)
-                assert not allowed.is_error
-                assert len(requests) == 1
-    asyncio.run(run())
 
 
 @pytest.mark.parametrize('remote', [False, True], ids=['inprocess', 'http'])

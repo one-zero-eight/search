@@ -73,7 +73,7 @@ _CALENDAR_TOOLS = {
     'account_get_my_schedule', 'account_get_booking', 'account_cancel_booking',
     'schedule_get_schedule', 'sport_get_my_sport', 'sport_get_training', 'sport_get_sport_trainings', 'sport_sport_checkin',
     'rooms_get_free_rooms', 'rooms_book_room', 'music_get_available_windows', 'music_get_music_room_schedule',
-    'music_bookings_daily_bookings', 'music_book_music_room', 'events_enroll_in_event',
+    'music_book_music_room', 'events_enroll_in_event',
     'get_my_moodle',
 }
 _EVENT_READS = {'events_get_event', 'events_get_university_events'}

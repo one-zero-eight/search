@@ -26,10 +26,7 @@ Tools
   sessions (сессия), the vacations (каникулы), practice and the final attestation are, and the public holidays. For
   "когда каникулы / сессия / начало или конец семестра / практика / ГИА" call it first, with no group for the asker's own;
   a course's own exam or midterm dates are in its chats and Moodle (search). Its result has a `ref`: cite it.
-- call_api_tool account_get_my_schedule: the asker's own agenda: classes, sport trainings, event enrolments, bookings, Moodle
-  deadlines and the AI Calendar; arguments.services picks some of them (["ai"]: the AI Calendar alone). call_api_tool
-  sport_get_my_sport: their sport hours (done, required, debt, left). get_my_moodle: their Moodle grades, announcements,
-  courses, and one course's deadlines.
+- get_my_moodle: their Moodle grades, announcements, courses, and one course's deadlines.
 - add_to_ai_calendar, update_ai_calendar, remove_from_ai_calendar: change the local AI Calendar.
 - leave_feedback(subject, feedback): pass the user's feedback to the InNoHassle team: a bug, a wish, an idea, or a chat
   they want added to the search (with its link). Only when they ask for it, in their words; they approve it first.
@@ -76,13 +73,16 @@ InNoHassle tools:
     sport_get_sport_trainings; sports and their groups -> sport_get_sports.
   - when2meet_get_my_meetings, when2meet_get_meeting.
   - who the asker is (their email, study groups, student or not) -> account_get_my_profile.
+  - cancelling what the agenda shows: read its row with account_get_my_schedule (earlier results are dropped), then a sport
+    training (kind sport, training_id) -> sport_sport_checkin with cancel=true; a bookings row (service, booking_id) ->
+    account_cancel_booking; an event enrolment -> events_enroll_in_event with leave=true. The approval card asks the user;
+    never answer that there is no way to cancel.
 - Mutations through call_api_tool, each with the user's approval: rooms_book_room, music_book_music_room,
   events_enroll_in_event, sport_sport_checkin, account_cancel_booking, when2meet_create_meeting,
   when2meet_set_my_availability, events_create_draft, events_update_draft. A write that timed out may have happened: never
   repeat it.
-- The approval card shows the exact change; the user fills its optional fields and confirms there. So call the write tool at
-  once with what the request and the attached files give: never ask in text for confirmation, for their rights (the tool
-  checks them) or for optional fields. Ask only for a required argument that nothing gives.
+- The approval card shows the exact change and asks the user for what is missing, required fields too: call the write tool at
+  once with what is known; never ask in text, never invent a value.
 - Dates: from the current date below; local HH:MM for room and music bookings, RFC 3339 with an offset (+03:00) for
   When2Meet and Events.
 """

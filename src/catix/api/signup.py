@@ -120,8 +120,6 @@ def collect(messages, answer, *, now=None):
                 candidates['music'] = booking_offers.raw_music_candidates(_data(message), call['args'].get('arguments'))
             elif call['name'] == 'call_api_tool' and name == 'sport_get_sport_trainings':
                 candidates['sport'] = booking_offers.raw_training_candidates(_data(message), call['args'].get('arguments'))
-            elif call['name'] == 'call_api_tool' and name == 'events_events_list_events':
-                candidates['events'] = []
             elif call['name'] == 'call_api_tool' and name in {'events_get_event', 'events_get_university_events'}:
                 candidates['events'] = []
                 data = _data(message)

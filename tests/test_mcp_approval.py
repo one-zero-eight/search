@@ -100,14 +100,14 @@ def test_signup_over_the_personal_calendar_is_approved_and_written_without_readi
     assert sent == [args]
 
 
-@pytest.mark.parametrize("name", ["maps_scenes_scenes", "printers_print_get_printers_status"])
+@pytest.mark.parametrize("name", ["maps_scenes_search_areas", "printers_print_get_printers_status"])
 def test_reads_never_interrupt(monkeypatch, name):
     sent = []
     monkeypatch.setattr(api_tools.mcp_client, "request_sync", lambda *a, **kw: sent.append((a, kw)) or {"data": []})
-    args = {"name": name, "arguments": {}}
+    args = {"name": name, "arguments": {"query": "301"} if name == "maps_scenes_search_areas" else {}}
     agent, config, _ = _graph_action(args)
     assert not agent.get_state(config).interrupts
-    assert sent == [(("call_tool", args, None if name == "maps_scenes_scenes" else "user-token"), {})]
+    assert sent == [(("call_tool", args, None if name == "maps_scenes_search_areas" else "user-token"), {})]
 
 
 @pytest.mark.parametrize("args", [
@@ -218,7 +218,7 @@ def test_action_receipt_survives_unrelated_failed_lookup(monkeypatch, receipt, a
     ("call_api_tool", "account_cancel_booking", {"done": None, "outcome": "unknown"}, True, True),
     ("call_api_tool", "account_cancel_booking", {"done": False}, True, False),
     ("call_api_tool", "account_cancel_booking", {"done": True}, False, False),
-    ("call_api_tool", "maps_scenes_scenes", {"done": True}, True, False),
+    ("call_api_tool", "maps_scenes_search_areas", {"done": True}, True, False),
     ("call_api_tool", "unregistered_write", {"done": True}, True, False),
     ("search_api_tools", "account_cancel_booking", {"done": True}, True, False),
     ("add_to_ai_calendar", None, {"done": True}, True, True),

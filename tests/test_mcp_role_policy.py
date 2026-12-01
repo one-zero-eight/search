@@ -62,7 +62,7 @@ def test_per_user_credentials_and_raw_arguments_without_server_imports(monkeypat
     for user in ("a", "b"):
         runtime = SimpleNamespace(context=AgentContext(innohassle_token=SecretStr(f"user-{user}"),
                                                        sport_token=SecretStr(f"sport-{user}")))
-        for name, args in [("maps_scenes_scenes", {}), ("printers_print_get_printers_status", {}),
+        for name, args in [("maps_scenes_search_areas", {"query": "301"}), ("printers_print_get_printers_status", {}),
                            ("sport_sport_checkin", {"training_id": 11, "cancel": True})]:
             result = (asyncio.run(tool.coroutine(name, runtime, args)) if asynchronous else tool.func(name, runtime, args))
             assert result == {"done": True}
@@ -89,12 +89,12 @@ def test_confirmation_is_selected_by_exact_name_even_for_invalid_business_argume
                  "events_enroll_in_event", "sport_sport_checkin", "when2meet_create_meeting",
                  "when2meet_set_my_availability"):
         assert api_tools._needs_approval(SimpleNamespace(tool_call={"args": {"name": name, "arguments": {}}}))
-    assert not api_tools._needs_approval(SimpleNamespace(tool_call={"args": {"name": "maps_scenes_scenes", "arguments": {}}}))
+    assert not api_tools._needs_approval(SimpleNamespace(tool_call={"args": {"name": "maps_scenes_search_areas", "arguments": {"query": "301"}}}))
 
 
 def test_client_catalogue_is_complete_and_pure():
     from catix.innohassle.mcp_access import CREDENTIAL_MODES, CONFIRMATION_TOOLS
-    assert len(CREDENTIAL_MODES) == 24 + 4 + 2 + 1 + 3 + 1
+    assert len(CREDENTIAL_MODES) == 31
     assert set(CREDENTIAL_MODES.values()) == {"public", "innohassle", "sport"}
     assert CONFIRMATION_TOOLS == {"rooms_book_room", "music_book_music_room", "account_cancel_booking",
                                   "events_enroll_in_event", "sport_sport_checkin", "when2meet_create_meeting",

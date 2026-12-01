@@ -261,7 +261,7 @@ def sport_get_sports(
     }
 
 
-@tool(**metadata(write=True, usage="Use a training_id read with can_check_in true; when it is false, report its rules and eligible alternatives."))
+@tool(**metadata(write=True, usage="To sign up, use a training_id read with can_check_in true; when it is false, report its rules and eligible alternatives. To cancel a signup, cancel=true with the training_id of a checked-in training."))
 @result_boundary(write=True)
 def sport_sport_checkin(
     training_id: Annotated[int, Field(gt=0)], cancel: bool = False,

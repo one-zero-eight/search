@@ -22,9 +22,32 @@ from catix.innohassle import mcp_client
 class PreflightError(ValueError):
     """Safe argument feedback, never transport exception diagnostics."""
 
-    def __init__(self, message, *, requires_user_input=False):
+    def __init__(self, message, *, requires_user_input=False, missing=()):
         super().__init__(message)
         self.requires_user_input = requires_user_input
+        self.missing = tuple(missing)
+
+
+def schema_field(schema: dict, key: str) -> dict | None:
+    """The approval form's field for a required argument the model left out, empty for the user to fill; None when a
+    form cannot take it (a list, an object, a union): then the model asks for it."""
+    prop = ((schema or {}).get("properties") or {}).get(key)
+    if not isinstance(prop, dict):
+        return None
+    field = {"name": key, "value": "", "required": True, "max_length": None, "options": None}
+    enum = prop.get("enum")
+    if isinstance(enum, list) and enum and all(isinstance(value, str) for value in enum):
+        return {**field, "kind": "select", "options": list(enum)}
+    kind = prop.get("type")
+    if kind == "boolean":
+        return {**field, "kind": "select", "options": ["true", "false"]}
+    if kind in ("integer", "number"):
+        return {**field, "kind": "number"}
+    if kind == "string":
+        length = prop.get("maxLength")
+        return {**field, "kind": {"date": "date", "time": "time"}.get(prop.get("format"), "text"),
+                "max_length": length if isinstance(length, int) else None}
+    return None
 
 
 def requires_user_input(messages):
@@ -52,23 +75,28 @@ def _schema(result, target):
     raise PreflightError("The operation's inputSchema is unavailable; no action was executed.")
 
 
-def _validate(schema, arguments):
+def _validate(schema, arguments, *, form: bool = False) -> tuple[str, ...]:
+    """The required arguments still missing when the approval form can take them (`form`); raises otherwise."""
     validator = validator_for(schema)
     validator.check_schema(schema)
     # An empty Registry refuses remote retrieval, while local $defs still resolve.
     errors = list(validator(schema, format_checker=FormatChecker(), registry=Registry()).iter_errors(arguments))
-    if errors:
-        missing = sorted({field for error in errors if error.validator == "required"
-                          and isinstance(error.validator_value, list) and isinstance(error.instance, dict)
-                          for field in error.validator_value if field not in error.instance})
-        if missing:
-            raise PreflightError(
-                "Missing required arguments: " + ", ".join(missing) + ". "
-                "Use values explicitly provided by the user or established by tool results. "
-                "Otherwise ask the user before retrying; do not invent defaults or placeholders. "
-                "No action was executed.", requires_user_input=True,
-            )
-        raise PreflightError("Arguments do not satisfy inputSchema. No action was executed.")
+    if not errors:
+        return ()
+    missing = sorted({field for error in errors if error.validator == "required"
+                      and isinstance(error.validator_value, list) and isinstance(error.instance, dict)
+                      for field in error.validator_value if field not in error.instance})
+    if (form and missing and all(error.validator == "required" and not error.path for error in errors)
+            and all(schema_field(schema, key) is not None for key in missing)):
+        return tuple(missing)
+    if missing:
+        raise PreflightError(
+            "Missing required arguments: " + ", ".join(missing) + ". "
+            "Use values explicitly provided by the user or established by tool results. "
+            "Otherwise ask the user before retrying; do not invent defaults or placeholders. "
+            "No action was executed.", requires_user_input=True, missing=missing,
+        )
+    raise PreflightError("Arguments do not satisfy inputSchema. No action was executed.")
 
 
 def _discovered_schema(messages, target):
@@ -94,9 +122,9 @@ def _prepared(call, args, state, schema, runtime):
     displayed = {key: deepcopy(field["default"]) for key, field in schema.get("properties", {}).items()
                  if isinstance(field, dict) and "default" in field}
     displayed.update(deepcopy(args.arguments))
-    _validate(schema, displayed)
+    missing = _validate(schema, displayed, form=True)
     return {"call_id": call["id"], "target": args.name, "arguments": deepcopy(args.arguments),
-            "schema": deepcopy(schema)}
+            "schema": deepcopy(schema), **({"missing": list(missing)} if missing else {})}
 
 
 class ApiPreflightState(AgentState):
@@ -165,7 +193,7 @@ class ApiPreflightMiddleware(AgentMiddleware[ApiPreflightState, Any]):
                 schema = _discovered_schema(state["messages"], args.name)
                 if schema is None:
                     schema = _schema(mcp_client.request_sync("search_tools", {"query": args.name}), args.name)
-                _validate(schema, args.arguments)
+                _validate(schema, args.arguments, form=True)
                 item = _prepared(call, args, state, schema, runtime)
                 prepared.append(item)
             except GraphBubbleUp:
@@ -189,7 +217,7 @@ class ApiPreflightMiddleware(AgentMiddleware[ApiPreflightState, Any]):
                 schema = _discovered_schema(state["messages"], args.name)
                 if schema is None:
                     schema = _schema(await mcp_client.request("search_tools", {"query": args.name}), args.name)
-                _validate(schema, args.arguments)
+                _validate(schema, args.arguments, form=True)
                 item = await asyncio.to_thread(_prepared, call, args, state, schema, runtime)
                 prepared.append(item)
             except GraphBubbleUp:

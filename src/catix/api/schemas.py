@@ -188,11 +188,13 @@ class AddedCalendarEvent(BaseModel):
 class AskField(BaseModel):
     name: str
     "The argument's name, the key of `ActionEdit.values`."
-    kind: Literal["text", "textarea", "date", "time", "number"]
+    kind: Literal["text", "textarea", "date", "time", "number", "select"]
     value: str
     "The current value as text; empty when the argument is not set."
     required: bool
     max_length: int | None = None
+    options: list[str] | None = None
+    "The values a `select` field may take, in order; the site shows them as a list."
 
 
 class AskAction(BaseModel):

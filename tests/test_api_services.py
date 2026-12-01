@@ -37,10 +37,6 @@ def service_api(monkeypatch):
 
 @pytest.mark.parametrize('name,args,path', [
     ('maps_scenes_search_areas', {'query': '301'}, '/maps/v0/scenes/areas/search'),
-    ('maps_scenes_scenes', {}, '/maps/v0/scenes/'),
-    ('clubs_get_clubs_list_clubs__get', {}, '/clubs/v0/clubs/'),
-    ('music_bookings_daily_bookings', {'date': '2026-11-08'}, '/music-room/v0/bookings/daily_bookings'),
-    ('events_events_list_events', {}, '/events/v1/events/'),
 ])
 def test_public_reads_never_receive_credentials_and_only_project_reviewed_fields(service_api, name, args, path):
     result = read(name, args, 'must-not-forward')
@@ -50,26 +46,7 @@ def test_public_reads_never_receive_credentials_and_only_project_reviewed_fields
     assert 'authorization' not in service_api[0][0].headers
 
 
-def test_events_use_v1_and_original_query_aliases(service_api):
-    params = {'from': '2026-11-08T00:00:00+03:00', 'to': '2026-11-09T00:00:00+03:00', 'club': 0}
-    result = read('events_events_list_events', params, None)
-    seen, _ = service_api
-    assert [r.url.path for r in seen] == ['/events/v1/events/']
-    assert dict(seen[-1].url.params) == {**params, 'club': '0'}
-    assert result['data'][0]['data']['name'] == 'Lecture'
-
-
-def test_music_does_not_claim_availability_beyond_occupied_intervals(service_api):
-    note = read('music_bookings_daily_bookings', {'date': '2026-11-08'}, None)['note']
-    assert 'opening hours' in note and 'Do not infer free slots' in note
-
-
 @pytest.mark.parametrize('name,params', [
-    ('events_events_list_events', {'from': 'tomorrow'}),
-    ('events_events_list_events', {'from': '2026-11-08'}),
-    ('events_events_list_events', {'club': True}),
-    ('events_events_list_events', {'from_': '2026-11-08T00:00:00+03:00'}),
-    ('music_bookings_daily_bookings', {'date': '2026-02-30'}),
     ('maps_scenes_search_areas', {'query': ''}),
     ('maps_scenes_search_areas', {'query': '301', 'url': 'https://evil.test'}),
 ])
@@ -77,11 +54,6 @@ def test_invalid_request_rejected_without_network(service_api, name, params):
     with pytest.raises(actions.ReadError):
         read(name, params, None)
     assert service_api[0] == []
-
-
-def test_optional_null_query_values_omitted_not_sent_as_empty_strings(service_api):
-    read('events_events_list_events', {'from': None, 'to': None, 'club': None}, None)
-    assert not service_api[0][-1].url.query
 
 
 def test_query_text_remains_a_safe_encoded_parameter(service_api):

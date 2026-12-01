@@ -27,6 +27,9 @@ SCHEMA = {
     },
     "required": ["day", "room_id", "time_from", "time_to", "title"],
 }
+# A required list cannot be typed into the approval form, so the model has to ask for it.
+LIST_SCHEMA = {**SCHEMA, "properties": {**SCHEMA["properties"], "attendees": {"type": "array", "items": {"type": "string"}}},
+               "required": [*SCHEMA["required"], "attendees"]}
 CONTEXT = AgentContext(innohassle_token=SecretStr("synthetic-user"))
 CONFIG = {"configurable": {"thread_id": "schema-preflight"}}
 
@@ -57,7 +60,7 @@ class PlaceholderModel(ObservedModel):
 
 @pytest.mark.parametrize("asynchronous", [False, True])
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_missing_required_field_forces_no_tools_clarification(monkeypatch, rpc, asynchronous, decision):
+def test_missing_required_field_goes_to_the_approval_form(monkeypatch, rpc, asynchronous, decision):
     import asyncio
     from langgraph.types import Command
 
@@ -68,40 +71,25 @@ def test_missing_required_field_forces_no_tools_clarification(monkeypatch, rpc, 
         return api_tools.mcp_client.request_sync(*args, **kwargs)
 
     monkeypatch.setattr(api_tools.mcp_client, "request", request)
-    script: list[BaseMessage] = [
-        AIMessage(content="", tool_calls=[action(ARGUMENTS)]),
-        AIMessage(content="", tool_calls=[action({**ARGUMENTS, "title": "Invented placeholder"}, "invented")]),
-    ]
-    corrected = {**ARGUMENTS, "title": "User supplied meeting"}
-    script += [AIMessage(content="", tool_calls=[action(corrected, "corrected")]), AIMessage(content="Finished.")]
-    model = PlaceholderModel(responses=script)
+    model = ObservedModel(responses=[AIMessage(content="", tool_calls=[action(ARGUMENTS)]), AIMessage(content="Finished.")])
     agent = core.build_agent(model, guardrail=False)
     inputs = {"messages": [HumanMessage("Book SU office.")]}
-    out = (asyncio.run(agent.ainvoke(inputs, CONFIG, context=CONTEXT)) if asynchronous
-           else agent.invoke(inputs, CONFIG, context=CONTEXT))
-    assert not agent.get_state(CONFIG).interrupts, "A fabricated repair must never reach approval"
-    assert [method for method, *_ in rpc] == ["search_tools"]
-    assert len(model.bindings) == 2
-    assert model.bindings[-1]["tool_choice"] == "none"
-    assert model.bindings[-1]["tools"] == model.bindings[0]["tools"]
-    assert model.seen[-1][0] == model.seen[0][0], "Keep the system/prompt cache prefix"
-    assert out["messages"][-1].content == "What is the title?"
-    assert not out["messages"][-1].tool_calls
+    corrected = {**ARGUMENTS, "title": "User supplied meeting"}
 
     def invoke(value):
         return (asyncio.run(agent.ainvoke(value, CONFIG, context=CONTEXT)) if asynchronous
                 else agent.invoke(value, CONFIG, context=CONTEXT))
 
-    invoke({"messages": [HumanMessage("Use the title User supplied meeting.")]})
+    invoke(inputs)
     pending = agent.get_state(CONFIG).interrupts
     assert len(pending) == 1
-    assert model.bindings[-1]["tool_choice"] != "none", "A new human turn must clear the restriction"
-    assert pending[0].value["action_requests"][0]["args"] == {"name": TARGET, "arguments": corrected}
-    assert all(method == "search_tools" for method, *_ in rpc)
-    before_resume = list(rpc)
-    invoke(Command(resume={pending[0].id: {"decisions": [{"type": decision}]}}))
+    assert agent.get_state(CONFIG).values["api_prepared"][0]["missing"] == ["title"]
+    assert [method for method, *_ in rpc] == ["search_tools"]
+    resume = ({"type": "edit", "edited_action": {"name": "call_api_tool", "args": {"name": TARGET, "arguments": corrected}}}
+              if decision == "approve" else {"type": "reject"})
+    invoke(Command(resume={pending[0].id: {"decisions": [resume]}}))
     assert not agent.get_state(CONFIG).interrupts
-    assert [method for method, *_ in rpc] == [method for method, *_ in before_resume] + (["call_tool"] if decision == "approve" else [])
+    assert [method for method, *_ in rpc] == ["search_tools"] + (["call_tool"] if decision == "approve" else [])
     if decision == "approve":
         assert rpc[-1][1] == {"name": TARGET, "arguments": corrected}
 
@@ -146,20 +134,8 @@ def test_only_paired_successful_discovery_supplies_schema(monkeypatch, rpc, trus
     agent, _ = graph(monkeypatch, [action(ARGUMENTS)])
     history = discovery(paired=trusted)
     agent.invoke({"messages": [HumanMessage("Book SU office."), *history]}, CONFIG, context=CONTEXT)
-    assert not agent.get_state(CONFIG).interrupts
+    assert agent.get_state(CONFIG).values["api_prepared"][0]["missing"] == ["title"]  # the schema it was checked against has a title
     assert [method for method, *_ in rpc] == ([] if trusted else ["search_tools"])
-
-
-def test_root_missing_title_reaches_model_without_interrupt_or_write(monkeypatch, rpc):
-    agent, model = graph(monkeypatch, [action(ARGUMENTS)])
-    out = agent.invoke({"messages": [HumanMessage("Book SU office.")]}, CONFIG, context=CONTEXT)
-    assert not agent.get_state(CONFIG).interrupts
-    assert [method for method, *_ in rpc] == ["search_tools"]
-    feedback = [m for m in model.seen[-1] if isinstance(m, ToolMessage)]
-    assert len(feedback) == 1 and feedback[0].tool_call_id == "write-1"
-    assert "title" in feedback[0].content and "required" in feedback[0].content
-    assert all(value not in feedback[0].content for value in ARGUMENTS.values())
-    assert out["messages"][-1].content == "What is the title?"
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
@@ -185,7 +161,7 @@ def test_valid_write_shows_exact_arguments_and_keeps_them_for_execution(monkeypa
     assert agent.get_state(CONFIG).values["api_prepared"] == []
 
 
-@pytest.mark.parametrize("decision", [None, "approve", "reject"])
+@pytest.mark.parametrize("decision", ["approve", "reject"])
 def test_async_preflight_uses_native_discovery(monkeypatch, decision):
     import asyncio
     from langgraph.types import Command
@@ -202,20 +178,15 @@ def test_async_preflight_uses_native_discovery(monkeypatch, decision):
 
     monkeypatch.setattr(api_tools.mcp_client, "request", request)
     monkeypatch.setattr(api_tools.mcp_client, "request_sync", lambda *a, **kw: pytest.fail("Root async preflight must use native async I/O"))
-    arguments = {**ARGUMENTS, **({"title": "Planning"} if decision else {})}
-    agent, _ = graph(monkeypatch, [action(arguments)])
+    agent, _ = graph(monkeypatch, [action({**ARGUMENTS, "title": "Planning"})])
 
     async def run():
-        out = await agent.ainvoke({"messages": [HumanMessage("Book SU office.")]}, CONFIG, context=CONTEXT)
+        await agent.ainvoke({"messages": [HumanMessage("Book SU office.")]}, CONFIG, context=CONTEXT)
         paused = await agent.aget_state(CONFIG)
-        if decision:
-            assert len(paused.interrupts) == 1
-            assert sent == ["search_tools"]
-            await agent.ainvoke(Command(resume={paused.interrupts[0].id: {"decisions": [{"type": decision}]}}),
-                                CONFIG, context=CONTEXT)
-        else:
-            assert not paused.interrupts
-            assert "title" in next(m.content for m in out["messages"] if isinstance(m, ToolMessage))
+        assert len(paused.interrupts) == 1
+        assert sent == ["search_tools"]
+        await agent.ainvoke(Command(resume={paused.interrupts[0].id: {"decisions": [{"type": decision}]}}),
+                            CONFIG, context=CONTEXT)
         assert not (await agent.aget_state(CONFIG)).interrupts
 
     asyncio.run(run())
@@ -299,9 +270,9 @@ def test_exact_search_selects_target_not_first_ranked_match(monkeypatch):
 
     monkeypatch.setattr(api_tools.mcp_client, "request_sync", request)
     agent, _ = graph(monkeypatch, [action(ARGUMENTS)])
-    out = agent.invoke({"messages": [HumanMessage("Book the room.")]}, CONFIG, context=CONTEXT)
-    assert not agent.get_state(CONFIG).interrupts and sent == ["search_tools"]
-    assert "title" in next(m.content for m in out["messages"] if isinstance(m, ToolMessage))
+    agent.invoke({"messages": [HumanMessage("Book the room.")]}, CONFIG, context=CONTEXT)
+    assert len(agent.get_state(CONFIG).interrupts) == 1 and sent == ["search_tools"]
+    assert agent.get_state(CONFIG).values["api_prepared"][0]["missing"] == ["title"]  # the target's schema, not the first match's
 
 
 @pytest.mark.parametrize("external", [False, True])
@@ -320,18 +291,18 @@ def test_references_are_local_only(monkeypatch, rpc, external):
 
 
 def test_invalid_parallel_batch_pairs_every_call_and_executes_none(monkeypatch, rpc):
-    calls = [action({**ARGUMENTS, "title": "Planning"}, "valid"), action(ARGUMENTS, "invalid"),
-             action({}, "read", "maps_scenes_scenes"),
+    calls = [action({**ARGUMENTS, "title": "Planning", "attendees": ["a"]}, "valid"), action({**ARGUMENTS, "title": "Planning"}, "invalid"),
+             action({"query": "301"}, "read", "maps_scenes_search_areas"),
              {"name": "read_chats", "args": {"chat_id": 1}, "id": "local-read"}]
     agent, model = graph(monkeypatch, calls)
-    initial = {"messages": [HumanMessage("Book the room and read my calendar."), *discovery()],
+    initial = {"messages": [HumanMessage("Book the room and read my calendar."), *discovery(LIST_SCHEMA)],
                "api_prepared": [{"call_id": "invalid", "target": TARGET, "arguments": ARGUMENTS, "schema": {}}]}
     out = agent.invoke(initial, CONFIG, context=CONTEXT)
     assert not agent.get_state(CONFIG).interrupts
     assert rpc == []
     results = {m.tool_call_id: m for m in model.seen[-1] if isinstance(m, ToolMessage) and m.tool_call_id != "discover-1"}
     assert set(results) == {call["id"] for call in calls}
-    assert "title" in results["invalid"].content
+    assert "attendees" in results["invalid"].content
     assert all("Not executed" in results[ident].content for ident in ("valid", "read", "local-read"))
     assert out["api_prepared"] == []
 
@@ -346,9 +317,10 @@ def test_missing_arguments_stop_preflight_io_for_remaining_parallel_calls(monkey
         return api_tools.mcp_client.request_sync(*args, **kwargs)
 
     monkeypatch.setattr(api_tools.mcp_client, "request", request)
-    calls = [action(ARGUMENTS, "missing"), action({**ARGUMENTS, "title": "Already supplied"}, "valid")]
+    calls = [action({**ARGUMENTS, "title": "T"}, "missing"),
+             action({**ARGUMENTS, "title": "Already supplied", "attendees": ["a"]}, "valid")]
     agent, model = graph(monkeypatch, calls)
-    inputs = {"messages": [HumanMessage("Book both."), *discovery()]}
+    inputs = {"messages": [HumanMessage("Book both."), *discovery(LIST_SCHEMA)]}
     out = (asyncio.run(agent.ainvoke(inputs, CONFIG, context=CONTEXT)) if asynchronous
            else agent.invoke(inputs, CONFIG, context=CONTEXT))
     assert not agent.get_state(CONFIG).interrupts
@@ -364,7 +336,7 @@ def test_clarification_is_schema_generic_but_not_for_other_validation_errors(mon
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
     arguments = {**ARGUMENTS, "title": "Supplied title"}
-    schema = ({"type": "object", "required": ["organizer"], "properties": {"organizer": {"type": "string"}}}
+    schema = ({"type": "object", "required": ["organizer"], "properties": {"organizer": {"type": "array", "items": {"type": "string"}}}}
               if case == "generic_required" else SCHEMA)
     model = PlaceholderModel(responses=[
         AIMessage(content="", tool_calls=[action({} if case == "generic_required" else {**arguments, "time_from": "10:00:00"})]),
@@ -415,15 +387,15 @@ def test_provider_ignoring_no_tools_cannot_retry_before_new_user(monkeypatch, rp
 
     monkeypatch.setattr(api_tools.mcp_client, "request", request)
     agent, _ = graph(monkeypatch, [], responses=[
-        AIMessage(content="", tool_calls=[action(ARGUMENTS)]),
-        AIMessage(content="", tool_calls=[action({**ARGUMENTS, "title": "Invented despite tool_choice"}, "retry")]),
+        AIMessage(content="", tool_calls=[action({**ARGUMENTS, "title": "T"})]),
+        AIMessage(content="", tool_calls=[action({**ARGUMENTS, "title": "Invented despite tool_choice", "attendees": ["a"]}, "retry")]),
         AIMessage(content="What is the title?"),
     ])
-    inputs = {"messages": [HumanMessage("Book SU office.")]}
+    inputs = {"messages": [HumanMessage("Book SU office."), *discovery(LIST_SCHEMA)]}
     out = (asyncio.run(agent.ainvoke(inputs, CONFIG, context=CONTEXT)) if asynchronous
            else agent.invoke(inputs, CONFIG, context=CONTEXT))
     assert not agent.get_state(CONFIG).interrupts
-    assert [method for method, *_ in rpc] == ["search_tools"]
+    assert rpc == []
     assert not out["messages"][-1].tool_calls
     assert out["messages"][-1].content == "What is the title?"
 
@@ -431,9 +403,9 @@ def test_provider_ignoring_no_tools_cannot_retry_before_new_user(monkeypatch, rp
 def test_repeated_invalid_calls_remain_bounded_by_global_model_budget(monkeypatch, rpc):
     monkeypatch.setattr(core.settings, "agent_max_model_calls", 3)
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    script = [AIMessage(content="", tool_calls=[action(ARGUMENTS, f"invalid-{i}")]) for i in range(8)]
+    script = [AIMessage(content="", tool_calls=[action({**ARGUMENTS, "title": "T"}, f"invalid-{i}")]) for i in range(8)]
     agent, model = graph(monkeypatch, [], responses=script)
-    out = agent.invoke({"messages": [HumanMessage("Book the room."), *discovery()]}, CONFIG, context=CONTEXT)
+    out = agent.invoke({"messages": [HumanMessage("Book the room."), *discovery(LIST_SCHEMA)]}, CONFIG, context=CONTEXT)
     assert not agent.get_state(CONFIG).interrupts and rpc == []
     assert len(model.seen) == 3
     assert not out["messages"][-1].tool_calls

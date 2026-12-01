@@ -4,13 +4,12 @@ The SDK @tool attaches metadata without constructing a server. Business function
 are imported normally from service modules and own their implementations.
 """
 
-import re
 from datetime import date, datetime
 from typing import Annotated
 
 from fastmcp.dependencies import Depends
 from fastmcp.tools import tool
-from pydantic import AwareDatetime, BeforeValidator, Field
+from pydantic import Field
 
 from catix.innohassle import actions
 from catix.innohassle.mcp_account import (
@@ -152,94 +151,3 @@ def maps_scenes_search_areas(query: Annotated[str, Field(min_length=1)]) -> acti
         "Location only, not live printer state or room availability. English keywords can match English map names.",
     )
     return actions.ReadResult[actions.AreaHit].model_validate(result)
-
-
-@tool(**_metadata())
-@result_boundary()
-def maps_scenes_scenes() -> actions.ReadResult[actions.Scene]:
-    """Campus map scenes floors buildings / Карты кампуса этажи здания. Public read."""
-    result = _read(
-        {},
-        "/maps/v0/scenes/",
-        actions.Scene,
-        "maps.scenes_scenes",
-        "Map scenes only; use area search to locate a specific room.",
-    )
-    return actions.ReadResult[actions.Scene].model_validate(result)
-
-
-@tool(**_metadata())
-@result_boundary()
-def clubs_get_clubs_list_clubs__get() -> actions.ReadResult[actions.Club]:
-    """University clubs hobby community / Университетские клубы кружки объединения.
-
-    Public read. Report truncation; is_active=false means the club is not active.
-    """
-    result = _read(
-        {},
-        "/clubs/v0/clubs/",
-        actions.Club,
-        "clubs.get_clubs_list_clubs__get",
-        "Report truncation; is_active=false means the club is not active.",
-    )
-    return actions.ReadResult[actions.Club].model_validate(result)
-
-
-@tool(**_metadata(usage="The music room is a separate service, never a classroom. Occupied slots of one day only; free windows are music_get_available_windows."))
-@result_boundary()
-def music_bookings_daily_bookings(date: date) -> actions.ReadResult[actions.Booking]:
-    """Music room bookings for a day / Занятость музыкальной комнаты за день.
-
-    Public read, occupied slots only. Does not give opening hours. Do not infer
-    free slots; use the dedicated music-room domain tools for booking rules.
-    """
-    result = _read(
-        {"date": date},
-        "/music-room/v0/bookings/daily_bookings",
-        actions.Booking,
-        "music-room.bookings_daily_bookings",
-        "Occupied slots only; does not book the music room. Times are local to Innopolis. "
-        "The response does not give opening hours. Do not infer free slots: report the occupied intervals only.",
-    )
-    return actions.ReadResult[actions.Booking].model_validate(result)
-
-
-def _rfc3339(value):
-    # Pydantic also accepts spaces and timezone-less datetimes, whereas the
-    # published JSON Schema date-time format requires an RFC 3339 timestamp.
-    if isinstance(value, str):
-        if not re.fullmatch(
-            r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt](?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]"
-            r"(?:\.[0-9]+)?(?:[Zz]|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", value,
-        ):
-            raise ValueError("Date-time must use RFC 3339 format with a timezone.")
-        try:
-            return datetime.fromisoformat(value.upper())
-        except ValueError:
-            raise ValueError("Date-time must use a valid RFC 3339 timestamp.") from None
-    return value
-
-
-EventDateTime = Annotated[AwareDatetime, BeforeValidator(_rfc3339)]
-
-
-@tool(**_metadata())
-@result_boundary()
-def events_events_list_events(
-    from_: Annotated[EventDateTime | None, Field(alias="from")] = None,
-    to: EventDateTime | None = None,
-    club: int | None = None,
-) -> actions.ReadResult[actions.Event]:
-    """Published university events lectures workshops / Мероприятия университета события лекции.
-
-    Public read. Optional from/to date-time range; defaults to the current month.
-    No enrolment or participant data.
-    """
-    result = _read(
-        {"from": from_, "to": to, "club": club},
-        "/events/v1/events/",
-        actions.Event,
-        "events.events_list_events",
-        "Published events; optional from/to date-time range. Defaults to the current month. No enrolment or participant data.",
-    )
-    return actions.ReadResult[actions.Event].model_validate(result)

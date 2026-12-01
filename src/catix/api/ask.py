@@ -154,45 +154,54 @@ class NothingToDecide(Exception):
     """A decision came for a chat where nothing waits for one (decided already, or the approval is not the one waiting)."""
 
 
-def _approval(interrupts, checkpoint: str) -> AskApproval:
+def _approval(interrupts, checkpoint: str, prepared: list[dict]) -> AskApproval:
     actions = []
     for interrupt in interrupts:
         value = interrupt.value if isinstance(interrupt.value, dict) else {}
         for request in value.get("action_requests") or [{"name": "action"}]:
             name = request.get("name") or "action"
-            target, args = approval_edit.target_and_args(name, request.get("args") or {})
+            args = request.get("args") or {}
+            target, shown = approval_edit.target_and_args(name, args)
             actions.append(AskAction(
-                name=name, target=target, args=args,
-                fields=[AskField(**field) for field in approval_edit.fields(name, request.get("args") or {})],
+                name=name, target=target, args=shown,
+                fields=[AskField(**field) for field in
+                        approval_edit.fields(name, args, approval_edit.prepared_item(prepared, name, args))],
             ))
     return AskApproval(id=checkpoint, actions=actions)
 
 
 def _decisions(found: list[dict], decision: str, edits: list[ActionEdit] | None = None, paused=None) -> dict:
-    """The resume of each interrupt: one decision per action it asked about, the same for all; an approved action the user
-    changed gets an `edit` decision with its validated new arguments (InvalidEdit when they do not hold)."""
+    """The resume of each interrupt: one decision per action it asked about. An approved action the user changed gets an
+    `edit` decision with its validated new arguments; one whose required fields the model left out must have them filled
+    (InvalidEdit otherwise)."""
     one = {"type": "approve"} if decision == "approve" else {"type": "reject", "message": DECLINED}
     changes = {edit.index: edit.values for edit in edits or [] if edit.values}
-    if not changes:
-        return {i["id"]: {"decisions": [one] * i["actions"]} for i in found}
     if decision != "approve":
-        raise approval_edit.InvalidEdit("Changes can only be approved.")
-    requests = {interrupt.id: (interrupt.value or {}).get("action_requests") or [] for interrupt in paused.interrupts}
-    prepared = (paused.values or {}).get("api_prepared") or []
+        if changes:
+            raise approval_edit.InvalidEdit("Changes can only be approved.")
+        return {i["id"]: {"decisions": [one] * i["actions"]} for i in found}
+    requests = ({interrupt.id: (interrupt.value or {}).get("action_requests") or [] for interrupt in paused.interrupts}
+                if paused else {})
+    prepared = ((paused.values or {}).get("api_prepared") or []) if paused else []
     resume, position = {}, 0
     for i in found:
         decisions = []
         for n in range(i["actions"]):
             values = changes.pop(position, None)
             position += 1
+            listed = requests.get(i["id"], [])
+            request = listed[n] if n < len(listed) else None
+            item = approval_edit.prepared_item(prepared, request["name"], request.get("args") or {}) if request else None
+            missing = (item or {}).get("missing") or []
             if values is None:
+                if missing:
+                    raise approval_edit.InvalidEdit(approval_edit.MISSING_FIELDS.format(", ".join(missing)))
                 decisions.append(one)
                 continue
-            request = requests.get(i["id"], [])[n] if n < len(requests.get(i["id"], [])) else None
             if request is None:
                 raise approval_edit.InvalidEdit("This action cannot be changed.")
-            schema = approval_edit.prepared_schema(prepared, request["name"], request.get("args") or {})
-            decisions.append(approval_edit.decision(request["name"], request.get("args") or {}, values, schema))
+            decisions.append(approval_edit.decision(request["name"], request.get("args") or {}, values,
+                                                    (item or {}).get("schema"), missing))
         resume[i["id"]] = {"decisions": decisions}
     if changes:
         raise approval_edit.InvalidEdit("There is no such action to change.")
@@ -504,7 +513,7 @@ async def _run(
             raise NothingToDecide(chat_id)
         config["configurable"]["checkpoint_id"] = found[0]
         paused = None
-        if decision.edits:
+        if decision.decision == "approve":
             paused = await agent().aget_state({"configurable": {"thread_id": thread_id, "checkpoint_id": found[0]}})
         resume = Command(resume=_decisions(found[1], decision.decision, decision.edits, paused))
     # A question goes on from the chat's last answer: one that was cancelled (or failed, or the API stopped) halfway left its
@@ -553,7 +562,7 @@ async def _run(
             after = await agent().aget_state({"configurable": {"thread_id": thread_id}})  # the thread's latest checkpoint
             if paused := list(getattr(after, "interrupts", None) or ()):
                 checkpoint = after.config["configurable"]["checkpoint_id"]
-                approval = _approval(paused, checkpoint)
+                approval = _approval(paused, checkpoint, (after.values or {}).get("api_prepared") or [])
                 messages = result["messages"]
                 # A tool call can carry the explanation of what the user is about to approve.
                 # Only this last supervisor message belongs to the pending action, not earlier replies or tool results.

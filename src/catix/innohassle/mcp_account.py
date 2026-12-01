@@ -254,7 +254,9 @@ def _sport_calendar(token: str, start: date, end: date) -> list[dict]:
         if location:
             event.add("location", location["name"])
         calendar.add_component(event)
-    return _calendar_items(calendar.to_ical(), "sport", start, end)
+    # The Sport training id is the UID above: the model cancels a signup with sport_sport_checkin(training_id, cancel=true).
+    return [{**{k: v for k, v in item.items() if k != "calendar_uid"}, "training_id": int(item["calendar_uid"])}
+            for item in _calendar_items(calendar.to_ical(), "sport", start, end)]
 
 
 def _calendar(token: str, start: date, end: date, sport_token: str | None = None,
@@ -376,7 +378,7 @@ def _external_schedule(token: str, start: date, end: date, sport_token: str | No
     return result
 
 
-@tool(**metadata(usage="The asker's own agenda for one period: selected class/English calendars (classes), checked-in sport trainings (sport), event enrolments (events), room and music bookings (bookings), the AI Calendar (ai) and Moodle deadlines (moodle). Call it directly with date_from/date_to (no search needed), once. services picks sources: omit it or [] for all; [\"ai\"] reads the AI Calendar alone, [\"moodle\"] the deadlines. Report not_read, truncated and complete=false; a partial or unavailable source never establishes free time. sources.moodle status not_synced: Moodle sync is off in the InNoHassle browser extension; say so only when deadlines were asked. Moodle deadlines (kind=deadline) are due moments, not busy time. Not a public group timetable. Keep calendar_event_id and booking_id for changes."))
+@tool(**metadata(usage="The asker's own agenda for one period: selected class/English calendars (classes), checked-in sport trainings (sport), event enrolments (events), room and music bookings (bookings), the AI Calendar (ai) and Moodle deadlines (moodle). Call it once. services picks sources: omit it or [] for all; [\"ai\"] reads the AI Calendar alone, [\"moodle\"] the deadlines. Report not_read, truncated and complete=false; a partial or unavailable source never establishes free time. sources.moodle status not_synced: Moodle sync is off in the InNoHassle browser extension; say so only when deadlines were asked. Moodle deadlines (kind=deadline) are due moments, not busy time. Not a public group timetable. Keep calendar_event_id, booking_id and training_id for changes."))
 @result_boundary()
 def account_get_my_schedule(
     date_from: date | None = None, date_to: date | None = None,
@@ -644,7 +646,7 @@ def account_get_booking(
                         "timezone": str(settings.tz), "starts_at": start.isoformat(), "ends_at": end.isoformat()}}
 
 
-@tool(**metadata(write=True, usage="booking_id comes from account_get_my_schedule. A cancellation needs no free-interval check."))
+@tool(**metadata(write=True, usage="Room and music room bookings only (a bookings row of account_get_my_schedule). A sport training signup is cancelled with sport_sport_checkin cancel=true, an event enrolment with events_enroll_in_event leave=true. A cancellation needs no free-interval check."))
 @result_boundary(write=True)
 def account_cancel_booking(
     service: Literal["music_room", "room"],

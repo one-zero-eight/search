@@ -45,39 +45,6 @@ class AreaHit(Projection):
     area: Area
 
 
-class Scene(Projection):
-    scene_id: str
-    title: str
-    ru_title: str | None
-
-
-class Club(Projection):
-    title: str
-    short_description: str | None
-    is_active: bool
-
-
-class Booking(Projection):
-    time_start: str
-    time_end: str
-
-
-class Location(Projection):
-    display_name: str
-
-
-class EventData(Projection):
-    name: str | None
-    starts_at: str
-    duration_hours: float
-    location: Location
-
-
-class Event(Projection):
-    id: str
-    data: EventData
-
-
 class ReadResult[T: Projection](BaseModel):
     model_config = ConfigDict(extra="forbid")
     action_id: str

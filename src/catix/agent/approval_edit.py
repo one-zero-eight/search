@@ -8,11 +8,12 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from catix.agent.api_preflight import PreflightError, _validate
+from catix.agent.api_preflight import PreflightError, _validate, schema_field
 from catix.agent.calendar_tools import AddToAiCalendarArgs, UpdateAiCalendarArgs
 from catix.agent.feedback_tools import LeaveFeedbackArgs
 
-Kind = Literal["text", "textarea", "date", "time", "number"]
+Kind = Literal["text", "textarea", "date", "time", "number", "select"]
+MISSING_FIELDS = "Fill in the required fields: {}."
 
 
 class InvalidEdit(ValueError):
@@ -49,18 +50,24 @@ def target_and_args(name: str, args: dict) -> tuple[str, dict]:
     return name, args
 
 
-def fields(name: str, args: dict) -> list[dict]:
-    """The form of one action: only the fields it has (or may have), with their current values as text."""
+def fields(name: str, args: dict, prepared: dict | None = None) -> list[dict]:
+    """The form of one action: only the fields it has (or may have), with their current values as text; a required
+    argument the model left out (`prepared["missing"]`) is offered empty."""
     target, business = target_and_args(name, args)
+    missing = (prepared or {}).get("missing") or []
+    schema = (prepared or {}).get("schema") or {}
     result = []
     for key, kind, max_length, optional in EDITABLE.get(target, ()):
         if business.get("all_day") is True and key not in _ALL_DAY_ONLY and target.endswith("_ai_calendar"):
             continue
-        if key not in business and not optional:
+        if key not in business and not optional and key not in missing:
             continue
         value = business.get(key)
         result.append({"name": key, "kind": kind, "value": "" if value is None else str(value),
-                       "required": not optional, "max_length": max_length})
+                       "required": not optional, "max_length": max_length, "options": None})
+    for key in missing:
+        if all(field["name"] != key for field in result) and (field := schema_field(schema, key)) is not None:
+            result.append(field)
     return result
 
 
@@ -77,10 +84,13 @@ def _number(text: str, kind: str | None):
         raise InvalidEdit("A number is expected.") from None
 
 
-def edit(name: str, args: dict, values: dict[str, str], schema: dict | None = None) -> dict:
+def edit(name: str, args: dict, values: dict[str, str], schema: dict | None = None, missing=()) -> dict:
     """The arguments of the tool call `name` with the user's `values`, validated; InvalidEdit when they do not hold."""
     target, business = target_and_args(name, args)
     allowed = {key: kind for key, kind, _, _ in EDITABLE.get(target, ())}
+    for key in missing:
+        if key not in allowed and (field := schema_field(schema or {}, key)) is not None:
+            allowed[key] = field["kind"]
     for key in values:
         if key not in allowed:
             raise InvalidEdit(f"The field {key} cannot be changed.")
@@ -96,6 +106,8 @@ def edit(name: str, args: dict, values: dict[str, str], schema: dict | None = No
                 changed.pop(key, None)
         elif allowed[key] == "number":
             changed[key] = _number(text, _property_type(schema, key))
+        elif allowed[key] == "select" and _property_type(schema, key) == "boolean":
+            changed[key] = text == "true"
         else:
             changed[key] = text
     if target in _MODELS:
@@ -110,22 +122,23 @@ def edit(name: str, args: dict, values: dict[str, str], schema: dict | None = No
         raise InvalidEdit("The action cannot be changed.")
     try:
         _validate(schema, changed)
-    except PreflightError:
-        raise InvalidEdit("The values do not fit the operation.") from None
+    except PreflightError as error:
+        raise InvalidEdit(MISSING_FIELDS.format(", ".join(error.missing)) if error.missing
+                          else "The values do not fit the operation.") from None
     return {"name": target, "arguments": changed}
 
 
-def prepared_schema(prepared: list[dict], name: str, args: dict) -> dict | None:
-    """The input schema the preflight kept for this exact call, to validate its edit."""
+def prepared_item(prepared: list[dict], name: str, args: dict) -> dict | None:
+    """What the preflight kept for this exact call: its input schema (to validate an edit) and its missing arguments."""
     target, business = target_and_args(name, args)
     wanted = json.dumps(business, sort_keys=True, default=str)
     for item in prepared or ():
         if item.get("target") == target and json.dumps(item.get("arguments"), sort_keys=True, default=str) == wanted:
-            return item.get("schema")
+            return item
     return None
 
 
-def decision(name: str, args: dict, values: dict[str, str], schema: dict | None) -> dict[str, Any]:
+def decision(name: str, args: dict, values: dict[str, str], schema: dict | None, missing=()) -> dict[str, Any]:
     """The `edit` decision of one action."""
-    new = edit(name, args, values, schema)
+    new = edit(name, args, values, schema, missing)
     return {"type": "edit", "edited_action": {"name": name, "args": new}}

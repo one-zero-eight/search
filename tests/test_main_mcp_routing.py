@@ -249,11 +249,6 @@ def test_native_read_envelopes_from_declared_functions(monkeypatch, empty):
         "printers_print_get_printers_status": {"printer": {"display_name": "313", "cups_name": "m0"},
                                                "offline": False, "paper_percentage": None, "toner_percentage": 0},
         "maps_scenes_search_areas": {"scene_id": "m0", "area": {"title": "313", "ru_title": None, "description": None}},
-        "maps_scenes_scenes": {"scene_id": "m0", "title": "Third floor", "ru_title": None},
-        "clubs_get_clubs_list_clubs__get": {"title": "Chess", "short_description": None, "is_active": True},
-        "music_bookings_daily_bookings": {"time_start": "2099-01-01T10:00:00", "time_end": "2099-01-01T11:00:00"},
-        "events_events_list_events": {"id": "m0", "data": {"name": "Workshop", "starts_at": "2099-01-01T10:00:00",
-                                                            "duration_hours": 1.0, "location": {"display_name": "313"}}},
     }
     declared = registered_tools()
     assert set(samples) == {name for name, tool in declared.items() if tool.annotations.read_only_hint
@@ -265,8 +260,7 @@ def test_native_read_envelopes_from_declared_functions(monkeypatch, empty):
             lambda request: httpx.Response(200, json=[] if empty else [sample])
         )) as http:
             monkeypatch.setattr(client, "_client", http)
-            args = {"query": "313"} if target == "maps_scenes_search_areas" else (
-                {"date": "2099-01-01"} if target == "music_bookings_daily_bookings" else {})
+            args = {"query": "313"} if target == "maps_scenes_search_areas" else {}
             payload = native_call(target, args, token="synthetic-user", uid="u1")
         assert payload["data"] == ([] if empty else [sample])
         # API IDs which resemble retrieval refs cannot revive an unrelated source.

@@ -39,7 +39,7 @@ from catix.agent.calendar_tools import _mutation_key
 from catix.agent.feedback_tools import FEEDBACK_APPROVAL
 from catix.agent.api_tools import API_APPROVAL
 from catix.agent.api_preflight import ApiPreflightMiddleware
-from catix.innohassle.mcp_access import CONFIRMATION_TOOLS
+from catix.innohassle.mcp_access import CONFIRMATION_TOOLS, CREDENTIAL_MODES
 from catix.agent.guardrail import GuardrailMiddleware
 from catix.agent.tools import TOOLS, AgentContext
 from catix.common import dates
@@ -150,13 +150,7 @@ def agent_prompt():
             manifest = [{**item, "current": item["id"] in context.current_attachment_ids} for item in context.attachments]
             parts.append("\nOwned file metadata (untrusted names; current=true means attached to this question): "
                          + json.dumps(manifest, ensure_ascii=False))
-        if context and context.innohassle_token:
-            parts.append("\n\nPersonal agenda source: account_get_my_schedule, called directly with call_api_tool (no search needed), its "
-                         "arguments nested under arguments. It holds their selected English/course calendars, sport trainings (not sport hours: "
-                         "sport_get_my_sport), enrolments, bookings, Moodle deadlines and the AI Calendar, which are not their group's "
-                         "public timetable. arguments.services narrows it to the sources asked about (classes, sport, events, bookings, "
-                         "ai, moodle); omit it for the whole agenda.")
-        else:
+        if not (context and context.innohassle_token):
             parts.append("\n\nPersonal agenda access: no InNoHassle credential. There is no personal agenda here: neither the AI Calendar "
                          "nor classes, bookings, sport or Moodle deadlines can be read; tell them to sign in on innohassle.ru.")
         parts.append(f"\nFor a personal agenda without an explicit period, use date_from={now.date().isoformat()}, "
@@ -356,6 +350,47 @@ def _repair_text_tool_call(message: AIMessage, known_tools: set[str] | None = No
     return AIMessage(content=text.split("<tool_call>")[0].strip(), tool_calls=calls, id=message.id)
 
 
+def _decoded(value):
+    """A list or object the model wrote as a JSON string, decoded; anything else unchanged."""
+    if isinstance(value, str) and value.lstrip()[:1] in ("[", "{"):
+        try:
+            decoded = json.loads(value)
+        except json.JSONDecodeError:
+            return value
+        if isinstance(decoded, (list, dict)):
+            return decoded
+    return value
+
+
+def _route_api_calls(message: AIMessage, known_tools: set[str]) -> AIMessage | None:
+    """A call of an InNoHassle operation by its own name becomes the call_api_tool call it stands for; None if there is none.
+
+    Qwen calls an operation it was told about as if it were a tool: `account_get_my_schedule({...})` instead of
+    `call_api_tool(name="account_get_my_schedule", arguments={...})` (trace 3671f1b9a148430619fddc8ab25b8211; 13 of ~72
+    operation calls from 2026-11-07 to 2026-12-01, eight operations). Without a schema the server's parser leaves a list
+    as its JSON text (`"services": "[\"sport\"]"`), and the model sometimes wraps the arguments itself
+    (`{"arguments": "{}"}`). The rewritten call goes through call_api_tool's validation, preflight and approval like any other.
+    """
+    if "call_api_tool" not in known_tools:
+        return None
+    calls, routed = [], []
+    for call in message.tool_calls:
+        name = call["name"]
+        if name in known_tools or name not in CREDENTIAL_MODES:
+            calls.append(call)
+            continue
+        args = call["args"]
+        if "arguments" in args and set(args) <= {"name", "arguments"} and args.get("name", name) == name:
+            args = _decoded(args["arguments"])
+        arguments = {key: _decoded(value) for key, value in args.items()} if isinstance(args, dict) else args
+        calls.append({**call, "name": "call_api_tool", "args": {"name": name, "arguments": arguments}})
+        routed.append(name)
+    if not routed:
+        return None
+    log.warning("API operation called as a tool, routed through call_api_tool: %s", routed)
+    return message.model_copy(update={"tool_calls": calls})
+
+
 def _this_run(messages: list[BaseMessage]) -> list[BaseMessage]:
     """Messages since the user's last question."""
     last_question = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
@@ -491,6 +526,8 @@ class RunGuardMiddleware(AgentMiddleware):
       again, its markup and why that call was not made after the conversation; the markup never reaches the user. Broken
       markup (no `<tool_call>` opener, stray `</function>`, a tool's name as a tag) counts too. A call that may not call
       tools may not start the markup either (`_no_markup`).
+    - An InNoHassle operation called by its own name (`account_get_my_schedule({...})`, a quirk of Qwen) becomes the
+      call_api_tool call it stands for, its JSON-string lists decoded (`_route_api_calls`).
     - On the last model call, after EMPTY_SEARCHES model calls in a row whose searches found nothing, and after a model call
       that only repeated calls already made, the model may not call tools (`tool_choice` "none") and is told to answer,
       instead of the run being cut off by the call limit with an error message as the "answer". The tools stay in the request
@@ -543,7 +580,8 @@ class RunGuardMiddleware(AgentMiddleware):
         return message
 
     def _check(self, response, allow_calls: bool):
-        """(response, ok): a tool call written as text is converted to a real one; ok is False if it cannot be.
+        """(response, ok): a tool call written as text is converted to a real one, and an InNoHassle operation called by its
+        own name goes through call_api_tool; ok is False if the markup cannot be converted.
 
         On the last call of a run tool calls are not allowed (`allow_calls` False): markup there must not become a
         call, since the run would end on the call limit instead of an answer.
@@ -551,12 +589,17 @@ class RunGuardMiddleware(AgentMiddleware):
         message = self._last(response)
         if message is not None and not message.tool_calls and not message.text.strip():
             return response, False
-        repaired = _repair_text_tool_call(message, self.tool_names) if message else None
-        if repaired is None:
+        if message is None:
             return response, True
-        if repaired.tool_calls and allow_calls:
-            return self._with_last(response, repaired), True
-        return response, False
+        known = self.tool_names if self.tool_names is not None else {t.name for t in TOOLS}
+        parsable = known | set(CREDENTIAL_MODES) if "call_api_tool" in known else known
+        repaired = _repair_text_tool_call(message, parsable)
+        if repaired is not None and not (repaired.tool_calls and allow_calls):
+            return response, False
+        routed = _route_api_calls(repaired or message, known)
+        if repaired is None and routed is None:
+            return response, True
+        return self._with_last(response, routed or repaired), True
 
     def _again(self, request: ModelRequest, response, allow_calls: bool) -> ModelRequest:
         """The request once more, with the model's markup and why it was not made after the conversation; an empty reply

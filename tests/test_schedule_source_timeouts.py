@@ -189,7 +189,7 @@ def test_direct_sport_uses_request_credential_exact_bounds_and_checked_in_only(s
     result = invoke(remote, generic, SPORT_TOKEN)
     sport_rows = [row for row in schedule(result) if row["kind"] == "sport"]
     assert len(sport_rows) == 1 and sport_rows[0]["title"] == "Swimming"
-    assert sport_rows[0]["calendar_uid"] == "51"
+    assert sport_rows[0]["training_id"] == 51 and "calendar_uid" not in sport_rows[0]
     assert sport_rows[0]["starts_at"] == f"{DAY}T08:00:00+03:00"
     requests = [r for r in sources["requests"] if r.url.path == "/users/me/schedule"]
     assert len(requests) == 1
@@ -231,12 +231,12 @@ def test_direct_sport_overlap_and_inclusive_all_day_end(sources):
         training_row(53, is_all_day=True, start="2026-11-08T00:00:00+03:00", end="2026-11-08T00:00:00+03:00"),
     ]
     result = invoke(sport_token=SPORT_TOKEN)
-    rows = {row["calendar_uid"]: row for row in schedule(result) if row["kind"] == "sport"}
-    assert set(rows) == {"51", "52"}
-    assert rows["51"]["starts_at"] == "2026-11-08T23:30:00+03:00"
-    assert rows["51"]["ends_at"] == f"{DAY}T00:30:00+03:00"
-    assert rows["52"]["all_day"] is True and "time" not in rows["52"]
-    assert rows["52"]["ends_at"] == "2026-11-10T00:00:00+03:00"
+    rows = {row["training_id"]: row for row in schedule(result) if row["kind"] == "sport"}
+    assert set(rows) == {51, 52}
+    assert rows[51]["starts_at"] == "2026-11-08T23:30:00+03:00"
+    assert rows[51]["ends_at"] == f"{DAY}T00:30:00+03:00"
+    assert rows[52]["all_day"] is True and "time" not in rows[52]
+    assert rows[52]["ends_at"] == "2026-11-10T00:00:00+03:00"
 
 
 @pytest.mark.parametrize("bad", [

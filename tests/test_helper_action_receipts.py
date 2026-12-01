@@ -128,8 +128,8 @@ def test_no_receipt_without_approval_or_after_rejection(mutation, reject):
 @pytest.mark.parametrize("target,ident,status,receipt", [
     ("account_cancel_booking", "unmatched", "success", CONFIRMED),
     ("account_cancel_booking", "w1", "error", CONFIRMED),
-    ("maps_scenes_scenes", "w1", "success", CONFIRMED),
-    ("maps_scenes_scenes", "w1", "success", UNKNOWN),
+    ("maps_scenes_search_areas", "w1", "success", CONFIRMED),
+    ("maps_scenes_search_areas", "w1", "success", UNKNOWN),
     ("unregistered_mutation", "w1", "success", CONFIRMED),
     ("account_cancel_booking", "w1", "success", {"done": False}),
     ("account_cancel_booking", "w1", "success", {"done": True, "error": "unavailable"}),

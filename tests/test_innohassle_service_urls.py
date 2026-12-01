@@ -55,8 +55,6 @@ def test_public_service_reads_replace_only_their_full_prefix(routed_api):
     (lambda: backend._as_user("GET", backend.MY_CALENDARS["event"], "test-user"), "/api/v1/users/me/events.ics"),
     (lambda: backend.enroll("test-user", "a" * 24), "/api/v1/events/" + "a" * 24 + "/enroll"),
     (lambda: backend.unenroll("test-user", "a" * 24), "/api/v1/events/" + "a" * 24 + "/unenroll"),
-    (lambda: actions.read("/events/v1/events/", actions.Event, {}, None, action_id="events", note=""), "/api/v1/events/"),
-    (lambda: actions.read("/clubs/v0/clubs/", actions.Club, {}, None, action_id="clubs", note=""), "/clubs/"),
 ])
 def test_fresh_private_mutation_and_streaming_reads_use_override(routed_api, operation, path):
     _, seen = routed_api
@@ -162,11 +160,10 @@ def test_private_tokens_and_upstream_cookies_never_reach_public_calls(routed_api
         backend._as_user("GET", "/events/v1/users/me", "first-user")
         backend._as_user("GET", "/events/v1/users/me", "second-user")
         backend.event("a" * 24, fresh=True)
-        actions.read("/events/v1/events/", actions.Event, {}, None, action_id="events", note="")
         backend.clubs()
         backend.scenes()
     assert [r.headers.get("authorization") for r in seen] == [
-        "Bearer first-user", "Bearer second-user", None, None, None, None,
+        "Bearer first-user", "Bearer second-user", None, None, None,
     ]
     assert all("cookie" not in r.headers for r in seen)
 
@@ -175,7 +172,6 @@ def test_private_tokens_and_upstream_cookies_never_reach_public_calls(routed_api
 @pytest.mark.parametrize("operation", [
     lambda: backend.clubs(),
     lambda: backend.event("a" * 24, fresh=True),
-    lambda: actions.read("/events/v1/events/", actions.Event, {}, None, action_id="events", note=""),
     lambda: backend._as_user("POST", "/events/v1/drafts/", "test-user", json={"locales": ["en"]}),
 ])
 def test_local_failure_never_retries_redirects_or_falls_back_to_gateway(routed_api, monkeypatch, failure, operation):

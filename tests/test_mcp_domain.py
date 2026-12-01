@@ -20,8 +20,7 @@ def test_server_registration_is_complete_and_keeps_flat_arguments():
     from tests.mcp_native_helpers import registered_tools
 
     expected = {
-        'printers_print_get_printers_status', 'maps_scenes_search_areas', 'maps_scenes_scenes',
-        'clubs_get_clubs_list_clubs__get', 'music_bookings_daily_bookings', 'events_events_list_events',
+        'printers_print_get_printers_status', 'maps_scenes_search_areas',
         'schedule_get_schedule', 'timetable_get_courses', 'timetable_get_room_timetable',
         'timetable_get_instructor_schedule',
         'maps_find_room', 'clubs_get_clubs',

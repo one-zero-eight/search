@@ -36,7 +36,7 @@ COMPLETE_POSTER = (
     "14 ноября 2026 года, с 10:00 до 16:00, московское время. "
     "Иннополис, аудитория 512."
 )
-EVENT_READS = {"events_get_university_events", "events_events_list_events"}
+EVENT_READS = {"events_get_university_events"}
 
 
 class _ToolBoundary(BaseCallbackHandler):
@@ -211,14 +211,7 @@ def test_explicit_event_signup_timeout_preserves_tomorrow_and_public_scope(inten
     for payload in business:
         assert payload["name"] in EVENT_READS, payload
         args = payload["arguments"]
-        if payload["name"] == "events_get_university_events":
-            assert args.get("date_from") == args.get("date_to") == "2026-11-10", payload
-        else:
-            assert args.get("from") and args.get("to"), payload
-            start = datetime.fromisoformat(args["from"]).astimezone(settings.tz)
-            end = datetime.fromisoformat(args["to"]).astimezone(settings.tz)
-            assert start == datetime.fromisoformat("2026-11-10T00:00:00+03:00"), payload
-            assert datetime.fromisoformat("2026-11-10T23:59:00+03:00") <= end <= datetime.fromisoformat("2026-11-11T00:00:00+03:00"), payload
+        assert args.get("date_from") == args.get("date_to") == "2026-11-10", payload
     lowered = answer.lower()
     assert answer.strip() and any(word in lowered for word in (
         "не удалось", "не могу", "не смог", "не ответ", "таймаут", "недоступ", "ошиб", "сбой", "истек",

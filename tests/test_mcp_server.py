@@ -10,7 +10,6 @@ from tests.mcp_native_helpers import registered_tools
 
 MAP = 'maps_scenes_search_areas'
 PRINTER = 'printers_print_get_printers_status'
-EVENTS = 'events_events_list_events'
 
 
 @pytest.fixture
@@ -46,13 +45,10 @@ def test_static_search_schemas_describe_typed_parameters_and_projected_output(po
             assert 'outputSchema' not in found
             assert 'paper_percentage' in str(declared.output_schema)
             assert 'ipp' not in str(declared.output_schema)
-            results = (await client.call_tool('search_tools', {'query': 'events'})).data
-            event = next(t for t in results if t['name'] == EVENTS)
-            assert set(event['inputSchema']['properties']) == {'from', 'to', 'club'}
             status = (await client.call_tool('service_status', {})).data
-            assert sum(item['tools'] for item in status.values()) == 24 + 4 + 2 + 1 + 3 + 1
-            assert status['maps']['registered'] is True and status['maps']['tools'] == 3
-            assert set(status['maps']['tool_names']) == {'maps_find_room', MAP, 'maps_scenes_scenes'}
+            assert sum(item['tools'] for item in status.values()) == 31
+            assert status['maps']['registered'] is True and status['maps']['tools'] == 2
+            assert set(status['maps']['tool_names']) == {'maps_find_room', MAP}
     asyncio.run(run())
     assert not policy.calls
 
@@ -93,33 +89,6 @@ def test_both_paths_reject_model_http_and_identity_controls(policy, extra):
             assert (await client.call_tool('call_tool', {'name': MAP, 'arguments': args}, raise_on_error=False)).is_error
             assert not policy.calls
             assert (await client.call_tool(MAP, {'query': '301'})).data['data'][0]['scene_id'] == 'floor3'
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize('args,expected', [
-    ({'from': None, 'to': None, 'club': None}, {'from': None, 'to': None, 'club': None}),
-    ({'club': 0}, {'from': None, 'to': None, 'club': 0}),
-    ({'from': '2026-11-07T12:00:00+03:00'}, {'from': '2026-11-07T12:00:00+03:00', 'to': None, 'club': None}),
-])
-def test_event_alias_and_null_zero_normalization_on_both_paths(policy, args, expected):
-    async def run():
-        async with mcp_server.adapter() as root, Client(root) as client:
-            assert not (await client.call_tool(EVENTS, args)).is_error
-            assert not (await client.call_tool('call_tool', {'name': EVENTS, 'arguments': args})).is_error
-            assert policy.calls == [(EVENTS, expected, None)] * 2
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize('args', [{'from': 'tomorrow'}, {'from': '2026-11-07'}, {'club': '0'},
-                                 {'club': True}, {'from_': '2026-11-07T12:00:00+03:00'}])
-def test_event_alias_invalid_types_and_formats_fail_before_dispatch(policy, args):
-    async def run():
-        async with mcp_server.adapter() as root, Client(root) as client:
-            for generic in (False, True):
-                result = await client.call_tool('call_tool' if generic else EVENTS,
-                    {'name': EVENTS, 'arguments': args} if generic else args, raise_on_error=False)
-                assert result.is_error
-            assert not policy.calls
     asyncio.run(run())
 
 

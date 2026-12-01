@@ -2,10 +2,11 @@
 
 It never picks tools for the model (an earlier version added a search_userbot_chats call itself: the model answered, that answer
 was thrown away and the run asked again, and the Telegram draft showed it). It only keeps a run from ending badly: a repeated
-call is not executed again, a tool call written as text is repaired, the last model call has no tools and must answer.
+call is not executed again, a tool call written as text is repaired, an InNoHassle operation called by its own name goes through call_api_tool, the last model call has no tools and must answer.
 """
 
 import types
+from types import SimpleNamespace
 
 import pytest
 from deepeval import assert_test
@@ -256,3 +257,53 @@ def test_a_tool_call_written_as_text_is_repaired_or_never_shown():
     assert ok and guard._last(repaired).tool_calls[0]["name"] == "search"
     _, ok = guard._check(ModelResponse(result=[markup]), allow_calls=False)  # no tools left: it cannot become a call
     assert not ok
+
+
+def _routed(*calls, tools=("search", "call_api_tool")):
+    guard = RunGuardMiddleware(set(tools))
+    response, ok = guard._check(ModelResponse(result=[AIMessage(content="", tool_calls=list(calls))]), allow_calls=True)
+    assert ok
+    return guard._last(response).tool_calls
+
+
+def _call(name, args, ident="c1"):
+    return {"name": name, "args": args, "id": ident, "type": "tool_call"}
+
+
+def test_an_operation_called_by_its_own_name_goes_through_call_api_tool():
+    args = {"date_from": "2026-12-02", "date_to": "2026-12-02", "services": "[\"sport\"]"}  # trace 3671f1b9a148430619fddc8ab25b8211
+    [call] = _routed(_call("account_get_my_schedule", args))
+    assert call["id"] == "c1" and call["name"] == "call_api_tool"
+    assert call["args"] == {"name": "account_get_my_schedule", "arguments": {**args, "services": ["sport"]}}
+
+
+def test_arguments_the_model_wrapped_itself_are_unwrapped():
+    [call] = _routed(_call("sport_get_my_sport", {"arguments": "{}"}))
+    assert call["args"] == {"name": "sport_get_my_sport", "arguments": {}}
+
+
+def test_only_known_operations_called_while_call_api_tool_exists_are_routed():
+    message = AIMessage(content="", tool_calls=[_call("get_my_schedule", {})])
+    guard = RunGuardMiddleware({"search", "call_api_tool"})
+    response, _ = guard._check(ModelResponse(result=[message]), allow_calls=True)
+    assert guard._last(response) is message
+    [call] = _routed(_call("maps_find_room", {"query": "x"}), tools=("search",))
+    assert call["name"] == "maps_find_room"
+    first, second = _routed(SEARCH, _call("maps_find_room", {"query": "x"}, "c2"))
+    assert first == SEARCH and second["name"] == "call_api_tool" and second["id"] == "c2"
+
+
+def test_an_operation_written_as_text_is_routed_too():
+    markup = AIMessage(content="<tool_call>\n<function=maps_find_room>\n<parameter=query>\nswimming pool\n</parameter>\n</function>\n</tool_call>")
+    guard = RunGuardMiddleware({"search", "call_api_tool"})
+    response, ok = guard._check(ModelResponse(result=[markup]), allow_calls=True)
+    assert ok
+    [call] = guard._last(response).tool_calls
+    assert call["name"] == "call_api_tool" and call["args"] == {"name": "maps_find_room", "arguments": {"query": "swimming pool"}}
+
+
+def test_a_routed_write_still_needs_approval():
+    from catix.agent import api_tools
+
+    [call] = _routed(_call("rooms_book_room", {"room_id": "r"}))
+    assert api_tools._needs_approval(SimpleNamespace(tool_call=call, runtime=None)) is True

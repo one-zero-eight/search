@@ -1,14 +1,15 @@
-"""Real graph/protocol checks: incomplete actions are questions, not approvals."""
+"""Real graph/protocol checks: required arguments the model left out are filled on the approval form."""
 import asyncio
-import json
-
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 from pydantic import SecretStr
 
 from catix.agent import core
+from catix.agent.approval_edit import InvalidEdit
 from catix.agent.tools import AgentContext
+from catix.api import ask
+from catix.api.schemas import ActionEdit
 from catix.innohassle import client, mcp_client, token
 from tests.test_roles import ScriptedModel
 
@@ -25,9 +26,7 @@ def tool_call(name, args, ident):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_discovered_schema_rejects_missing_title_locally_before_approval(
-    mcp_http_protocol, monkeypatch, asynchronous,
-):
+def test_missing_title_reaches_the_approval_form_without_a_write(mcp_http_protocol, monkeypatch, asynchronous):
     calls, writes = [], []
     async_request = mcp_client.request
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
@@ -44,30 +43,26 @@ def test_discovered_schema_rejects_missing_title_locally_before_approval(
     script: list[BaseMessage] = [
         tool_call("search_api_tools", {"query": "rooms_book_room"}, "discover"),
         tool_call("call_api_tool", MISSING_TITLE, "incomplete"),
-        *[AIMessage(content="Какое название указать для бронирования?") for _ in range(6)],
+        *[AIMessage(content="Готово.") for _ in range(2)],
     ]
     agent = core.build_agent(ScriptedModel(responses=script), guardrail=False)
     config = {"configurable": {"thread_id": f"missing-title-{asynchronous}"}}
     context = AgentContext(innohassle_token=SecretStr("synthetic-user"))
     inputs = {"messages": [HumanMessage(QUESTION)]}
-    out = (asyncio.run(agent.ainvoke(inputs, config, context=context)) if asynchronous
-           else agent.invoke(inputs, config, context=context))
-    assert not agent.get_state(config).interrupts
+    (asyncio.run(agent.ainvoke(inputs, config, context=context)) if asynchronous
+     else agent.invoke(inputs, config, context=context))
+    state = agent.get_state(config)
+    assert len(state.interrupts) == 1
     assert writes == []
     assert calls == [("search_tools", None, {})], calls
-    results = []
-    for message in out["messages"]:
-        if isinstance(message, ToolMessage) and message.name == "call_api_tool":
-            assert isinstance(message.content, str)
-            results.append(json.loads(message.content))
-    assert any(isinstance(result, dict) and "title" in str(result.get("error", "")).lower() for result in results)
-    assert "название" in core.final_answer(out["messages"], {}).answer.lower()
+    assert state.values["api_prepared"][0]["missing"] == ["title"]
+    form = ask._approval(state.interrupts, "cp", state.values["api_prepared"]).actions[0].fields
+    title = next(field for field in form if field.name == "title")
+    assert title.value == "" and title.required is True
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_title_clarification_then_local_description_and_explicit_consent(
-    mcp_http_protocol, monkeypatch, decision,
-):
+def test_the_title_filled_on_the_form_is_booked_after_consent(mcp_http_protocol, monkeypatch, decision):
     requests, writes = [], []
     original = mcp_client.request
     monkeypatch.setattr(token, "claims", lambda value: {"uid": "test-user"} if value == "synthetic-user" else None)
@@ -83,35 +78,26 @@ def test_title_clarification_then_local_description_and_explicit_consent(
         return await original(method, arguments, access, **kwargs)
 
     monkeypatch.setattr(mcp_client, "request", record)
-    complete = {**MISSING_TITLE, "arguments": {**MISSING_TITLE["arguments"], "title": "Заседание студсовета"}}
     script: list[BaseMessage] = [
         tool_call("search_api_tools", {"query": "rooms_book_room"}, "discover"),
         tool_call("call_api_tool", MISSING_TITLE, "incomplete"),
-        AIMessage(content="Какое название указать для бронирования?"),
-        tool_call("call_api_tool", complete, "complete"),
         AIMessage(content="Бронирование подтверждено сервисом." if decision == "approve" else "Бронирование не выполнялось."),
     ]
     agent = core.build_agent(ScriptedModel(responses=script), guardrail=False)
-    config = {"configurable": {"thread_id": f"clarification-{decision}"}}
+    config = {"configurable": {"thread_id": f"form-{decision}"}}
     context = AgentContext(innohassle_token=SecretStr("synthetic-user"))
-    first = agent.invoke({"messages": [HumanMessage(QUESTION)]}, config, context=context)
-    assert not agent.get_state(config).interrupts and writes == []
-    assert requests == ["search_tools"]
-    assert "название" in core.final_answer(first["messages"], {}).answer.lower()
-
-    agent.invoke({"messages": [HumanMessage("Название: Заседание студсовета.")]}, config, context=context)
+    agent.invoke({"messages": [HumanMessage(QUESTION)]}, config, context=context)
     pending = agent.get_state(config).interrupts
-    assert len(pending) == 1 and writes == []
-    assert occupancy == []
-    action = pending[0].value["action_requests"][0]
-    assert action["args"] == complete
-    # The earlier turn's discovery result was pruned, so preflight fetches the schema again (public metadata only).
-    assert requests == ["search_tools", "search_tools"]
-    prepared_requests = list(requests)
-
-    agent.invoke(Command(resume={pending[0].id: {"decisions": [{"type": decision}]}}), config, context=context)
+    assert len(pending) == 1 and writes == [] and occupancy == []
+    assert requests == ["search_tools"]
+    found = [{"id": pending[0].id, "actions": 1}]
+    with pytest.raises(InvalidEdit):
+        ask._decisions(found, "approve", None, agent.get_state(config))
+    edits = [ActionEdit(index=0, values={"title": "Заседание студсовета"})] if decision == "approve" else None
+    resume = ask._decisions(found, decision, edits, agent.get_state(config))
+    agent.invoke(Command(resume=resume), config, context=context)
     assert not agent.get_state(config).interrupts
-    assert requests == prepared_requests + (["call_tool"] if decision == "approve" else [])
+    assert requests == ["search_tools"] + (["call_tool"] if decision == "approve" else [])
     assert len(writes) == (1 if decision == "approve" else 0)
     assert occupancy == ([(('synthetic-user', *writes[0][3:]), {'room_id': 'su-office'})]
                          if decision == "approve" else [])

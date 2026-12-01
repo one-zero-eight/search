@@ -51,7 +51,7 @@ def capture_prompt(monkeypatch, *, signed_in=True, group='B26-CSE-01', asker_nam
 def test_signed_in_schedule_prompt_does_not_replace_personal_calendar_with_known_group(monkeypatch):
     prompt, _ = capture_prompt(monkeypatch)
     assert 'Use it for schedule questions' not in prompt
-    assert 'Personal agenda source: account_get_my_schedule' in prompt
+    assert 'call_api_tool with name account_get_my_schedule' in prompt
     assert 'date_from=2026-11-08, date_to=2026-11-14' in prompt
     assert 'services' in prompt and 'get_my_ai_calendar' not in prompt
 
@@ -66,7 +66,6 @@ def test_the_asker_name_is_quoted_into_the_prompt_only_when_known(monkeypatch):
 @pytest.mark.parametrize('signed_in,group', [(True, None), (True, 'B26-CSE-01'), (False, 'B26-CSE-01'), (False, None)])
 def test_agenda_source_is_selected_by_credentials_not_presence_of_group(monkeypatch, signed_in, group):
     prompt, _ = capture_prompt(monkeypatch, signed_in=signed_in, group=group)
-    assert ('Personal agenda source: account_get_my_schedule' in prompt) is signed_in
     assert ('Personal agenda access: no InNoHassle credential' in prompt) is not signed_in
     assert 'date_from=2026-11-08, date_to=2026-11-14' in prompt
 
@@ -194,3 +193,9 @@ def test_explicit_ai_calendar_read_does_not_fetch_external_calendars(personal_so
     assert personal_sources['local'][0][1] == personal_sources['local'][0][2]
     payload = json.loads(next(m.content for m in out['messages'] if isinstance(m, ToolMessage)))
     assert set(payload['sources']) == {'ai_calendar'} and payload['services'] == ['ai']
+
+
+def test_prompt_routes_cancellations_of_agenda_rows_to_their_operations(monkeypatch):
+    prompt, _ = capture_prompt(monkeypatch)
+    for text in ('sport_sport_checkin with cancel=true', 'account_cancel_booking', 'events_enroll_in_event with leave=true'):
+        assert text in prompt
