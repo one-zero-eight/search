@@ -498,7 +498,7 @@ def _busy_rooms(bookings: list[dict], start: datetime, end: datetime) -> set[str
     return busy
 
 
-@tool(**metadata(usage="One exact interval: day, time_from, time_to (local HH:MM). If the user gave only a start, ask for the end or duration before calling; never assume one hour or scan the day. free = bookable by the asker at checked_at, booked = occupied, unavailable = access/time refusal with reasons; a failed check is not availability. Data may be cached; it reserves nothing and does not check the asker's calendar, so never say the room fits their schedule. A find/list/recommend request ends with these choices: do not call rooms_book_room unless the user asks to book."))
+@tool(**metadata(usage="One exact interval: day, time_from, time_to (local HH:MM). If the user gave only a start, ask for the end or duration (on the site with request_details); never assume one hour or scan the day. A booking without a room named checks its interval here first. free = bookable by the asker at checked_at, booked = occupied, unavailable = access/time refusal with reasons; a failed check is not availability. Data may be cached; it reserves nothing and does not check the asker's calendar, so never say the room fits their schedule. A find/list/recommend request ends with these choices: do not call rooms_book_room unless the user asks to book."))
 @result_boundary()
 def rooms_get_free_rooms(
     time_from: ClockTime, time_to: ClockTime, day: date | None = None,
@@ -510,7 +510,7 @@ def rooms_get_free_rooms(
     Default for generic free/bookable room requests, including "find a room for me".
     Check room booking times, occupancy and the signed-in user's access, without reading their personal agenda.
     Returns free, booked and unavailable rooms with refusal reasons; does not create a booking or check calendar conflicts.
-    Ask for missing day/start/end or duration before checking; never invent a duration from a start time alone.
+    Missing day/start/end or duration: ask for all of them at once (on the site with the request_details form); never invent a duration from a start time alone.
     A find/list/recommend request is read-only, not permission to book. After this result, report choices and stop;
     do not call rooms_book_room or open approval unless the user explicitly requested booking.
     """
@@ -566,6 +566,7 @@ def rooms_book_room(
     Забронировать аудиторию или комнату.
 
     Book a room with its actual ID, requested title and time interval.
+    Missing day, times or title: ask for them all at once (on the site with the request_details form, never in text); without a room named, book a free one from rooms_get_free_rooms for that interval.
     Sign-in required; client hosts handle confirmation. Never retry an unknown outcome automatically.
     """
     from catix.innohassle import client as innohassle

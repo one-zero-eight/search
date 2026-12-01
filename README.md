@@ -575,6 +575,7 @@ experiments/   скрипты оценки качества поиска и да
 См. `LICENSE` в корне репозитория.
 
 ## TODO
+- remove sites.yaml (legacy)
 - фильтр по метаданным. Уже есть: `date_from`/`date_to` (документы: `issued`, чат: дата сообщения; Moodle не фильтруется) в инструменте агента `search` и в `GET /search/search`. Заготовлено, но к агенту и API не подключено (решить, нужно ли):
   - `status` документа: `current` / `unlisted` хранится в `documents.status` (`unlisted`: ни одна страница сайта на документ не ссылается); `outdated` (`stale_after` в прошлом) считается при поиске. Фильтр `Filters(status=…)` в `src/catix/db/docs.py`. Для чата и Moodle статуса нет, значит поле только для документов; вопрос: значения enum, названия и где показывать агенту.
   - `site` документа (`hotel`, `university`, `apply`, `eduwiki`, …): колонка `documents.site`, фильтр `Filters(site=…)`. Вопрос: имя поля, чтобы не путать с `sources` (docs/chat/moodle), и список значений (56 сайтов каталога).

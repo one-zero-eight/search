@@ -37,6 +37,7 @@ from catix.agent import attachment_tools, claims, questions, roles, sources, tra
 from catix.agent.calendar_approval import LOCAL_CALENDAR_APPROVAL
 from catix.agent.calendar_tools import _mutation_key
 from catix.agent.feedback_tools import FEEDBACK_APPROVAL
+from catix.agent.form_tools import FORM_APPROVAL
 from catix.agent.api_tools import API_APPROVAL
 from catix.agent.api_preflight import ApiPreflightMiddleware
 from catix.innohassle.mcp_access import CONFIRMATION_TOOLS, CREDENTIAL_MODES
@@ -699,7 +700,7 @@ class LocalCalendarAccessMiddleware(AgentMiddleware):
 
     @staticmethod
     def _without(request: ModelRequest) -> ModelRequest:
-        hidden = {**LOCAL_CALENDAR_APPROVAL, **FEEDBACK_APPROVAL} if _mutation_key(request.runtime)[0] is None else {}
+        hidden = {**LOCAL_CALENDAR_APPROVAL, **FEEDBACK_APPROVAL, **FORM_APPROVAL} if _mutation_key(request.runtime)[0] is None else {}
         # Shared API tools stay available on the site and in bots. Hidden writes are
         # also refused by each tool's runtime ownership guard if a model guesses a name.
         return request.override(tools=[t for t in request.tools if getattr(t, "name", None) not in hidden])
@@ -1151,7 +1152,7 @@ def build_agent(model=None, *, guardrail: bool = True, checkpointer: BaseCheckpo
                 summary_prompt=SUMMARY_PROMPT,
             ),
             SourcesMiddleware(),
-            HumanInTheLoopMiddleware({**LOCAL_CALENDAR_APPROVAL, **FEEDBACK_APPROVAL, **API_APPROVAL}),
+            HumanInTheLoopMiddleware({**LOCAL_CALENDAR_APPROVAL, **FEEDBACK_APPROVAL, **FORM_APPROVAL, **API_APPROVAL}),
             ApiPreflightMiddleware(),  # after_model runs before HITL, in its own checkpointed node
             RunGuardMiddleware(t.name for t in main_tools),
             CiteMiddleware(),  # inside the guard: the second answer is checked for tool call markup too

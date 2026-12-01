@@ -185,15 +185,24 @@ class AddedCalendarEvent(BaseModel):
     "The title of the event as it is in the calendar."
 
 
+class AskOption(BaseModel):
+    value: str
+    "What is sent back in `ActionEdit.values`."
+    label: str | None = None
+    "How to show it; none: the site names the value itself."
+
+
 class AskField(BaseModel):
     name: str
     "The argument's name, the key of `ActionEdit.values`."
+    label: str | None = None
+    "How the site names the field (the assistant's words for a request_details form); none: the site names it by `name`."
     kind: Literal["text", "textarea", "date", "time", "number", "select"]
     value: str
     "The current value as text; empty when the argument is not set."
     required: bool
     max_length: int | None = None
-    options: list[str] | None = None
+    options: list[AskOption] | None = None
     "The values a `select` field may take, in order; the site shows them as a list."
 
 

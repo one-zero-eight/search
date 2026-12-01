@@ -49,6 +49,7 @@ from catix.attachments import AttachmentInfo
 from catix.agent import events as calendar_events
 from catix.agent import approval_edit, titles, tracing
 from catix.agent.approval import DECLINED
+from catix.agent.form_tools import FORM_TOOL
 from catix.agent.core import SUPERVISOR_NAME, TOOL_MARKUP, build_agent, final_answer
 from catix.agent.guardrail import pause_end_of, stopped_by
 from catix.agent.questions import QuestionQueue
@@ -191,6 +192,8 @@ def _decisions(found: list[dict], decision: str, edits: list[ActionEdit] | None 
             position += 1
             listed = requests.get(i["id"], [])
             request = listed[n] if n < len(listed) else None
+            if values is None and request and request["name"] == FORM_TOOL:
+                values = {}  # a form is checked whole: approve sends what it shows, its required fields filled
             item = approval_edit.prepared_item(prepared, request["name"], request.get("args") or {}) if request else None
             missing = (item or {}).get("missing") or []
             if values is None:

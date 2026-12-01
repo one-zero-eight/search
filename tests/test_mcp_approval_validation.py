@@ -105,3 +105,32 @@ def test_the_title_filled_on_the_form_is_booked_after_consent(mcp_http_protocol,
         access, room, title, start, end = writes[0]
         assert (access, room, title) == ("synthetic-user", "su-office", "Заседание студсовета")
         assert (start.hour, end.hour) == (10, 12)
+
+
+def test_a_booking_with_nothing_given_opens_the_full_form(mcp_http_protocol, monkeypatch):
+    writes = []
+    monkeypatch.setattr(token, "claims", lambda value: {"uid": "test-user"} if value == "synthetic-user" else None)
+    monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
+    monkeypatch.setattr(client, "bookable_rooms", lambda *a: [{"id": "su-office", "title": "Student Union office"}])
+    monkeypatch.setattr(client, "can_book_room", lambda *a: (True, None))
+    monkeypatch.setattr(client, "room_bookings", lambda *a, **kw: [])
+    monkeypatch.setattr(client, "book_room", lambda *a: writes.append(a) or {"outlook_booking_id": "test-booking"})
+    script: list[BaseMessage] = [
+        tool_call("search_api_tools", {"query": "rooms_book_room"}, "discover"),
+        tool_call("call_api_tool", {"name": "rooms_book_room", "arguments": {}}, "empty"),
+        AIMessage(content="Бронирование подтверждено сервисом."),
+    ]
+    agent = core.build_agent(ScriptedModel(responses=script), guardrail=False)
+    config = {"configurable": {"thread_id": "form-empty"}}
+    context = AgentContext(innohassle_token=SecretStr("synthetic-user"))
+    agent.invoke({"messages": [HumanMessage(QUESTION)]}, config, context=context)
+    state = agent.get_state(config)
+    assert len(state.interrupts) == 1 and writes == []
+    form = ask._approval(state.interrupts, "cp", state.values["api_prepared"]).actions[0].fields
+    assert [f.name for f in form] == ["title", "day", "time_from", "time_to", "room_id"]
+    assert all(f.value == "" and f.required is True for f in form)
+    found = [{"id": state.interrupts[0].id, "actions": 1}]
+    values = {"room_id": "su-office", "day": "2099-01-01", "time_from": "10:00", "time_to": "12:00", "title": "Заседание"}
+    resume = ask._decisions(found, "approve", [ActionEdit(index=0, values=values)], agent.get_state(config))
+    agent.invoke(Command(resume=resume), config, context=context)
+    assert writes[0][:3] == ("synthetic-user", "su-office", "Заседание")

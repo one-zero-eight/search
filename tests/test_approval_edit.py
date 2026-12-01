@@ -2,8 +2,11 @@
 
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from pydantic import SecretStr
 
+from catix.agent import api_preflight
 from catix.agent.api_preflight import schema_field
 from catix.agent.approval_edit import InvalidEdit, edit, fields
 from catix.api import ask
@@ -128,7 +131,7 @@ CANCEL_PREPARED = {"target": "account_cancel_booking", "arguments": {"booking_id
 
 def test_a_required_argument_the_model_left_out_is_offered_empty_from_the_schema():
     assert fields("call_api_tool", CANCEL, CANCEL_PREPARED) == [
-        {"name": "service", "kind": "select", "value": "", "required": True, "max_length": None, "options": ["music_room", "room"]}]
+        {"name": "service", "kind": "select", "value": "", "required": True, "max_length": None, "options": [{"value": "music_room", "label": None}, {"value": "room", "label": None}]}]
 
 
 def test_the_missing_argument_filled_on_the_form_completes_the_action():
@@ -161,7 +164,48 @@ def test_a_missing_title_of_a_room_booking_is_an_editable_field():
 def test_a_boolean_argument_is_a_yes_no_list_and_a_list_argument_has_no_field():
     schema = {"type": "object", "properties": {"cancel": {"type": "boolean"}, "who": {"type": "array", "items": {"type": "string"}}}}
     field = schema_field(schema, "cancel")
-    assert field["kind"] == "select" and field["options"] == ["true", "false"]
+    assert field["kind"] == "select" and field["options"] == [{"value": "true", "label": None}, {"value": "false", "label": None}]
     assert schema_field(schema, "who") is None
     call = {"name": "sport_sport_checkin", "arguments": {"training_id": 7}}
     assert edit("call_api_tool", call, {"cancel": "true"}, schema, ["cancel"])["arguments"] == {"training_id": 7, "cancel": True}
+
+
+ROOM_SCHEMA = {"type": "object", "required": ["room_id", "day", "time_from", "time_to", "title"],
+               "properties": {"room_id": {"type": "string", "maxLength": 80}, "day": {"type": "string", "format": "date"},
+                              "time_from": {"type": "string"}, "time_to": {"type": "string"},
+                              "title": {"type": "string", "maxLength": 100}}}
+ROOM_CALL = {"name": "rooms_book_room", "arguments": {}}
+ROOM_VALUES = {"room_id": "301", "day": "2099-01-01", "time_from": "10:00", "time_to": "11:00", "title": "T"}
+
+
+def _room_prepared(runtime):
+    args = SimpleNamespace(name="rooms_book_room", arguments={})
+    return api_preflight._prepared({"id": "c"}, args, {}, ROOM_SCHEMA, runtime)
+
+
+def test_a_booking_without_a_room_offers_the_bookable_rooms(monkeypatch):
+    monkeypatch.setattr("catix.innohassle.client.bookable_rooms",
+                        lambda token: [{"id": "301", "title": "Room 301"}, {"id": "su-office", "title": None}])
+    runtime = SimpleNamespace(context=SimpleNamespace(innohassle_token=SecretStr("t")))
+    item = _room_prepared(runtime)
+    assert item["missing"] == ["day", "room_id", "time_from", "time_to", "title"]
+    form = fields("call_api_tool", ROOM_CALL, item)
+    assert [f["name"] for f in form] == ["title", "day", "time_from", "time_to", "room_id"]
+    assert form[-1]["kind"] == "select"
+    assert form[-1]["options"] == [{"value": "301", "label": "Room 301"}, {"value": "su-office", "label": None}]
+    with pytest.raises(InvalidEdit):
+        edit("call_api_tool", ROOM_CALL, {**ROOM_VALUES, "room_id": "999"}, item["schema"], item["missing"])
+    assert edit("call_api_tool", ROOM_CALL, ROOM_VALUES, item["schema"], item["missing"])["arguments"]["room_id"] == "301"
+
+
+def test_a_booking_without_a_room_keeps_a_text_field_when_the_rooms_cannot_be_read(monkeypatch):
+    def down(token):
+        raise httpx.ConnectError("down")
+
+    monkeypatch.setattr("catix.innohassle.client.bookable_rooms", down)
+    runtime = SimpleNamespace(context=SimpleNamespace(innohassle_token=SecretStr("t")))
+    item = _room_prepared(runtime)
+    assert fields("call_api_tool", ROOM_CALL, item)[-1]["kind"] == "text" and "labels" not in item
+    monkeypatch.setattr("catix.innohassle.client.bookable_rooms", lambda token: pytest.fail("no token, no fetch"))
+    item = _room_prepared(None)
+    assert fields("call_api_tool", ROOM_CALL, item)[-1]["kind"] == "text"

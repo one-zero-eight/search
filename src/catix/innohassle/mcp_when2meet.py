@@ -48,7 +48,7 @@ def when2meet_get_meeting(
     return _details(when2meet.read(token, meeting_ref))
 
 
-@tool(**metadata(write=True, usage="Creates a poll, not a meeting or a room booking. Ask for a missing name/dates/times; never invent slots. RFC 3339 with +03:00, not a Z suffix."))
+@tool(**metadata(write=True, usage="Creates a poll, not a meeting or a room booking. Ask for a missing name/dates/times all at once (on the site with request_details); never invent slots. RFC 3339 with +03:00, not a Z suffix."))
 @result_boundary(write=True)
 def when2meet_create_meeting(
     name: Annotated[str, Field(min_length=1, max_length=200, pattern=r'\S')],

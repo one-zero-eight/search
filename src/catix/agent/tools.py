@@ -21,6 +21,7 @@ from catix.agent.api_tools import API_TOOLS
 from catix.agent.attachment_tools import ATTACHMENT_TOOLS
 from catix.agent.calendar_tools import CALENDAR_TOOLS
 from catix.agent.feedback_tools import FEEDBACK_TOOLS
+from catix.agent.form_tools import FORM_TOOLS
 from catix.agent import moodle_tools
 from catix.agent.moodle_tools import MOODLE_TOOLS
 from catix.agent.web_tools import WEB_TOOLS
@@ -618,6 +619,7 @@ TOOLS = [
     *API_TOOLS,
     *CALENDAR_TOOLS,
     *FEEDBACK_TOOLS,
+    *FORM_TOOLS,
     *ATTACHMENT_TOOLS,
     *MOODLE_TOOLS,
     *WEB_TOOLS,

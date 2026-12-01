@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from catix.agent.api_preflight import PreflightError, _validate, schema_field
 from catix.agent.calendar_tools import AddToAiCalendarArgs, UpdateAiCalendarArgs
 from catix.agent.feedback_tools import LeaveFeedbackArgs
+from catix.agent.form_tools import FORM_TOOL, fill
 
 Kind = Literal["text", "textarea", "date", "time", "number", "select"]
 MISSING_FIELDS = "Fill in the required fields: {}."
@@ -54,8 +55,15 @@ def fields(name: str, args: dict, prepared: dict | None = None) -> list[dict]:
     """The form of one action: only the fields it has (or may have), with their current values as text; a required
     argument the model left out (`prepared["missing"]`) is offered empty."""
     target, business = target_and_args(name, args)
+    if target == FORM_TOOL:
+        return [{"name": f["name"], "label": f.get("label"), "kind": f.get("kind") or "text", "value": f.get("value") or "",
+                 "required": f.get("required", True),
+                 "options": [{"value": o["value"], "label": o.get("label")} for o in f["options"]] if f.get("options") else None,
+                 "max_length": {"text": 200, "textarea": 4000}.get(f.get("kind") or "text")}
+                for f in business.get("fields") or []]
     missing = (prepared or {}).get("missing") or []
     schema = (prepared or {}).get("schema") or {}
+    labels = (prepared or {}).get("labels") or {}
     result = []
     for key, kind, max_length, optional in EDITABLE.get(target, ()):
         if business.get("all_day") is True and key not in _ALL_DAY_ONLY and target.endswith("_ai_calendar"):
@@ -67,6 +75,8 @@ def fields(name: str, args: dict, prepared: dict | None = None) -> list[dict]:
                        "required": not optional, "max_length": max_length, "options": None})
     for key in missing:
         if all(field["name"] != key for field in result) and (field := schema_field(schema, key)) is not None:
+            if field["options"]:
+                field["options"] = [{**option, "label": labels.get(key, {}).get(option["value"])} for option in field["options"]]
             result.append(field)
     return result
 
@@ -87,6 +97,11 @@ def _number(text: str, kind: str | None):
 def edit(name: str, args: dict, values: dict[str, str], schema: dict | None = None, missing=()) -> dict:
     """The arguments of the tool call `name` with the user's `values`, validated; InvalidEdit when they do not hold."""
     target, business = target_and_args(name, args)
+    if target == FORM_TOOL:
+        try:
+            return fill(business, values)
+        except ValueError as error:
+            raise InvalidEdit(str(error)) from None
     allowed = {key: kind for key, kind, _, _ in EDITABLE.get(target, ())}
     for key in missing:
         if key not in allowed and (field := schema_field(schema or {}, key)) is not None:

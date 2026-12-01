@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
@@ -15,8 +16,10 @@ from langgraph.errors import GraphBubbleUp
 from referencing import Registry
 from typing_extensions import NotRequired
 
-from catix.agent.api_tools import _needs_approval, _reviewed_args
+from catix.agent.api_tools import _needs_approval, _reviewed_args, _token
 from catix.innohassle import mcp_client
+
+log = logging.getLogger("catix.agent")
 
 
 class PreflightError(ValueError):
@@ -37,10 +40,10 @@ def schema_field(schema: dict, key: str) -> dict | None:
     field = {"name": key, "value": "", "required": True, "max_length": None, "options": None}
     enum = prop.get("enum")
     if isinstance(enum, list) and enum and all(isinstance(value, str) for value in enum):
-        return {**field, "kind": "select", "options": list(enum)}
+        return {**field, "kind": "select", "options": [{"value": value, "label": None} for value in enum]}
     kind = prop.get("type")
     if kind == "boolean":
-        return {**field, "kind": "select", "options": ["true", "false"]}
+        return {**field, "kind": "select", "options": [{"value": "true", "label": None}, {"value": "false", "label": None}]}
     if kind in ("integer", "number"):
         return {**field, "kind": "number"}
     if kind == "string":
@@ -117,14 +120,38 @@ def _discovered_schema(messages, target):
     return found
 
 
+def _room_choices(schema: dict, runtime) -> tuple[dict, dict]:
+    """rooms_book_room without a room: the schema narrowed to the asker's bookable rooms (an enum, so the form shows a list
+    and the user's pick is validated) and their titles; unchanged when the inventory cannot be read."""
+    token = _token(runtime)
+    if not token:
+        return schema, {}
+    from catix.innohassle import client as innohassle
+    try:
+        rooms = innohassle.bookable_rooms(token)
+    except Exception:  # noqa: BLE001 - no list then: the user types the room id
+        log.warning("room inventory unavailable for the approval form", exc_info=True)
+        return schema, {}
+    if not rooms:
+        return schema, {}
+    narrowed = deepcopy(schema)
+    narrowed["properties"]["room_id"] = {**narrowed["properties"]["room_id"], "enum": [room["id"] for room in rooms]}
+    return narrowed, {"room_id": {room["id"]: room["title"] for room in rooms
+                                  if isinstance(room.get("title"), str) and room["title"].strip()}}
+
+
 def _prepared(call, args, state, schema, runtime):
     # The site shows the arguments themselves; `schema` validates the user's edit of them.
     displayed = {key: deepcopy(field["default"]) for key, field in schema.get("properties", {}).items()
                  if isinstance(field, dict) and "default" in field}
     displayed.update(deepcopy(args.arguments))
     missing = _validate(schema, displayed, form=True)
+    labels = {}
+    if args.name == "rooms_book_room" and "room_id" in missing:
+        schema, labels = _room_choices(schema, runtime)
     return {"call_id": call["id"], "target": args.name, "arguments": deepcopy(args.arguments),
-            "schema": deepcopy(schema), **({"missing": list(missing)} if missing else {})}
+            "schema": deepcopy(schema), **({"missing": list(missing)} if missing else {}),
+            **({"labels": labels} if labels else {})}
 
 
 class ApiPreflightState(AgentState):
