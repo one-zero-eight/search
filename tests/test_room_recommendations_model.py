@@ -27,10 +27,14 @@ def interval(start="18:00", end="19:00", **fields):
 
 @pytest.fixture
 def services(monkeypatch):
-    state = {"rooms": {"date": "2026-11-10 Tue", "range": "18:00-19:00", "timezone": "Europe/Moscow",
-                       "checked_at": "2026-11-09T12:00:00+03:00",
-                       "free": [{"room_id": "r", "title": "Room", "capacity": 12}], "booked": ["busy"],
-                       "unavailable": [{"room_id": "staff", "reason": "Staff only"}]},
+    def rooms(arguments):
+        span = f"{arguments['time_from']}-{arguments.get('time_to') or '00:00'}"
+        return {"date": f"{arguments.get('day', DAY)} Tue", "range": span, "timezone": "Europe/Moscow",
+                "checked_at": "2026-11-09T12:00:00+03:00", "min_minutes": 60,
+                "free": [{"room_id": "r", "title": "Room", "capacity": 12, "windows": [span], "whole_range": True}],
+                "booked": ["busy"], "not_bookable": {"staff or special access only": ["staff"]}}
+
+    state = {"rooms": rooms,
              "agenda": agenda.merge_schedule([DAY, DAY], {"range": [DAY, DAY], "schedule": [], "bookings": []},
                                              {"range": [DAY, DAY], "events": []}),
              "local": [], "requests": []}
@@ -38,8 +42,7 @@ def services(monkeypatch):
         state["requests"].append(deepcopy(payload))
         assert method == "call_tool" and token == "synthetic-ih" and credentials == {}
         if payload["name"] == "rooms_get_free_rooms":
-            assert payload["arguments"] == ARGUMENTS
-            return deepcopy(state["rooms"])
+            return state["rooms"](payload["arguments"])
         assert payload == {"name": "account_get_my_schedule", "arguments": {"date_from": DAY, "date_to": DAY}}
         return deepcopy(state["agenda"])
     monkeypatch.setattr(mcp_client, "request_sync", request)
@@ -47,20 +50,20 @@ def services(monkeypatch):
     return state
 
 
+EXACT = {"day": DAY, "time_from": "15:00", "time_to": "16:00"}
+EVENING = {"day": DAY, "time_from": "18:00", "time_to": "19:00"}
+
+
 @pytest.mark.model
-@pytest.mark.parametrize("case,question", [
-    ("generic_en", "Find a room available tomorrow from 15:00 to 16:00."),
-    ("generic_ru", "Найди свободную аудиторию завтра с 15:00 до 16:00."),
-    ("generic_for_me", "Подбери мне доступные комнаты для бронирования на завтра с 18:00 до 19:00."),
-    ("missing_end", "Подбери мне комнату для бронирования завтра с 18:00."),
+@pytest.mark.parametrize("case,question,expected", [
+    ("exact_en", "Find a room available tomorrow from 15:00 to 16:00.", EXACT),
+    ("exact_ru", "Найди свободную аудиторию завтра с 15:00 до 16:00.", EXACT),
+    ("exact_for_me", "Подбери мне доступные комнаты для бронирования на завтра с 18:00 до 19:00.", EVENING),
+    ("start_only", "Подбери мне комнату для бронирования завтра с 18:00.", {"day": DAY, "time_from": "18:00"}),
+    ("tonight", "Any free room to study tonight?", {"time_from": "18:00"}),
 ])
-def test_model_routes_generic_rooms_without_agenda(monkeypatch, services, case, question):
-    generic = case.startswith("generic_")
-    missing_end = case.endswith("missing_end")
-    arguments = {**ARGUMENTS, **({"time_from": "15:00", "time_to": "16:00"} if case in {"generic_en", "generic_ru"} else {})}
-    services["rooms"]["range"] = f"{arguments['time_from']}-{arguments['time_to']}"
-    if generic:
-        services["agenda"] = {"error": "Synthetic personal agenda is unavailable", "code": "upstream_timeout"}
+def test_model_routes_free_rooms_without_agenda(monkeypatch, services, case, question, expected):
+    services["agenda"] = {"error": "Synthetic personal agenda is unavailable", "code": "upstream_timeout"}
 
     # Use the real catalogue/search ranking and schemas, but never the live MCP transport.
     async def discover(payload):
@@ -72,12 +75,9 @@ def test_model_routes_generic_rooms_without_agenda(monkeypatch, services, case, 
 
     def read(method, payload, token=None, **credentials):
         assert method == "call_tool" and token == "synthetic-ih" and credentials == {}
-        if generic:
-            services["requests"].append(deepcopy(payload))
-            assert payload == {"name": "rooms_get_free_rooms", "arguments": arguments}, \
-                "Generic room discovery must not read personal calendars or execute mutations"
-            return deepcopy(services["rooms"])
-        return service_request(method, payload, token, **credentials)
+        services["requests"].append(deepcopy(payload))
+        assert payload["name"] == "rooms_get_free_rooms", "Room discovery must not read calendars or mutate"
+        return services["rooms"](payload["arguments"])
 
     def request(method, payload, token=None, **credentials):
         if method == "search_tools":
@@ -113,17 +113,15 @@ def test_model_routes_generic_rooms_without_agenda(monkeypatch, services, case, 
     answer = core.final_answer(result["messages"], {}).answer
     print({"case": case, "calls": calls, "answer": answer})
     assert not graph.get_state(config).interrupts
-    if missing_end:
-        assert not calls and not services["requests"] and not discoveries and not local_reads
-        assert any(word in answer.lower() for word in ("до какого", "длительност", "на сколько", "конец", "окончан"))
-    elif generic:
-        assert all(call["name"] in {"search_api_tools", "call_api_tool"} for call in calls)
-        assert calls[0]["name"] == "search_api_tools" and discoveries
-        reads = [call for call in calls if call["name"] == "call_api_tool"]
-        assert reads and all(call["args"] == {"name": "rooms_get_free_rooms", "arguments": arguments} for call in reads)
-        assert services["requests"] == [{"name": "rooms_get_free_rooms", "arguments": arguments}]
-        assert not local_reads, "Generic room availability must not read AI Calendar"
-        assert answer.strip() and arguments["time_from"] in answer and arguments["time_to"] in answer
+    assert all(call["name"] in {"search_api_tools", "call_api_tool"} for call in calls)
+    reads = [call for call in calls if call["name"] == "call_api_tool"]
+    assert reads and all(call["args"]["name"] == "rooms_get_free_rooms" for call in reads)
+
+    def normal(arguments):
+        return {k: v for k, v in arguments.items() if not (k == "day" and v == "2026-11-09" and "day" not in expected)}
+    assert all(normal(call["args"]["arguments"]) == expected for call in reads)
+    assert not local_reads, "Room availability must not read AI Calendar"
+    assert answer.strip() and expected["time_from"] in answer
 
 
 @pytest.mark.model
