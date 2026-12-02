@@ -68,7 +68,6 @@ def test_model_routes_generic_rooms_without_agenda(monkeypatch, services, case, 
             return {"tools": (await client.call_tool("search_tools", payload)).data,
                     "services": (await client.call_tool("service_status", {})).data}
 
-    service_request = api_tools.mcp_client.request_sync
     discoveries, local_reads = [], []
 
     def read(method, payload, token=None, **credentials):

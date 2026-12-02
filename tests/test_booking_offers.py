@@ -39,8 +39,11 @@ def native_bookings(monkeypatch):
                 raise httpx.ReadTimeout('secret', request=request)
             return httpx.Response(200, json={'outlook_booking_id': 'opaque==', 'id': 99})
         assert request.method == 'GET'
+        if path.endswith('/my-access-list'):
+            return httpx.Response(200, json=[])
         if path.endswith('/rooms/'):
-            return httpx.Response(200, json=[{'id': 'r', 'title': 'Study room', 'capacity': 12}])
+            return httpx.Response(200, json=[{'id': 'r', 'title': 'Study room', 'capacity': 12,
+                                                           'access_level': 'yellow'}])
         if path.endswith('/can-book'):
             return httpx.Response(200, json={'can_book': state['allowed'], 'reason_why_cannot': ''})
         if path == '/room-booking/v0/bookings/':
@@ -239,7 +242,7 @@ def test_raw_booking_choices_require_validated_paired_service_rows(native_bookin
             data['windows'][0]['max_duration_minutes'] = 1000
     elif fault == 'no_free':
         if service == 'rooms':
-            data['unavailable'] = [{**row, 'reason': 'Not allowed'} for row in data.pop('free')]
+            data['not_bookable'] = {'staff or special access only': [row['room_id'] for row in data.pop('free')]}
             data['free'] = []
         else:
             data.update(windows=[], reason='access_denied')

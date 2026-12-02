@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from catix.innohassle import client as backend, mcp_account, mcp_server
+from catix.innohassle.mcp_account import NIGHT_ONLY, STAFF_ONLY
 from catix.settings import settings
 from tests.mcp_native_helpers import connection
 
@@ -21,7 +22,7 @@ ROOM_BOOKING_REQUIRED_FIELDS = {"room_id", "title", "start", "end", "participant
 
 @pytest.fixture
 def room_api(monkeypatch):
-    state = {"requests": [], "writes": [], "rooms": [{"id": "r", "title": "Room"}],
+    state = {"requests": [], "writes": [], "rooms": [{"id": "r", "title": "Room", "access_level": "yellow"}], "access": [],
              "bookings": [], "permission": {"can_book": True, "reason_why_cannot": ""}}
     monkeypatch.setattr(mcp_account, "_now", lambda: NOW)
     monkeypatch.setattr(mcp_server.token_verifier, "claims", lambda token: {"uid": "owner"} if token == "ih" else None)
@@ -51,6 +52,8 @@ def room_api(monkeypatch):
         assert request.method == "GET"
         if path == "/room-booking/v0/rooms/":
             return httpx.Response(200, json=state["rooms"])
+        if path == "/room-booking/v0/rooms/my-access-list":
+            return httpx.Response(200, json=[{"id": i} for i in state["access"]])
         if path == "/room-booking/v0/bookings/":
             return httpx.Response(200, json=state["bookings"])
         if path.startswith("/room-booking/v0/room/") and path.endswith("/can-book"):
@@ -69,40 +72,17 @@ def invoke(name="rooms_get_free_rooms", arguments=None, *, generic=False, remote
         async with connection(remote, token) as client:
             return await client.call_tool(
                 "call_tool" if generic else name,
-                {"name": name, "arguments": arguments or INTERVAL} if generic else arguments or INTERVAL,
+                {"name": name, "arguments": INTERVAL if arguments is None else arguments} if generic
+                else INTERVAL if arguments is None else arguments,
                 raise_on_error=False,
             )
     return asyncio.run(run())
 
 
 @pytest.mark.parametrize("generic", [False, True])
-@pytest.mark.parametrize("remote", [False, True])
-def test_free_room_requires_personal_permission_for_exact_interval(room_api, generic, remote):
-    room_api["permission"] = {"can_book": False, "reason_why_cannot": "Students cannot book at this time"}
-    result = invoke(generic=generic, remote=remote)
-    assert not result.is_error
-    assert result.data["free"] == []
-    assert result.data["unavailable"] == [{"room_id": "r", "reason": "Students cannot book at this time"}]
-    assert result.data["booked"] == []
-    checks = [r for r in room_api["requests"] if r.url.path.endswith("/can-book")]
-    assert len(checks) == 1
-    assert dict(checks[0].url.params) == {"start": DAY + "T10:00:00+03:00", "end": DAY + "T11:00:00+03:00"}
-    room_api["permission"]["can_book"] = True
-    allowed = invoke(generic=generic, remote=remote).data
-    assert allowed["free"] == [{"room_id": "r", "title": "Room"}]
-    assert allowed["unavailable"] == []
-    assert allowed["checked_at"] == NOW.isoformat()
-    assert allowed["timezone"] == str(settings.tz)
-    assert room_api["writes"] == []
-
-
-@pytest.mark.parametrize("generic", [False, True])
 @pytest.mark.parametrize("permission", [{"can_book": "false"}, {"can_book": 1}, {"can_book": None}, {}, []])
 def test_malformed_permission_cannot_authorize_read_or_write(room_api, generic, permission):
     room_api["permission"] = permission
-    read = invoke(generic=generic)
-    assert read.is_error or "error" in read.data
-    assert "free" not in (read.data or {})
     write = invoke("rooms_book_room", BOOK, generic=generic)
     assert write.data["done"] is False
     assert write.data["code"] == "availability_unverified"
@@ -184,8 +164,11 @@ def test_interval_that_starts_during_checks_cannot_be_booked(room_api, monkeypat
 def test_failed_checks_are_not_availability_or_unknown_mutations(room_api, caplog, path, timeout):
     room_api.update(fail_path=path, timeout=timeout)
     read = invoke()
-    assert read.is_error or "error" in read.data
-    assert "free" not in (read.data or {})
+    if path.endswith("/can-book"):
+        assert read.data["free"]
+    else:
+        assert read.is_error or "error" in read.data
+        assert "free" not in (read.data or {})
     write = invoke("rooms_book_room", BOOK).data
     assert write["done"] is False and write["code"] == "availability_unverified"
     assert "private-upstream-detail" not in str(read) + str(write) + caplog.text
@@ -247,18 +230,6 @@ def test_host_approval_rechecks_and_never_bypasses_availability(room_api, monkey
     assert len(room_api["writes"]) == (1 if change == "none" else 0)
 
 
-def test_every_unoccupied_room_has_its_own_permission_check(room_api):
-    room_api["rooms"] = [{"id": "r"}, {"id": "allowed"}, {"id": "busy"}]
-    room_api["bookings"] = [{"room_id": "busy", "start": DAY + "T10:00:00", "end": DAY + "T11:00:00"}]
-    room_api["permissions"] = {"r": {"can_book": False, "reason_why_cannot": "No access"}}
-    data = invoke().data
-    assert data["free"] == [{"room_id": "allowed"}]
-    assert data["booked"] == ["busy"]
-    assert data["unavailable"] == [{"room_id": "r", "reason": "No access"}]
-    checks = [r.url.path for r in room_api["requests"] if r.url.path.endswith("/can-book")]
-    assert checks == ["/room-booking/v0/room/r/can-book", "/room-booking/v0/room/allowed/can-book"]
-
-
 @pytest.mark.parametrize("generic", [False, True])
 @pytest.mark.parametrize("remote", [False, True])
 def test_trace_booking_sends_required_empty_participants_without_extra_user_input(room_api, generic, remote):
@@ -279,8 +250,9 @@ NEXT_DAY_END = "2026-11-11T01:00:00+03:00"
 
 def test_an_end_before_the_start_ends_the_next_day(room_api):
     assert not invoke(arguments=NIGHT).is_error
-    check = next(r for r in room_api["requests"] if r.url.path.endswith("/can-book"))
-    assert dict(check.url.params) == {"start": DAY + "T19:00:00+03:00", "end": NEXT_DAY_END}
+    check = next(r for r in room_api["requests"] if r.url.path == "/room-booking/v0/bookings/")
+    assert check.url.params["start"] == DAY + "T19:00:00+03:00"
+    assert check.url.params["end"] == NEXT_DAY_END
     assert invoke("rooms_book_room", {**NIGHT, "room_id": "r", "title": "Night"}).data["done"] is True
     assert room_api["writes"][-1]["end"] == NEXT_DAY_END
 
@@ -289,3 +261,53 @@ def test_an_end_before_the_start_ends_the_next_day(room_api):
 def test_no_day_means_the_next_such_interval(room_api, time_from, day):
     data = invoke(arguments={"time_from": time_from, "time_to": "14:00" if time_from == "13:00" else "11:00"}).data
     assert data["date"].startswith(day)
+
+
+def test_rooms_follow_access_rules_without_permission_requests(room_api):
+    room_api["rooms"] = [
+        {"id": "r", "title": "Room", "access_level": "yellow"},
+        {"id": "staff", "access_level": "red"},
+        {"id": "309A", "access_level": "special"},
+        {"id": "108", "access_level": "special"},
+        {"id": "lec", "access_level": "yellow", "restrict_daytime": True},
+    ]
+    room_api["access"] = ["309A"]
+    data = invoke().data
+    assert [f["room_id"] for f in data["free"]] == ["309A", "r"]
+    assert data["not_bookable"] == {STAFF_ONLY: ["108", "staff"], NIGHT_ONLY: ["lec"]}
+    assert not [r for r in room_api["requests"] if r.url.path.endswith("/can-book")]
+
+
+def test_tonight_lists_windows_around_bookings(room_api):
+    room_api["bookings"] = [{"room_id": "r", "start": DAY + "T19:00:00+03:00", "end": DAY + "T20:00:00+03:00"}]
+    data = invoke(arguments={"day": DAY, "time_from": "18:00"}).data
+    assert data["range"] == "18:00-00:00" and data["min_minutes"] == 60
+    assert data["free"] == [{"room_id": "r", "title": "Room", "windows": ["18:00-19:00", "20:00-00:00"],
+                             "whole_range": False}]
+
+
+def test_a_short_gap_is_booked_unless_a_duration_fits(room_api):
+    room_api["bookings"] = [
+        {"room_id": "r", "start": DAY + "T18:00:00+03:00", "end": DAY + "T18:30:00+03:00"},
+        {"room_id": "r", "start": DAY + "T19:00:00+03:00", "end": "2026-11-11T00:00:00+03:00"}]
+    args = {"day": DAY, "time_from": "18:00"}
+    assert invoke(arguments=args).data["booked"] == ["r"]
+    data = invoke(arguments={**args, "duration_minutes": 30}).data
+    assert data["free"][0]["windows"] == ["18:30-19:00"]
+
+
+def test_no_arguments_search_from_the_next_quarter_hour(room_api):
+    data = invoke(arguments={}).data
+    assert data["date"].startswith("2026-11-09") and data["range"] == "12:15-00:00"
+    assert invoke(arguments={"time_from": "10:00"}).data["range"] == "12:15-00:00"
+
+
+def test_more_than_two_weeks_ahead_is_refused_before_upstream(room_api):
+    data = invoke(arguments={"day": "2026-11-24", "time_from": "10:00", "time_to": "11:00"}).data
+    assert "error" in data and room_api["requests"] == []
+
+
+def test_unread_access_list_is_reported_not_hidden(room_api):
+    room_api["fail_path"] = "/room-booking/v0/rooms/my-access-list"
+    data = invoke().data
+    assert [f["room_id"] for f in data["free"]] == ["r"] and "not_read" in data

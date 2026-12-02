@@ -17,7 +17,7 @@ def test_search_uses_one_compact_format_without_losing_argument_constraints():
                 assert set(item) == {"name", "description", "inputSchema"}
                 assert item["inputSchema"] == input_schema(item["name"])
             rooms = next(item for item in tools if item["name"] == "rooms_get_free_rooms")
-            assert set(rooms["inputSchema"]["required"]) == {"time_from", "time_to"}
+            assert not rooms["inputSchema"].get("required")
             assert "pattern" in rooms["inputSchema"]["properties"]["time_from"]
 
     asyncio.run(run())

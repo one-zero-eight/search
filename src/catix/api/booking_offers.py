@@ -29,26 +29,31 @@ def _rooms(data, day, time_from, time_to):
     if (not isinstance(data, dict) or "error" in data or data.get("truncated") or data.get("more")
             or data.get("date") != day.strftime("%Y-%m-%d %a") or data.get("range") != f"{time_from}-{time_to}"
             or data.get("timezone") != str(settings.tz)
-            or not all(isinstance(data.get(key), list) for key in ("free", "booked", "unavailable"))):
+            or not all(isinstance(data.get(key), list) for key in ("free", "booked"))
+            or not isinstance(data.get("not_bookable", {}), dict)
+            or not all(isinstance(v, list) for v in data.get("not_bookable", {}).values())):
         raise ValueError("Room availability is unverified.")
     checked = datetime.fromisoformat(data["checked_at"])
     if checked.utcoffset() is None or checked >= datetime.combine(day, time.fromisoformat(time_from), settings.tz):
         raise ValueError("Room availability check time is invalid.")
     ids = list(data["booked"])
-    for room in [*data["free"], *data["unavailable"]]:
+    for room in data["free"]:
         if not isinstance(room, dict):
             raise ValueError("Invalid room entry.")
         ids.append(room.get("room_id"))
+    for listed in data.get("not_bookable", {}).values():
+        ids.extend(listed)
     if (any(not isinstance(value, str) or not value.strip() or len(value) > 80 for value in ids)
             or len(ids) != len(set(ids))
             or "total" in data and (type(data["total"]) is not int or data["total"] != len(ids))):
         raise ValueError("Invalid or duplicate room identifiers/count.")
     for room in data["free"]:
-        if (any(key in room and not isinstance(room[key], str) for key in ("title", "who", "night_only"))
-                or "capacity" in room and (type(room["capacity"]) is not int or room["capacity"] < 0)):
+        if (any(key in room and not isinstance(room[key], str) for key in ("title", "night_only"))
+                or "capacity" in room and (type(room["capacity"]) is not int or room["capacity"] < 0)
+                or not isinstance(room.get("windows"), list) or not room["windows"]
+                or any(not isinstance(w, str) for w in room["windows"])
+                or type(room.get("whole_range")) is not bool):
             raise ValueError("Invalid room details.")
-    if any(not isinstance(room.get("reason"), str) or not room["reason"].strip() for room in data["unavailable"]):
-        raise ValueError("Missing room refusal reason.")
     return data
 
 
@@ -181,7 +186,7 @@ def raw_room_candidates(data, arguments):
         return [({**room, **interval, 'title': room.get('title', '').strip() or room['room_id'],
                   'location': room['room_id']},
                  {'arguments': {**source, 'room_id': room['room_id']}, 'room': deepcopy(room)})
-                for room in rooms['free']]
+                for room in rooms['free'] if room.get('whole_range') is True]
     except (KeyError, TypeError, ValueError, AttributeError):
         return []
 

@@ -268,6 +268,14 @@ def bookable_rooms(token: str) -> list[dict]:
     return rooms
 
 
+def my_access_rooms(token: str) -> set[str]:
+    """Rooms the user has special access to (309A, 108, ...); personal, never cached."""
+    rooms = _as_user("GET", "/room-booking/v0/rooms/my-access-list", token).json()
+    if not isinstance(rooms, list) or any(not isinstance(r, dict) or not isinstance(r.get("id"), str) for r in rooms):
+        raise ValueError("Invalid room access list response.")
+    return {validate_room_id(r["id"]) for r in rooms}
+
+
 def room_bookings(token: str, start: datetime, end: datetime, *, room_id: str | None = None) -> list[dict]:
     """Read occupancy again, optionally for one exact room (including restricted rooms)."""
     params = {"start": start.isoformat(), "end": end.isoformat()}

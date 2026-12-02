@@ -79,7 +79,8 @@ def _choose(found: Any, values: dict, room: str | None) -> tuple[dict, dict]:
     if not isinstance(found, dict) or "error" in found or not isinstance(found.get("free"), list):
         error = found.get("error") if isinstance(found, dict) else None
         raise _Stop({"done": False, "error": error or "Free rooms could not be checked; nothing was booked."})
-    free = [r for r in found["free"] if isinstance(r, dict) and isinstance(r.get("room_id"), str)]
+    free = [r for r in found["free"] if isinstance(r, dict) and isinstance(r.get("room_id"), str)
+            and r.get("whole_range") is True]
     ids = [r["room_id"] for r in free]
     if room:
         wanted = room.casefold()
@@ -87,11 +88,14 @@ def _choose(found: Any, values: dict, room: str | None) -> tuple[dict, dict]:
                        if r["room_id"].casefold() == wanted
                        or (isinstance(r.get("title"), str) and r["title"].casefold() == wanted)), None)
         if named is None:
-            result: dict = {"done": False, "error": f"Room {room} is not free for this interval; nothing was booked.", "free": ids}
-            for item in found.get("unavailable") or []:
-                if (isinstance(item, dict) and isinstance(item.get("room_id"), str) and item["room_id"].casefold() == wanted
-                        and item.get("reason")):
-                    result["reason"] = item["reason"]
+            result: dict = {"done": False, "error": f"Room {room} is not free for the whole interval; nothing was booked.", "free": ids}
+            for reason, listed in (found.get("not_bookable") or {}).items():
+                if isinstance(listed, list) and any(isinstance(i, str) and i.casefold() == wanted for i in listed):
+                    result["reason"] = reason
+            partial = next((r for r in found["free"] if isinstance(r, dict) and isinstance(r.get("room_id"), str)
+                            and r["room_id"].casefold() == wanted), None)
+            if partial:
+                result["windows"] = partial.get("windows")
             raise _Stop(result)
         chosen = named
     elif ids:

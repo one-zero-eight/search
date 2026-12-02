@@ -158,16 +158,15 @@ def test_room_availability_and_account_schedule_keep_aggregations(monkeypatch):
     kwargs = {'token': 'ih-secret', 'sport_token': 'sport-secret', 'uid': 'verified'}
     monkeypatch.setattr(api, 'bookable_rooms', lambda token: [
         {'id': 'free', 'title': 'Free', 'capacity': 10, 'access_level': 'yellow'},
-        {'id': 'busy', 'title': 'Busy', 'capacity': 5}])
+        {'id': 'busy', 'title': 'Busy', 'capacity': 5, 'access_level': 'yellow'}])
     monkeypatch.setattr(api, 'room_bookings', lambda *a: [
         {'room_id': 'busy', 'start': '2099-01-01T10:30:00', 'end': '2099-01-01T11:30:00'}])
-    permissions = []
-    monkeypatch.setattr(api, 'can_book_room', lambda *a: permissions.append(a) or (True, None))
+    monkeypatch.setattr(api, 'my_access_rooms', lambda token: set())
+    monkeypatch.setattr(api, 'can_book_room', lambda *a: pytest.fail('no permission requests'))
     result = call('rooms_get_free_rooms', {'day': '2099-01-01', 'time_from': '10:00', 'time_to': '11:00'}, **kwargs)
-    assert result['free'] == [{'room_id': 'free', 'title': 'Free', 'capacity': 10, 'who': 'students'}]
+    assert result['free'] == [{'room_id': 'free', 'title': 'Free', 'capacity': 10, 'windows': ['10:00-11:00'],
+                                'whole_range': True}]
     assert result['booked'] == ['busy']
-    assert len(permissions) == 1 and permissions[0][:2] == ('ih-secret', 'free')
-    assert (permissions[0][2].hour, permissions[0][3].hour) == (10, 11)
     monkeypatch.setattr(account_tools, '_calendar', lambda *a: ([{'kind': 'class', 'title': 'Math', 'date': '2099-01-01 Thu'}], {}, {}))
     monkeypatch.setattr(account_tools, '_bookings', lambda *a: ([{'booking_id': 'outlook-id', 'date': '2099-01-01 Thu'}], [], {}))
     result = call('account_get_my_schedule', {'date_from': '2099-01-01', 'date_to': '2099-01-02'}, **kwargs)

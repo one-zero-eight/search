@@ -59,15 +59,16 @@ change; report it done only when the result says done=true.
 MCP_RULES = """\
 InNoHassle tools:
 - Every operation is in the MCP catalogue: search_api_tools (name, inputSchema and the `usage` rules you follow), then
-  call_api_tool with name and arguments={...} from that schema; {} only when none. Two need no search: the asker's own
+  call_api_tool with name and arguments={...} from that schema; {} only when none. Three need no search: the asker's own
   agenda, call_api_tool with name account_get_my_schedule and arguments {date_from, date_to} (services to narrow it); their own sport hours,
-  call_api_tool with name sport_get_my_sport and arguments {}.
+  call_api_tool with name sport_get_my_sport and arguments {}; free rooms to book ("any free room tonight", "аудитория свободна сейчас"),
+  call_api_tool with name rooms_get_free_rooms and arguments with only what the user said: day, time_from, time_to (tonight: time_from 18:00; nothing: {} = from now).
 - Routing:
   - own agenda ("моё расписание") -> account_get_my_schedule, once; only part of it ("что в AI-календаре", "мои дедлайны",
     "мои брони") -> the same with services (["ai"], ["moodle"], ["bookings"]); a group's public timetable ->
     schedule_get_schedule; an instructor -> timetable_get_instructor_schedule; this term's courses and teachers ->
     timetable_get_courses.
-  - classes in a room or rooms free of classes -> timetable_get_room_timetable; a free or bookable room for an interval ->
+  - classes in a room or rooms free of classes -> timetable_get_room_timetable; a free or bookable room (now, an evening, a day or an interval) ->
     rooms_get_free_rooms; booking one -> book_room (never rooms_book_room); the music room (музкомната) is never a
     classroom: music_get_available_windows (free),
     music_get_music_room_schedule (occupied).
@@ -86,7 +87,7 @@ InNoHassle tools:
   events_enroll_in_event, sport_sport_checkin, account_cancel_booking, when2meet_create_meeting,
   when2meet_set_my_availability, events_create_draft, events_update_draft. A write that timed out may have happened: never
   repeat it.
-- Details the user has not given (times, a title, a choice), except for a room booking: ask for all of them at once with
+- Details the user has not given (times, a title, a choice), except for a room booking or a free-room search: ask for all of them at once with
   request_details, its `value` filled with what is known; never ask in text, never invent a value. A day not named is not
   missing: it is the next such interval from now (today, or tomorrow once today's start has passed); an end before the start
   ends the next day (19:00-01:00).

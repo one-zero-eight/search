@@ -15,7 +15,10 @@ from tests.test_calendar_approval import call
 from tests.test_form_tool import SITE
 from tests.test_roles import ScriptedModel
 
-FREE = {"free": [{"room_id": "3.1", "title": "Meeting Room 3.1"}, {"room_id": "3.2"}], "unavailable": []}
+FREE = {"free": [{"room_id": "3.1", "title": "Meeting Room 3.1", "windows": ["19:00-01:00"], "whole_range": True},
+                 {"room_id": "3.2", "windows": ["19:00-01:00"], "whole_range": True},
+                 {"room_id": "3.3", "windows": ["19:00-20:00"], "whole_range": False}],
+        "booked": [], "not_bookable": {}}
 
 
 @pytest.fixture
