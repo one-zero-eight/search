@@ -8,6 +8,8 @@ call is not executed again, a tool call written as text is repaired, an InNoHass
 import types
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
 from deepeval import assert_test
 from deepeval.test_case import LLMTestCase
@@ -307,3 +309,109 @@ def test_a_routed_write_still_needs_approval():
 
     [call] = _routed(_call("rooms_book_room", {"room_id": "r"}))
     assert api_tools._needs_approval(SimpleNamespace(tool_call=call, runtime=None)) is True
+
+
+VLLM = (
+    "This model's maximum context length is 32768 tokens. However, you requested 8192 output tokens and your prompt contains "
+    "at least 24577 input tokens, for a total of at least 32769 tokens. Please reduce the length of the input prompt or the "
+    "number of requested output tokens. (parameter=input_tokens, value=24577)"
+)
+FULL = "This model's maximum context length is 32768 tokens. However, your request has 31000 input tokens."
+ANSWER = ModelResponse(result=[AIMessage("ответ [m1]")])
+
+
+def _overflow(message: str, body: dict | None = None) -> openai.BadRequestError:
+    response = httpx.Response(400, request=httpx.Request("POST", "http://llm/v1/chat/completions"))
+    return openai.BadRequestError(
+        f"Error code: 400 - {{'error': {{'message': {message!r}}}}}", response=response, body=body or {"message": message}
+    )
+
+
+def _run(request, *outcomes):
+    seen, queue = [], iter(outcomes)
+
+    def handler(req):
+        seen.append(req)
+        outcome = next(queue)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    try:
+        return core.ContextOverflowMiddleware().wrap_model_call(request, handler), seen
+    except openai.BadRequestError:
+        return None, seen
+
+
+def _with_results():
+    request = Req(1)
+    request.messages += [
+        ToolMessage("x" * 40000, tool_call_id="call-1", name="search"),
+        ToolMessage("y" * 100, tool_call_id="call-2", name="search"),
+    ]
+    return request
+
+
+def test_context_overflow_is_read_from_the_error():
+    assert core.context_overflow(_overflow(VLLM)) == (32768, 24577)
+    llama = _overflow(
+        "the request exceeds the available context size, try increasing it",
+        {"n_ctx": 32768, "n_prompt_tokens": 40000, "type": "exceed_context_size_error"},
+    )
+    assert core.context_overflow(llama) == (32768, 40000)
+    assert core.context_overflow(_overflow("'response_format' of type 'json_schema' is not supported")) is None
+    assert core.context_overflow(ValueError()) is None
+
+
+def test_with_room_left_the_call_is_retried_with_fewer_output_tokens():
+    response, seen = _run(Req(1), _overflow(VLLM), ANSWER)
+    assert response is ANSWER and len(seen) == 2
+    assert seen[1].model_settings["max_tokens"] == 8127
+    assert seen[1].messages == seen[0].messages and seen[1].tool_choice is None
+
+
+def test_without_room_the_largest_tool_results_are_cut_and_the_model_must_answer():
+    request = _with_results()
+    response, seen = _run(request, _overflow(FULL), ANSWER)
+    assert response is ANSWER
+    retry = seen[1]
+    assert retry.tool_choice == "none" and retry.model_settings["max_tokens"] == 4096
+    assert retry.messages[-1].content == core.FINAL_HINT
+    assert retry.messages[0].content == "вопрос"
+    big, small = retry.messages[2], retry.messages[3]
+    assert big.content.endswith(core.CUT_RESULT) and len(big.content) <= 40000 - 9568
+    assert small.content == "y" * 100
+    assert request.messages[2].content == "x" * 40000  # the stored request is untouched
+
+
+def test_earlier_conversation_is_left_out_up_to_the_current_question():
+    messages = [
+        HumanMessage("старый вопрос", id="q1"),
+        AIMessage("a" * 20000),
+        HumanMessage("вопрос", id="q2"),
+        AIMessage(content="", tool_calls=[SEARCH]),
+        ToolMessage("x" * 50, tool_call_id="call-1", name="search"),
+    ]
+    request = Req(0)
+    request.messages, request.state = list(messages), {"messages": messages}
+    response, seen = _run(request, _overflow(FULL), ANSWER)
+    assert response is ANSWER
+    retry = seen[1]
+    assert retry.messages[0].id == "q2"
+    assert retry.messages[1:3] == messages[3:]
+    assert retry.messages[-1].content == core.FINAL_HINT
+
+
+def test_a_second_overflow_cuts_further_and_repeated_ones_give_up():
+    response, seen = _run(_with_results(), _overflow(VLLM), _overflow(FULL), ANSWER)
+    assert response is ANSWER and len(seen) == 3
+    assert seen[1].messages == seen[0].messages and seen[1].model_settings["max_tokens"] == 8127
+    assert seen[2].tool_choice == "none" and core.CUT_RESULT in seen[2].messages[2].content
+    response, seen = _run(_with_results(), _overflow(VLLM), _overflow(VLLM), _overflow(VLLM))
+    assert response is None and len(seen) == 3
+
+
+@pytest.mark.parametrize("error", [_overflow(FULL), _overflow("bad tool schema")])
+def test_what_cannot_be_fixed_by_cutting_is_raised(error):
+    response, seen = _run(Req(0), error)
+    assert response is None and len(seen) == 1

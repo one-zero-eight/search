@@ -12,6 +12,7 @@ from typing import Annotated, Iterable
 from urllib.parse import unquote
 
 import httpx
+import openai
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
@@ -695,6 +696,113 @@ class PlanThinkingMiddleware(AgentMiddleware):
         return await handler(self._with(request))
 
 
+CONTEXT_LENGTH = re.compile(r"maximum context length is (\d+) tokens")
+# vLLM: "your prompt contains at least 24577 input tokens" / "your request has 40000 input tokens"; older vLLM:
+# "you requested 32769 tokens (24577 in the messages, 8192 in the completion)".
+PROMPT_LENGTH = re.compile(r"(\d+) input tokens|\((\d+) in the messages")
+
+
+def context_overflow(error: BaseException) -> tuple[int, int] | None:
+    """(window, prompt tokens) when the model server refused the request as longer than its window; None otherwise.
+    llama.cpp sends both numbers in the error body (n_ctx, n_prompt_tokens), vLLM only in the message."""
+    if not isinstance(error, openai.BadRequestError):
+        return None
+    body = error.body if isinstance(error.body, dict) else {}
+    if isinstance(body.get("n_ctx"), int) and isinstance(body.get("n_prompt_tokens"), int):
+        return body["n_ctx"], body["n_prompt_tokens"]
+    text = str(error)
+    window, prompt = CONTEXT_LENGTH.search(text), PROMPT_LENGTH.search(text)
+    return (int(window[1]), int(prompt[1] or prompt[2])) if window and prompt else None
+
+
+MIN_ANSWER_TOKENS = 2048  # less room than this left by the prompt: the request is cut instead (thinking alone takes more)
+CUT_ANSWER_TOKENS = 4096  # max_tokens of a call made after a cut
+OVERFLOW_MARGIN = 64  # vLLM counts "at least" that many tokens; the cut markers cost a few too
+OVERFLOW_RETRIES = 2  # retries after an overflow, each from the server's new numbers
+CUT_CHARS_PER_TOKEN = 4.0  # chars removed per token to win back: the upper end (English JSON), so the cut is never short
+CUT_RESULT = "\n[the rest of this result was cut: it did not fit in the model's window]"
+
+
+class ContextOverflowMiddleware(AgentMiddleware):
+    """The model server refuses a call whose prompt + max_tokens exceed its window (vLLM 400: prompt 24577 + max_tokens
+    8192 > 32768). Retry with max_tokens lowered to what is left; with under MIN_ANSWER_TOKENS left, cut the request
+    (largest tool results, then earlier conversation) and force an answer. Only the request is cut, never the state."""
+
+    @staticmethod
+    def _fit(request, window: int, prompt: int):
+        room = window - prompt - OVERFLOW_MARGIN
+        if room >= MIN_ANSWER_TOKENS:
+            log.warning("prompt of %d tokens leaves %d of the model's window of %d: max_tokens lowered", prompt, room, window)
+            return request.override(model_settings={**request.model_settings, "max_tokens": room})
+        return ContextOverflowMiddleware._cut(request, window, prompt)
+
+    @staticmethod
+    def _cut(request, window: int, prompt: int):
+        left = math.ceil((prompt + CUT_ANSWER_TOKENS + OVERFLOW_MARGIN - window) * CUT_CHARS_PER_TOKEN)
+        messages = list(request.messages)
+        cut = dropped = 0
+        results = sorted(
+            (i for i, m in enumerate(messages) if isinstance(m, ToolMessage) and isinstance(m.content, str)),
+            key=lambda i: len(messages[i].content),
+            reverse=True,
+        )
+        for i in results:
+            if left <= 0:
+                break
+            content = messages[i].content
+            keep = max(len(content) - left - len(CUT_RESULT), 0)
+            removed = len(content) - keep - len(CUT_RESULT)
+            if removed <= 0:
+                break
+            messages[i] = messages[i].model_copy(update={"content": content[:keep] + CUT_RESULT})
+            left -= removed
+            cut += 1
+        if left > 0:
+            question = next((m for m in reversed((request.state or {}).get("messages") or []) if isinstance(m, HumanMessage)), None)
+            q = max((i for i, m in enumerate(messages) if question is not None and m.id == question.id), default=0)
+            if q > 0:
+                sizes = [len(str(m.content)) for m in messages]
+                b = next((b for b in range(1, q + 1) if isinstance(messages[b], HumanMessage) and sum(sizes[:b]) >= left), q)
+                left -= sum(sizes[:b])
+                messages = messages[b:]
+                dropped = b
+        if left > 0:
+            return None
+        if request.tool_choice != "none":
+            messages.append(HumanMessage(FINAL_HINT))
+        log.warning(
+            "prompt of %d tokens does not fit the model's window of %d: %d tool result(s) cut, %d earlier message(s) left out, the model must answer",
+            prompt, window, cut, dropped,
+        )
+        return request.override(
+            messages=messages, tool_choice="none", model_settings={**request.model_settings, "max_tokens": CUT_ANSWER_TOKENS}
+        )
+
+    def wrap_model_call(self, request, handler):
+        attempt = request
+        for retry in range(OVERFLOW_RETRIES + 1):
+            try:
+                return handler(attempt)
+            except openai.BadRequestError as error:
+                limits = context_overflow(error)
+                fitted = self._fit(attempt, *limits) if limits is not None and retry < OVERFLOW_RETRIES else None
+                if fitted is None:
+                    raise
+                attempt = fitted
+
+    async def awrap_model_call(self, request, handler):
+        attempt = request
+        for retry in range(OVERFLOW_RETRIES + 1):
+            try:
+                return await handler(attempt)
+            except openai.BadRequestError as error:
+                limits = context_overflow(error)
+                fitted = self._fit(attempt, *limits) if limits is not None and retry < OVERFLOW_RETRIES else None
+                if fitted is None:
+                    raise
+                attempt = fitted
+
+
 class LocalCalendarAccessMiddleware(AgentMiddleware):
     """Offer local writes only with an authenticated site owner; retain shared API tools everywhere.
     Each local write also enforces ownership at execution, even if the model guesses a hidden name; leave_feedback likewise."""
@@ -1159,6 +1267,7 @@ def build_agent(model=None, *, guardrail: bool = True, checkpointer: BaseCheckpo
             CiteMiddleware(),  # inside the guard: the second answer is checked for tool call markup too
             GroundingMiddleware(),  # inside CiteMiddleware: a rewritten answer is still checked for refs
             PlanThinkingMiddleware(),  # before PriorityMiddleware, which keeps the extra_body it sets
+            ContextOverflowMiddleware(),  # inside PlanThinkingMiddleware: it sees and lowers the max_tokens that one sets
             PriorityMiddleware(),
             LoggingMiddleware(),
             ToolErrorMiddleware(on_error=_tool_error),
