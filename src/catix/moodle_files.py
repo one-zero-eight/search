@@ -190,7 +190,7 @@ def finish(job: dict, found: Extracted) -> bool:
             rows = []
             for page, text in found.page_texts or []:  # a piece never spans two pages: one slide is one piece
                 base = len(rows)
-                rows.extend((job["sha256"], base + c.seq, page, c.heading, c.text, c.search_text(title)) for c in chunks.cut(text))
+                rows.extend((job["sha256"], base + c.seq, page, c.heading, c.text, c.search_text(title)) for c in chunks.cut(text.replace("\x00", "")))
             with conn.cursor() as cur:
                 cur.executemany(
                     "INSERT INTO moodle_blob_chunks (sha256, seq, page, heading, text, search_text) VALUES (%s, %s, %s, %s, %s, %s)",
