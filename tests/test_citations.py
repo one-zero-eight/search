@@ -18,6 +18,13 @@ def test_only_used_sources_are_numbered_in_first_appearance_order():
     assert [(source.number, source.title) for source in result.sources] == [(1, "Second"), (2, "First")]
 
 
+def test_a_citation_after_a_code_block_does_not_break_its_closing_fence():
+    """A trace of the MCP guide answer: "``` [m0]." made the closing fence plain text and the next heading and block unrendered."""
+    registry = {"m0": document("Guide", trust="guide")}
+    result = sources.cite("Config:\n```json\n{\"a\": 1}\n``` [m0].\n\n### Next\nText [m0].", registry)
+    assert result.answer == "Config:\n```json\n{\"a\": 1}\n```\n\n[1]\n\n### Next\nText [1]."
+
+
 def test_chat_metadata_survives_database_resolution_and_live_messages(monkeypatch):
     date = datetime(2026, 11, 9, tzinfo=timezone.utc)
     row = SimpleNamespace(chat_title="Official chat", link=None, chat_link="https://t.me/official", date=date,

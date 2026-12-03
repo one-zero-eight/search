@@ -13,6 +13,7 @@ from catix.docs.store import PRODUCER, Document
 
 PREFIX = "guide/"
 FOLDER = Path(__file__).resolve().parent.parent / "guide"
+GITHUB = "https://github.com/one-zero-eight/search/blob/main/src/catix/docs/guide"  # the file a guide answer cites
 LINKS = {
     "catix": "https://innohassle.ru/search/ask",
     "telegram": "https://t.me/catlxbot",
@@ -39,7 +40,7 @@ def compile_all() -> list[Document]:
         title = heading[1].strip()
         documents.append(Document(
             path=f"guide/{topic}.{lang}",
-            meta={"type": "guide", "title": title, "resource": LINKS[topic], "language": lang,
+            meta={"type": "guide", "title": title, "resource": f"{GITHUB}/{file.name}", "language": lang,
                   "sources": [{"resource": LINKS[topic], "title": title}],
                   "generated": {"by": f"{PRODUCER} guide"}, "status": "published"},
             body=text + "\n",

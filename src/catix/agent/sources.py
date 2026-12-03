@@ -28,6 +28,7 @@ log = logging.getLogger("catix.sources")
 GROUP_RE = re.compile(r"\[\s*(m\d+(?:\s*[,;]\s*m\d+)*)\s*\]")
 RUN_RE = re.compile(rf"{GROUP_RE.pattern}(?:[ \t]*{GROUP_RE.pattern})*")  # [m6][m11] [m12]: refs at one place of the answer
 MAX_RUN = 5  # Sources at one place: a claim needs a few, and of 28 in a row ("что такое пчз?") none would be opened.
+FENCE_CITATION_RE = re.compile(r"(?m)^([ \t]*(?:`{3,}|~{3,}))[ \t]*((?:\[\d+(?:, \d+)*\][ \t]*)+)[.,;:!?]?[ \t]*$")  # "``` [2]." is no closing fence
 FORWARDER_RE = re.compile(r"\s*\(forwarded by .*\)$")
 MAX_SOURCES = 300  # A very long conversation forgets its oldest sources (their refs are then dropped as unknown).
 MESSAGE_CHARS = 4096  # of a cited message go to its preview on the site: the longest Telegram message (a stored one may carry more)
@@ -192,6 +193,7 @@ def cite(answer: str, registry: dict[str, dict]) -> CitedAnswer:
     answer = GROUP_RE.sub(renumber, RUN_RE.sub(lambda run: _capped(run, resolved), answer))
     answer = re.sub(r"(\[\d+(?:, \d+)*\])(?:\s*\1)+", r"\1", answer)
     answer = re.sub(r"[ \t]+([.,;:!?])", r"\1", answer)
+    answer = FENCE_CITATION_RE.sub(lambda m: f"{m.group(1)}\n\n{m.group(2).strip()}", answer)
     return CitedAnswer(answer=answer.strip(), sources=list(entries.values()))
 
 

@@ -12,7 +12,8 @@ def test_the_real_guide_has_a_document_per_topic_and_language():
     assert [d.path for d in docs] == sorted(f"guide/{t}.{lang}" for t in guide.LINKS for lang in ("ru", "en"))
     for d in docs:
         assert d.meta["title"]
-        assert d.meta["resource"] == guide.LINKS[d.path.split("/")[1].rsplit(".", 1)[0]]
+        assert d.meta["resource"] == f"{guide.GITHUB}/{d.path.split('/')[1]}.md"
+        assert d.meta["sources"][0]["resource"] == guide.LINKS[d.path.split("/")[1].rsplit(".", 1)[0]]
         assert not re.search(r"\d{4}-\d{2}-\d{2}", json.dumps(d.meta))
 
 
