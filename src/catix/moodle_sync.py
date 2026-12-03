@@ -895,6 +895,82 @@ def announcements(found: list[Scope], since: datetime, until: datetime) -> list[
     ]
 
 
+def _excerpt(name: str, text: str | None, limit: int) -> str:
+    """The text cut to `limit`; when only the text mentions an exam, the window around its first mention."""
+    if not text:
+        return ""
+    if EXAM_WORDS.search(name) or len(text) <= limit:
+        return text[:limit] + ("…" if len(text) > limit else "")
+    match = EXAM_WORDS.search(text)
+    start = max(0, match.start() - 200) if match else 0
+    return ("…" if start else "") + text[start : start + limit] + ("…" if start + limit < len(text) else "")
+
+
+def exams(found: list[Scope], text_max: int) -> list[dict]:
+    """The sections, modules and announcements of the courses in scope whose name or text mentions an exam, a midterm, a test or a
+    retake, as the course wrote them (date, time, room are free text). Ordered by course, then page order; announcements of a
+    course after its page, newest first."""
+    if not found:
+        return []
+    params = {**scope_arrays(found), "p": EXAM_WORDS_SQL}
+    with pg.connection() as conn:
+        sections = _all(
+            conn,
+            SCOPE_CTE + """ SELECT s.own, s.course_id, c.fullname, sec.name, sec.position, t.text
+                            FROM s JOIN moodle_sections sec USING (innohassle_id, course_id)
+                            JOIN moodle_courses c USING (innohassle_id, course_id)
+                            LEFT JOIN moodle_texts t ON t.sha256 = sec.summary_sha256
+                            WHERE (s.own OR sec.shareable) AND (sec.name ~* %(p)s OR t.text ~* %(p)s)""",
+            params,
+        )
+        modules = _all(
+            conn,
+            SCOPE_CTE + """ SELECT s.own, s.course_id, c.fullname, sec.name AS section, sec.position AS section_pos,
+                              m.name, m.position, m.url, t.text
+                            FROM s JOIN moodle_modules m USING (innohassle_id, course_id)
+                            JOIN moodle_sections sec ON sec.innohassle_id = s.innohassle_id AND sec.course_id = s.course_id
+                              AND sec.section_id = m.section_id
+                            JOIN moodle_courses c ON c.innohassle_id = s.innohassle_id AND c.course_id = s.course_id
+                            LEFT JOIN moodle_texts t ON t.sha256 = m.text_sha256
+                            WHERE (s.own OR m.shareable) AND (m.name ~* %(p)s OR t.text ~* %(p)s)""",
+            params,
+        )
+        posts = _all(
+            conn,
+            SCOPE_CTE + """ SELECT s.own, s.course_id, c.fullname, a.discussion_id, a.title, a.posted_at, t.text
+                            FROM s JOIN moodle_announcements a USING (innohassle_id, course_id)
+                            JOIN moodle_courses c USING (innohassle_id, course_id)
+                            LEFT JOIN moodle_texts t ON t.sha256 = a.text_sha256
+                            WHERE a.title ~* %(p)s OR t.text ~* %(p)s""",
+            params,
+        )
+
+    def mentions(name: str, text: str | None) -> bool:
+        return bool(EXAM_WORDS.search(name) or EXAM_WORDS.search(text or ""))
+
+    keyed: list[tuple[tuple, dict]] = []
+    for r in sections:
+        if mentions(r["name"], r["text"]):
+            keyed.append(((r["fullname"], r["course_id"], 0, r["position"], -1), {
+                "kind": "section", "course": r["fullname"], "shared": not r["own"], "title": r["name"],
+                "text": _excerpt(r["name"], r["text"], text_max),
+                "url": f"{MOODLE_URL}course/view.php?id={r['course_id']}#section-{r['position']}"}))
+    for r in modules:
+        if mentions(r["name"], r["text"]):
+            keyed.append(((r["fullname"], r["course_id"], 0, r["section_pos"], r["position"]), {
+                "kind": "module", "course": r["fullname"], "shared": not r["own"], "section": r["section"], "title": r["name"],
+                "text": _excerpt(r["name"], r["text"], text_max),
+                "url": r["url"] or f"{MOODLE_URL}course/view.php?id={r['course_id']}"}))
+    for r in posts:
+        if mentions(r["title"], r["text"]):
+            keyed.append(((r["fullname"], r["course_id"], 1, -r["posted_at"].timestamp(), 0), {
+                "kind": "announcement", "course": r["fullname"], "shared": not r["own"], "title": r["title"],
+                "posted": r["posted_at"], "text": _excerpt(r["title"], r["text"], text_max),
+                "url": f"{MOODLE_URL}mod/forum/discuss.php?d={r['discussion_id']}"}))
+    keyed.sort(key=lambda k: k[0])
+    return [item for _, item in keyed]
+
+
 def courses(found: list[Scope]) -> list[dict]:
     """The courses in scope by name; completion counts only for the asker's own."""
     if not found:
