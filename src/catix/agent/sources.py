@@ -141,16 +141,12 @@ def _capped(run: re.Match, registry: dict[str, dict]) -> str:
     return "".join(f"[{ref}]" for ref in dict.fromkeys(refs) if ref in registry and _identity(ref, registry[ref]) in kept)
 
 
-def cite(answer: str, registry: dict[str, dict]) -> CitedAnswer:
-    """Number only cited, resolvable sources and return their structured provenance."""
-    # Resolve before capping and numbering: a deleted database row must neither leave
-    # a dangling citation nor consume one of the MAX_RUN slots.
-    referenced = {ref for group in GROUP_RE.findall(answer) for ref in re.findall(r"m\d+", group)}
-    cited = {ref: source for ref, source in registry.items() if ref in referenced}
-    message_ids = list(dict.fromkeys(source["message_id"] for source in cited.values() if source.get("message_id")))
+def _resolve(registry: dict[str, dict]) -> dict[str, dict]:
+    """The sources whose chat message still exists, a message rebuilt from its row; a deleted one is left out."""
+    message_ids = list(dict.fromkeys(source["message_id"] for source in registry.values() if source.get("message_id")))
     stored = store.message_sources(message_ids) if message_ids else {}
     resolved = {}
-    for ref, source in cited.items():
+    for ref, source in registry.items():
         if source.get("message_id"):
             row = stored.get(source["message_id"])
             if not row:
@@ -160,6 +156,23 @@ def cite(answer: str, registry: dict[str, dict]) -> CitedAnswer:
                 "date": row.date, "author": row.sender_name, "sender_link": row.sender_link, "official": row.chat_official, "text": row.text,
             }
         resolved[ref] = source
+    return resolved
+
+
+def describe(registry: dict[str, dict]) -> dict[str, dict]:
+    """Each ref's source as the site's source list shows it (title, url, kind, date, author, official…), for clients outside
+    the agent (the public MCP server); a chat message deleted since is left out."""
+    return {ref: _source(0, source).model_dump(mode="json", exclude={"number", "text"}, exclude_defaults=True)
+            for ref, source in _resolve(registry).items()}
+
+
+def cite(answer: str, registry: dict[str, dict]) -> CitedAnswer:
+    """Number only cited, resolvable sources and return their structured provenance."""
+    # Resolve before capping and numbering: a deleted database row must neither leave
+    # a dangling citation nor consume one of the MAX_RUN slots.
+    referenced = {ref for group in GROUP_RE.findall(answer) for ref in re.findall(r"m\d+", group)}
+    cited = {ref: source for ref, source in registry.items() if ref in referenced}
+    resolved = _resolve(cited)
 
     numbers: dict[object, int] = {}
     entries: dict[object, AnswerSource] = {}

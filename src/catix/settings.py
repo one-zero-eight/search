@@ -135,6 +135,8 @@ class Settings(BaseSettings):
     api_root_path: str = Field("", pattern=r"^(/\S*[^/])?$")
     # Origins that may call the API from a browser, as a regex.
     api_cors_allow_origin_regex: str = ".*"
+    # Tool calls one InNoHassle account may make to the public MCP server (/mcp of catix-api) a minute; more are refused.
+    public_mcp_calls_per_minute: int = Field(30, gt=0)
     # Start time of a change whose message names only the day: the calendar does not show all-day events.
     changes_default_time: time = time(9, 0)
 

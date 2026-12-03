@@ -11,6 +11,7 @@
     GET  /users/my-calendar.ics          the user's personal calendar (the events they added under the answers)
     GET/POST/PUT/DELETE /admin/*          the Catix admin panel of the site (/search/admin): admins, Telegram and MAX sources, proposals, abuse
     POST /users/my-calendar/events/{id}  the "➕ В мой календарь" button under an answer of /ask/ (its calendar_events)
+    POST /mcp                            the public MCP server (Authorization: Bearer <InNoHassle token>): InNoHassle and Catix tools
 """
 
 import contextlib
@@ -26,9 +27,12 @@ from starlette.middleware.cors import CORSMiddleware
 
 from catix.api import admin, ask, attachments, moodle, parsers, search, sources, users
 from catix.common import logs
+from catix.innohassle import mcp_server
 from catix.settings import settings
 
 log = logging.getLogger("catix.api")
+
+public_mcp = mcp_server.public_app()
 
 
 class _CalendarExportAccessLogFilter(logging.Filter):
@@ -50,7 +54,7 @@ logging.getLogger("uvicorn.access").addFilter(_calendar_export_log_filter)
 
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI):
-    async with ask.memory():  # the agent with its memory of the chats in Postgres
+    async with ask.memory(), public_mcp.lifespan(_app):  # the agent with its memory of the chats in Postgres; the public MCP server
         yield
 
 
@@ -119,6 +123,7 @@ async def swagger_ui_html(request: Request):
 
 for _router in (admin.router, search.router, attachments.router, ask.router, parsers.router, users.router, sources.router, moodle.router):
     app.include_router(_router)
+app.add_route("/mcp", public_mcp, include_in_schema=False)  # ty: ignore[invalid-argument-type]  # an ASGI app, not a view
 
 
 def main() -> None:

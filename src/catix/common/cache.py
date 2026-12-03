@@ -71,6 +71,20 @@ def put(key: str, value: Any, ttl: float) -> Any:
     return json.loads(raw)
 
 
+def count(key: str, seconds: int) -> int | None:
+    """One more event under `key`, counted in a window of `seconds` from its first event; None without Redis (nothing fails)."""
+    if (r := _redis()) is None:
+        return None
+    try:
+        pipe = r.pipeline()
+        pipe.incr(PREFIX + key)
+        pipe.expire(PREFIX + key, seconds, nx=True)
+        return int(pipe.execute()[0])
+    except redis.RedisError as e:
+        _failed(e)
+        return None
+
+
 def cached(key: str, ttl: float, load: Callable[[], Any]) -> Any:
     """The kept value of the key, or what `load` gives (kept for `ttl` seconds). An exception of load is not kept."""
     found, value = get(key)
