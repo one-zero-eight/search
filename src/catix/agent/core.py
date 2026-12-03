@@ -717,28 +717,29 @@ def context_overflow(error: BaseException) -> tuple[int, int] | None:
 
 MIN_ANSWER_TOKENS = 2048  # less room than this left by the prompt: the request is cut instead (thinking alone takes more)
 CUT_ANSWER_TOKENS = 4096  # max_tokens of a call made after a cut
-OVERFLOW_MARGIN = 64  # vLLM counts "at least" that many tokens; the cut markers cost a few too
-OVERFLOW_RETRIES = 2  # retries after an overflow, each from the server's new numbers
+# tokens kept free on the first retry, doubled after each further overflow: vLLM's "at least N input tokens" is only window - max_tokens + 1, so N says how far over the request is not
+OVERFLOW_MARGIN = 64
 CUT_CHARS_PER_TOKEN = 4.0  # chars removed per token to win back: the upper end (English JSON), so the cut is never short
 CUT_RESULT = "\n[the rest of this result was cut: it did not fit in the model's window]"
 
 
 class ContextOverflowMiddleware(AgentMiddleware):
     """The model server refuses a call whose prompt + max_tokens exceed its window (vLLM 400: prompt 24577 + max_tokens
-    8192 > 32768). Retry with max_tokens lowered to what is left; with under MIN_ANSWER_TOKENS left, cut the request
-    (largest tool results, then earlier conversation) and force an answer. Only the request is cut, never the state."""
+    8192 > 32768). Retry, as often as needed, with max_tokens lowered to what is left; each further overflow doubles the
+    margin kept free. With under MIN_ANSWER_TOKENS left, cut the request (largest tool results, then earlier conversation)
+    and force an answer; when nothing more can be cut the error is raised. Only the request is cut, never the state."""
 
     @staticmethod
-    def _fit(request, window: int, prompt: int):
-        room = window - prompt - OVERFLOW_MARGIN
+    def _fit(request, window: int, prompt: int, margin: int):
+        room = window - prompt - margin
         if room >= MIN_ANSWER_TOKENS:
             log.warning("prompt of %d tokens leaves %d of the model's window of %d: max_tokens lowered", prompt, room, window)
             return request.override(model_settings={**request.model_settings, "max_tokens": room})
-        return ContextOverflowMiddleware._cut(request, window, prompt)
+        return ContextOverflowMiddleware._cut(request, window, prompt, margin)
 
     @staticmethod
-    def _cut(request, window: int, prompt: int):
-        left = math.ceil((prompt + CUT_ANSWER_TOKENS + OVERFLOW_MARGIN - window) * CUT_CHARS_PER_TOKEN)
+    def _cut(request, window: int, prompt: int, margin: int):
+        left = math.ceil((prompt + CUT_ANSWER_TOKENS + margin - window) * CUT_CHARS_PER_TOKEN)
         messages = list(request.messages)
         cut = dropped = 0
         results = sorted(
@@ -778,29 +779,33 @@ class ContextOverflowMiddleware(AgentMiddleware):
             messages=messages, tool_choice="none", model_settings={**request.model_settings, "max_tokens": CUT_ANSWER_TOKENS}
         )
 
+    def _retry(self, request, error: openai.BadRequestError, overflows: int):
+        """The request made to fit the server's numbers, with the margin doubled per earlier overflow; None when the error is
+        not an overflow or nothing more can be cut."""
+        limits = context_overflow(error)
+        return None if limits is None else self._fit(request, *limits, OVERFLOW_MARGIN << overflows)
+
     def wrap_model_call(self, request, handler):
-        attempt = request
-        for retry in range(OVERFLOW_RETRIES + 1):
+        attempt, overflows = request, 0
+        while True:
             try:
                 return handler(attempt)
             except openai.BadRequestError as error:
-                limits = context_overflow(error)
-                fitted = self._fit(attempt, *limits) if limits is not None and retry < OVERFLOW_RETRIES else None
+                fitted = self._retry(attempt, error, overflows)
                 if fitted is None:
                     raise
-                attempt = fitted
+                attempt, overflows = fitted, overflows + 1
 
     async def awrap_model_call(self, request, handler):
-        attempt = request
-        for retry in range(OVERFLOW_RETRIES + 1):
+        attempt, overflows = request, 0
+        while True:
             try:
                 return await handler(attempt)
             except openai.BadRequestError as error:
-                limits = context_overflow(error)
-                fitted = self._fit(attempt, *limits) if limits is not None and retry < OVERFLOW_RETRIES else None
+                fitted = self._retry(attempt, error, overflows)
                 if fitted is None:
                     raise
-                attempt = fitted
+                attempt, overflows = fitted, overflows + 1
 
 
 class LocalCalendarAccessMiddleware(AgentMiddleware):

@@ -5,6 +5,7 @@ was thrown away and the run asked again, and the Telegram draft showed it). It o
 call is not executed again, a tool call written as text is repaired, an InNoHassle operation called by its own name goes through call_api_tool, the last model call has no tools and must answer.
 """
 
+import asyncio
 import types
 from types import SimpleNamespace
 
@@ -272,13 +273,53 @@ def test_earlier_conversation_is_left_out_up_to_the_current_question():
     assert retry.messages[-1].content == core.FINAL_HINT
 
 
-def test_a_second_overflow_cuts_further_and_repeated_ones_give_up():
+def test_a_second_overflow_cuts_further():
     response, seen = _run(_with_results(), _overflow(VLLM), _overflow(FULL), ANSWER)
     assert response is ANSWER and len(seen) == 3
     assert seen[1].messages == seen[0].messages and 0 < seen[1].model_settings["max_tokens"] <= 32768 - 24577
     assert seen[2].tool_choice == "none" and core.CUT_RESULT in seen[2].messages[2].content
-    response, seen = _run(_with_results(), _overflow(VLLM), _overflow(VLLM), _overflow(VLLM))
-    assert response is None and len(seen) == 3
+
+
+def _vllm_server(prompt: int, window: int = 32768):
+    """vLLM with a prompt of `prompt` tokens: past its window it names only a lower bound, window - max_tokens + 1."""
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        asked = req.model_settings["max_tokens"]
+        if prompt + asked <= window:
+            return ANSWER
+        raise _overflow(
+            f"This model's maximum context length is {window} tokens. However, you requested {asked} output tokens and your "
+            f"prompt contains at least {window - asked + 1} input tokens, for a total of at least {window + 1} tokens."
+        )
+
+    return handler, seen
+
+
+def test_overflow_retries_go_on_until_the_answer_fits():
+    """Production: 'you requested 8062 output tokens and your prompt contains at least 24707 input tokens' gave up after 3 attempts."""
+    request = _with_results()
+    request.model_settings = {"max_tokens": 8192}
+    handler, seen = _vllm_server(25000)
+    response = core.ContextOverflowMiddleware().wrap_model_call(request, handler)
+    assert response is ANSWER and len(seen) > 3
+    assert seen[-1].model_settings["max_tokens"] + 25000 <= 32768
+    assert seen[-1].tool_choice != "none" and seen[-1].messages == request.messages
+
+
+def test_overflow_that_cutting_cannot_fix_is_raised_in_the_end():
+    seen = []
+
+    async def handler(req):
+        seen.append(req)
+        raise _overflow(VLLM)
+
+    with pytest.raises(openai.BadRequestError):
+        asyncio.run(core.ContextOverflowMiddleware().awrap_model_call(_with_results(), handler))
+    assert len(seen) > 3 and seen[-1].tool_choice == "none"
+    uncut = [r.model_settings.get("max_tokens") for r in seen[1:] if r.tool_choice != "none"]
+    assert uncut == sorted(set(uncut), reverse=True)
 
 
 @pytest.mark.parametrize("error", [_overflow(FULL)])
