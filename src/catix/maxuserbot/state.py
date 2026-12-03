@@ -25,7 +25,7 @@ class AccountMismatch(Exception):
     code = "account_mismatch"
 
 
-SOURCE = """SELECT s.*, c.title, c.link, c.group_code, c.requires_verified_group, c.official
+SOURCE = """SELECT s.*, c.title, c.link, c.group_codes, c.requires_verified_group, c.official
             FROM max_sources s JOIN chats c USING (chat_id)"""
 ERRORS = frozenset({"login_required", "account_mismatch", "identity_range", "protocol_error", "processing_error",
     "metadata_error", "source_status_unknown", "catalog_pagination_unknown", "catalog_cursor_stalled",
@@ -125,8 +125,8 @@ def upsert_catalog(chats: list[dict], *, observed_at: datetime) -> None:
                 raise ProtocolError()
             # Existing sources follow configuration/ingest lock order.
             conn.execute("SELECT chat_id FROM max_sources WHERE chat_id=%s FOR UPDATE", (chat_id,))
-            conn.execute("""INSERT INTO chats(chat_id,title,link,group_code,requires_verified_group)
-                            VALUES(%s,%s,%s,'all',true) ON CONFLICT(chat_id) DO UPDATE
+            conn.execute("""INSERT INTO chats(chat_id,title,link,group_codes,requires_verified_group)
+                            VALUES(%s,%s,%s,'{all}',true) ON CONFLICT(chat_id) DO UPDATE
                             SET title=excluded.title,link=coalesce(excluded.link,chats.link)""", (chat_id, title, chat.get("link")))
             conn.execute("""INSERT INTO max_sources(chat_id,raw_chat_id,kind) VALUES(%s,%s,%s)
                             ON CONFLICT(chat_id) DO UPDATE SET kind=excluded.kind, metadata_pending=true,
@@ -152,17 +152,18 @@ def _history_reset(conn, chat_id):
 
 def list_legacy() -> list[dict]:
     with pg.connection() as conn:
-        return conn.execute("""SELECT c.chat_id,c.title,c.group_code,c.max_legacy_archived,
+        return conn.execute("""SELECT c.chat_id,c.title,c.group_codes,c.max_legacy_archived,
                 (SELECT count(*) FROM messages m WHERE m.chat_id=c.chat_id) AS message_count,
                 s.chat_id AS linked_chat_id FROM chats c LEFT JOIN max_sources s ON s.legacy_chat_id=c.chat_id
                 WHERE c.chat_id > %s AND c.chat_id < %s ORDER BY lower(c.title),c.chat_id""",
                 (groups.MAX_CHAT_BASE-10**13, groups.MAX_CHAT_BASE+10**13)).fetchall()
 
 
-def save_configuration(chat_id: int, group_code: str, *, enabled: bool, expected_version: int,
-                       expected_generation: int, legacy_chat_id: int | None = None) -> None:
-    group_code = groups.normalize(group_code)
-    if group_code is None:
+def save_configuration(chat_id: int, group_codes: list[str], *, enabled: bool, expected_version: int,
+                       expected_generation: int, legacy_chat_id: int | None = None,
+                       proposal_link: str | None = None) -> None:
+    group_codes = groups.normalize_codes(group_codes)
+    if group_codes is None:
         raise ValueError("invalid_group")
     # Refresh request must survive an unavailable result, not roll back with it.
     unavailable = False
@@ -188,9 +189,9 @@ def save_configuration(chat_id: int, group_code: str, *, enabled: bool, expected
                 if not legacy or linked:
                     raise ConfigurationConflict()
             toggled = enabled != source["enabled"]
-            changed = toggled or group_code != source["group_code"] or legacy_chat_id != previous_legacy
-            conn.execute("UPDATE chats SET group_code=%s,requires_verified_group=%s WHERE chat_id=%s",
-                         (group_code, group_code != groups.ALL, chat_id))
+            changed = toggled or group_codes != source["group_codes"] or legacy_chat_id != previous_legacy
+            conn.execute("UPDATE chats SET group_codes=%s,requires_verified_group=%s WHERE chat_id=%s",
+                         (group_codes, group_codes != [groups.ALL], chat_id))
             conn.execute("""UPDATE max_sources SET enabled=%s,legacy_chat_id=%s,
                             config_version=config_version+%s,generation=generation+%s WHERE chat_id=%s""",
                          (enabled, legacy_chat_id, int(changed), int(toggled), chat_id))
@@ -198,6 +199,11 @@ def save_configuration(chat_id: int, group_code: str, *, enabled: bool, expected
                 conn.execute("UPDATE chats SET max_legacy_archived=true WHERE chat_id=%s", (legacy_chat_id,))
             if enabled:  # the chat is on the admin's list now: it is no longer a proposal
                 conn.execute("DELETE FROM proposed_chats WHERE link = ANY(%s)", (chat_links.canonical_links([source["link"]]),))
+                if proposal_link:
+                    conn.execute("INSERT INTO handled_chat_links (link, chat_id) VALUES (%s, %s) "
+                                 "ON CONFLICT (link) DO UPDATE SET chat_id = excluded.chat_id, handled_at = now()",
+                                 (proposal_link, chat_id))
+                    conn.execute("DELETE FROM proposed_chats WHERE link = %s", (proposal_link,))
             if toggled and enabled:
                 _history_reset(conn, chat_id)
                 conn.execute("""UPDATE max_sources SET catchup_status='idle',catchup_before_ms=NULL,

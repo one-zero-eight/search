@@ -11,7 +11,7 @@ def website_sources(verified_groups: list[str]) -> list[dict]:
         return []
     with pg.connection() as conn:
         rows = conn.execute(
-            """SELECT c.chat_id, c.title, c.group_code, c.bot_member, c.link,
+            """SELECT c.chat_id, c.title, c.group_codes, c.bot_member, c.link,
                       COALESCE(c.username, d.username) AS username, d.forum,
                       d.chat_id IS NOT NULL AS userbot_member,
                       l.topic_ids, l.reader, l.topic_policy,
@@ -39,7 +39,7 @@ def website_sources(verified_groups: list[str]) -> list[dict]:
             if mode == "off" and not row["has_stored_messages"]:
                 continue
             result.append({
-                "chat_id": str(row["chat_id"]), "title": row["title"], "group_code": row["group_code"],
+                "chat_id": str(row["chat_id"]), "title": row["title"], "group_codes": row["group_codes"],
                 "platform": "max", "link": _source_link(row["link"], "max"),
                 "forum": False, "default_mode": mode, "topics": [],
                 "has_stored_messages": row["has_stored_messages"],
@@ -67,7 +67,7 @@ def website_sources(verified_groups: list[str]) -> list[dict]:
                     "mode": policy["topics"].get(topic_id, policy["default"]),
                 })
         result.append({
-            "chat_id": str(row["chat_id"]), "title": row["title"], "group_code": row["group_code"],
+            "chat_id": str(row["chat_id"]), "title": row["title"], "group_codes": row["group_codes"],
             "platform": "telegram",
             "link": _source_link(row["link"], "telegram", username=row["username"]),
             "forum": forum, "default_mode": policy["default"], "topics": topics,

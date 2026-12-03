@@ -15,7 +15,7 @@ def hit(search, text: str):
         from catix.db.rows import MessageHit
 
         return MessageHit(ref_id=1, chat_id=1, msg_id=1, date=datetime(2026, 6, 1), edit_date=None, sender_name=None, reply_to=None,
-                          text=text, link=None, chat_title="Campus", chat_official=True, chat_group="all", parent_sender=None, parent_text=None)
+                          text=text, link=None, chat_title="Campus", chat_official=True, chat_groups=["all"], parent_sender=None, parent_text=None)
     return SimpleNamespace(title="Title", heading="Heading", text=text, parent_text=None)
 
 

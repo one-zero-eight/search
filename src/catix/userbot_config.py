@@ -5,7 +5,7 @@ chats and topics it can see and stores what a chosen chat says, history included
 the chats it joins, but neither reader stores a new chat until an admin confirms its configuration.
 The userbot publishes the chats and topics it can see; the admin turns chats on and off and
 narrows a forum chat to some of its topics; the userbot picks the change up within seconds. The study group of a
-chat is not kept here, it stays `chats.group_code` (groups.py).
+chat is not kept here, it stays `chats.group_codes` (groups.py).
 TG_CHATS and TG_TOPICS from .env are copied here once (`seed`), after that this table is the truth.
 """
 
@@ -132,11 +132,12 @@ def get_policy(chat_id: int) -> dict:
     return _policy(row) if row is not None else {"default": "search", "topics": {}}
 
 
-def save_configuration(chat_id: int, group_code: str, default_mode: str, topic_modes: dict[int, str], reader: str = "auto") -> None:
+def save_configuration(chat_id: int, group_codes: list[str], default_mode: str, topic_modes: dict[int, str], reader: str = "auto",
+                       proposal_link: str | None = None) -> None:
     """Confirm policy and study group in one transaction, without touching stored messages."""
     if type(chat_id) is not int or not -(2**63) <= chat_id < 2**63:
         raise ValueError("Invalid chat id")
-    code = groups.normalize(group_code) if isinstance(group_code, str) else None
+    code = groups.normalize_codes(group_codes) if isinstance(group_codes, list) else None
     if code is None:
         raise ValueError("Invalid study group")
     if reader not in READERS or default_mode not in MODES or not isinstance(topic_modes, dict):
@@ -159,9 +160,9 @@ def save_configuration(chat_id: int, group_code: str, default_mode: str, topic_m
         if not topic_modes.keys() <= known:
             raise ValueError("A selected topic is no longer available")
         conn.execute(
-            """INSERT INTO chats (chat_id, title, username, group_code) VALUES (%s, %s, %s, %s)
+            """INSERT INTO chats (chat_id, title, username, group_codes) VALUES (%s, %s, %s, %s)
                ON CONFLICT (chat_id) DO UPDATE SET title = excluded.title, username = excluded.username,
-                   group_code = excluded.group_code""",
+                   group_codes = excluded.group_codes""",
             (chat_id, found.title, found.username, code),
         )
         conn.execute(
@@ -171,6 +172,11 @@ def save_configuration(chat_id: int, group_code: str, default_mode: str, topic_m
             (chat_id, scope, reader, Jsonb(policy)),
         )
         _drop_proposals(conn, chat_id, found.username)
+        if proposal_link is not None:
+            conn.execute(
+                "INSERT INTO handled_chat_links (link, chat_id) VALUES (%s, %s) "
+                "ON CONFLICT (link) DO UPDATE SET chat_id = excluded.chat_id, handled_at = now()", (proposal_link, chat_id))
+            conn.execute("DELETE FROM proposed_chats WHERE link = %s", (proposal_link,))
     _forget()
 
 

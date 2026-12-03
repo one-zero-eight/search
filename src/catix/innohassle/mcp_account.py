@@ -567,7 +567,8 @@ def rooms_get_free_rooms(
     duration_minutes: Annotated[int | None, Field(ge=15, le=720)] = None,
     *, token: str = Depends(require_innohassle),
 ) -> dict:
-    """Room booking availability: free rooms and their free time in a range (an evening, a day, an exact interval).
+    """Room booking availability: which rooms are free to book, and their free time, in a range (an evening, a day, an exact interval).
+    Room availability for booking a room or reservation: look here first for a room to book.
     Найти свободные аудитории и комнаты для бронирования на указанное время: аудитория свободна, свободная аудитория.
 
     Read-only: does not book or read the personal calendar.
@@ -632,7 +633,7 @@ def rooms_book_room(
     title: Annotated[str, Field(max_length=100)],
     *, token: str = Depends(require_innohassle),
 ) -> dict:
-    """Create a room booking or reservation after permission/time and occupancy checks.
+    """Room booking: create a room booking or reservation after permission/time and occupancy checks.
     Забронировать аудиторию или комнату.
 
     Book a room with its actual ID, requested title and time interval.

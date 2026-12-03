@@ -66,14 +66,14 @@ def test_schema_preserves_legacy_rows_after_repeated_migration(db):
 
 def test_confirmation_saves_group_and_policy_together_without_deleting_history(db):
     assert -82001 not in config.listened()
-    config.save_configuration(-82001, " b26-cse-01 ", "search", {1: "store", 7: "store", 8: "off"})
+    config.save_configuration(-82001, [" b26-cse-01 "], "search", {1: "store", 7: "store", 8: "off"})
     assert config.get_policy(-82001) == {"default": "search", "topics": {1: "store", 7: "store", 8: "off"}}
     assert config.userbot_reads()[-82001] == [1, 7]
     with db() as conn:
         chat = conn.execute("SELECT * FROM chats WHERE chat_id=-82001").fetchone()
-        assert chat["group_code"] == "B26-CSE-01" and chat["title"] == "Forum"
+        assert chat["group_codes"] == ["B26-CSE-01"] and chat["title"] == "Forum"
         conn.execute("INSERT INTO messages (chat_id,msg_id,date,text) VALUES (-82001,99,now(),'historical text')")
-    config.save_configuration(-82001, "all", "search", {})
+    config.save_configuration(-82001, ["all"], "search", {})
     assert -82001 not in config.userbot_reads()
     assert not config.topic_allowed(-82001, 7, 1)
     with db() as conn:
@@ -85,16 +85,37 @@ def test_confirming_a_chat_removes_its_proposal(db):
         conn.execute("UPDATE userbot_dialogs SET username = 'Forum_Chat' WHERE chat_id = -82001")
         conn.execute("DELETE FROM proposed_chats WHERE link IN ('https://t.me/forum_chat', 'https://t.me/other_chat')")
         conn.execute("INSERT INTO proposed_chats (link, owner) VALUES ('https://t.me/forum_chat', 'u'), ('https://t.me/other_chat', 'u')")
-    config.save_configuration(-82001, "all", "store", {})
+    config.save_configuration(-82001, ["all"], "store", {})
     with db() as conn:
         left = [row["link"] for row in conn.execute("SELECT link FROM proposed_chats WHERE owner = 'u'").fetchall()]
         conn.execute("DELETE FROM proposed_chats WHERE owner = 'u'")
     assert left == ["https://t.me/other_chat"]
 
 
-@pytest.mark.parametrize("changes", [{"group_code": "bad group"}])
+def test_connecting_from_a_private_proposal_hides_it_for_good(db):
+    from catix import moodle_chats
+
+    link = "https://t.me/+" + "a1B2c3D4" * 2 + "e5F6g7"
+    with db() as conn:
+        conn.execute("DELETE FROM handled_chat_links WHERE link = %s", (link,))
+        conn.execute("DELETE FROM proposed_chats WHERE link = %s", (link,))
+        conn.execute("INSERT INTO proposed_chats (link, owner) VALUES (%s, 'u')", (link,))
+    try:
+        assert link in [i["link"] for i in moodle_chats.proposals(0, 200)[1]]
+        config.save_configuration(-82001, ["B26-CSE-01", "B26-CSE-02"], "store", {}, proposal_link=link)
+        assert link not in [i["link"] for i in moodle_chats.proposals(0, 200)[1]]
+        with db() as conn:
+            assert conn.execute("SELECT chat_id FROM handled_chat_links WHERE link = %s", (link,)).fetchone()["chat_id"] == -82001
+            assert conn.execute("SELECT 1 FROM proposed_chats WHERE link = %s", (link,)).fetchone() is None
+            assert conn.execute("SELECT group_codes FROM chats WHERE chat_id=-82001").fetchone()["group_codes"] == ["B26-CSE-01", "B26-CSE-02"]
+    finally:
+        with db() as conn:
+            conn.execute("DELETE FROM handled_chat_links WHERE link = %s", (link,))
+
+
+@pytest.mark.parametrize("changes", [{"group_codes": ["bad group"]}, {"group_codes": []}, {"group_codes": ["all", "B26"]}])
 def test_invalid_confirmation_is_a_value_error_and_writes_nothing(db, changes):
-    kwargs = dict(chat_id=-82001, group_code="all", default_mode="search", topic_modes={1: "store"}, reader="auto")
+    kwargs = dict(chat_id=-82001, group_codes=["all"], default_mode="search", topic_modes={1: "store"}, reader="auto")
     kwargs.update(changes)
     with pytest.raises(ValueError):
         config.save_configuration(**kwargs)
@@ -108,19 +129,19 @@ def test_bot_only_cannot_promise_telegram_live_search_or_userbot(db, default, to
     with db() as conn:
         conn.execute("INSERT INTO chats (chat_id,title,bot_member) VALUES (-82002,'Bot only',true)")
     with pytest.raises(ValueError):
-        config.save_configuration(-82002, "all", default, topics, reader)
+        config.save_configuration(-82002, ["all"], default, topics, reader)
     assert -82002 not in config.listened()
 
 
 def test_save_rolls_back_chat_group_when_policy_write_fails(db):
-    config.save_configuration(-82001, "all", "store", {})
+    config.save_configuration(-82001, ["all"], "store", {})
     with db() as conn:
         conn.execute("ALTER TABLE userbot_listen ADD CONSTRAINT topic_policy_test_refusal CHECK (chat_id != -82001 OR reader != 'userbot')")
     try:
         with pytest.raises(psycopg.errors.CheckViolation):
-            config.save_configuration(-82001, "b26-cse-01", "off", {}, "userbot")
+            config.save_configuration(-82001, ["b26-cse-01"], "off", {}, "userbot")
         with db() as conn:
-            assert conn.execute("SELECT group_code FROM chats WHERE chat_id=-82001").fetchone()["group_code"] == "all"
+            assert conn.execute("SELECT group_codes FROM chats WHERE chat_id=-82001").fetchone()["group_codes"] == ["all"]
         assert config.get_policy(-82001) == {"default": "store", "topics": {}}
     finally:
         with db() as conn:
@@ -133,7 +154,7 @@ def test_bot_discovery_never_opts_in_and_departure_preserves_configuration(db):
     assert config.dialog(-82002).bot_only
     assert not config.bot_listens(-82002)
     assert -82002 not in config.listened()
-    config.save_configuration(-82002, "b26-cse-01", "store", {}, "bot")
+    config.save_configuration(-82002, ["b26-cse-01"], "store", {}, "bot")
     assert config.bot_listens(-82002)
     with db() as conn:
         conn.execute("INSERT INTO messages (chat_id,msg_id,date,text) VALUES (-82002,99,now(),'retained')")
@@ -142,7 +163,7 @@ def test_bot_discovery_never_opts_in_and_departure_preserves_configuration(db):
     assert config.get_policy(-82002) == {"default": "store", "topics": {}}
     with db() as conn:
         assert conn.execute("SELECT text FROM messages WHERE chat_id=-82002").fetchone()["text"] == "retained"
-        assert conn.execute("SELECT group_code FROM chats WHERE chat_id=-82002").fetchone()["group_code"] == "B26-CSE-01"
+        assert conn.execute("SELECT group_codes FROM chats WHERE chat_id=-82002").fetchone()["group_codes"] == ["B26-CSE-01"]
 
 
 def test_legacy_toggle_last_topic_never_reenables_every_topic(db):

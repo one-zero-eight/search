@@ -89,7 +89,7 @@ def _message_item(row, collector: Collector, now: datetime, text_limit: int = 60
         "ref": collector.add_db(row.ref_id),
         "chat": row.chat_title,
         "official": row.chat_official,  # true only for chats an admin marked official
-        "group": row.chat_group,  # `all` (for everybody) or the study group of the chat
+        "groups": row.chat_groups,  # ['all'] (for everybody) or the study groups of the chat
         "date": _fmt(row.date),
         "from": row.sender_name,
         # The stamp is in the text itself, so "завтра" is read next to the day it was written on.

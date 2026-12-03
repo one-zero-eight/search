@@ -60,9 +60,9 @@ def add_chat(db, chat_id, title, group="all", *, protected=False, mode="store", 
              link="https://t.me/+PrivateInviteNotForCatalogue", username=None, kind="group", archived=False):
     with db() as conn:
         conn.execute(
-            """INSERT INTO chats (chat_id, title, group_code, requires_verified_group, bot_member, link, username,
+            """INSERT INTO chats (chat_id, title, group_codes, requires_verified_group, bot_member, link, username,
                                   max_legacy_archived) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)""",
-            (chat_id, title, group, protected, bot, link, username, archived),
+            (chat_id, title, [group], protected, bot, link, username, archived),
         )
         if userbot:
             conn.execute("INSERT INTO userbot_dialogs (chat_id,title,kind,forum) VALUES (%s,%s,%s,%s)",
@@ -100,7 +100,7 @@ def test_catalogue_includes_common_and_every_verified_group_only(db, client, mon
     assert payload["verified_groups"] == ["B26", "B27"]
     assert [source["title"] for source in payload["sources"]] == ["Common", "First group", "Second group"]
     assert payload["sources"][0] == {
-        "chat_id": "-10", "title": "Common", "group_code": "all", "forum": False,
+        "chat_id": "-10", "title": "Common", "group_codes": ["all"], "forum": False,
         "platform": "telegram", "link": "https://t.me/+PrivateInviteNotForCatalogue",
         "default_mode": "store", "topics": [], "has_stored_messages": False,
     }
@@ -163,7 +163,7 @@ def test_verification_is_fresh_fails_closed_and_never_uses_manual_or_telegram_gr
     def unavailable(_):
         raise httpx.ConnectError("Upstream unavailable")
     monkeypatch.setattr(groups.innohassle, "my_student_groups", unavailable)
-    response = client.get("/sources?group_code=B28")
+    response = client.get("/sources?group_codes=B28")
     assert response.status_code == 200
     assert response.json()["verified_groups"] == []
     assert [s["title"] for s in response.json()["sources"]] == ["Common"]
@@ -217,7 +217,7 @@ def test_telegram_public_username_precedes_stored_link(username, link, expected)
 
 @pytest.mark.parametrize("changes", [{"platform": "other"}])
 def test_source_view_rejects_invalid_platform_or_link(changes):
-    payload = {"chat_id": "-10", "title": "Source", "group_code": "all", "platform": "telegram",
+    payload = {"chat_id": "-10", "title": "Source", "group_codes": ["all"], "platform": "telegram",
                "link": None, "forum": False, "default_mode": "store", "topics": [], "has_stored_messages": False}
     with pytest.raises(ValidationError):
         SourceView.model_validate(payload | changes)
@@ -225,7 +225,7 @@ def test_source_view_rejects_invalid_platform_or_link(changes):
 
 @pytest.mark.parametrize("field", ["link"])
 def test_source_view_requires_platform_and_nullable_link(field):
-    payload = {"chat_id": "-10", "title": "Source", "group_code": "all", "platform": "max",
+    payload = {"chat_id": "-10", "title": "Source", "group_codes": ["all"], "platform": "max",
                "link": None, "forum": False, "default_mode": "off", "topics": [], "has_stored_messages": True}
     assert SourceView.model_validate(payload).link is None
     del payload[field]
@@ -246,7 +246,7 @@ def test_max_catalogue_uses_native_enablement_access_and_saved_history(db, clien
         assert payload == []
     else:
         assert payload == [{
-            "chat_id": str(chat_id), "title": "MAX source", "group_code": "all", "platform": "max",
+            "chat_id": str(chat_id), "title": "MAX source", "group_codes": ["all"], "platform": "max",
             "link": "https://max.ru/PublicChat", "forum": False, "default_mode": expected,
             "topics": [], "has_stored_messages": history,
         }]
@@ -274,7 +274,7 @@ def test_messenger_sources_share_verified_scope_without_leaking_other_invites(db
     add_max_source(db, 40, "Hidden B28", "B28", protected=True, link="https://max.ru/join/OtherAudienceSecret")
     add_max_source(db, 50, "Hidden protected all", protected=True, link="https://max.ru/join/ProtectedAllSecret")
     add_chat(db, -60, "Hidden Telegram B28", "B28", link="https://t.me/+OtherAudienceSecret")
-    response = client.get("/sources?group_code=B28")
+    response = client.get("/sources?group_codes=B28")
     rows = response.json()["sources"]
     assert [row["title"] for row in rows] == ["A Telegram public", "B MAX common", "C MAX B26", "D MAX B27"]
     assert [row["platform"] for row in rows] == ["telegram", "max", "max", "max"]

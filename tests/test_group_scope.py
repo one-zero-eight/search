@@ -21,16 +21,16 @@ OTHER = "B26-ZZ-99"
 @pytest.fixture
 def grouped_chat(chat):
     """The synthetic chat belongs to a study group for the duration of the test."""
-    groups.set_chat_group(chat, OTHER)
+    groups.set_chat_groups(chat, [OTHER])
     yield chat
-    groups.set_chat_group(chat, groups.ALL)
+    groups.set_chat_groups(chat, [groups.ALL])
 
 
 def test_a_search_result_says_the_group_of_its_chat(grouped_chat):
     hits = store.search(["орнитологии"], chat_ids={grouped_chat}, limit=5)
-    assert hits and {h.chat_group for h in hits} == {OTHER}
-    groups.set_chat_group(grouped_chat, groups.ALL)
-    assert {h.chat_group for h in store.search(["орнитологии"], chat_ids={grouped_chat}, limit=5)} == {groups.ALL}
+    assert hits and {g for h in hits for g in h.chat_groups} == {OTHER}
+    groups.set_chat_groups(grouped_chat, [groups.ALL])
+    assert {g for h in store.search(["орнитологии"], chat_ids={grouped_chat}, limit=5) for g in h.chat_groups} == {groups.ALL}
 
 
 def test_the_chats_of_other_groups_are_cut_by_code(grouped_chat):
@@ -46,8 +46,8 @@ def test_a_user_of_group_all_gets_only_the_chats_of_group_all(grouped_chat):
         # A chat's audience alone does not grant access: requested private
         # sources can still be labelled `all`, and migrated archives stay hidden.
         for_everybody = set(pg.column(conn, """SELECT chat_id FROM chats
-            WHERE group_code = 'all' AND NOT requires_verified_group AND NOT max_legacy_archived"""))
-        of_a_group = set(pg.column(conn, "SELECT chat_id FROM chats WHERE group_code <> 'all'"))
+            WHERE 'all' = ANY(group_codes) AND NOT requires_verified_group AND NOT max_legacy_archived"""))
+        of_a_group = set(pg.column(conn, "SELECT chat_id FROM chats WHERE NOT 'all' = ANY(group_codes)"))
         hidden = set(pg.column(conn, """SELECT chat_id FROM chats
             WHERE requires_verified_group OR max_legacy_archived"""))
     assert scope == for_everybody and not scope & (of_a_group | hidden)
@@ -77,7 +77,7 @@ def test_reading_the_chats_never_leaves_the_allowed_chats(grouped_chat):
 
 
 def test_query_db_shows_the_group_and_only_the_allowed_chats(grouped_chat):
-    seen = sqlquery.run(f"SELECT chat_id, chat_group FROM visible.chats WHERE chat_id = {CHAT_ID} LIMIT 5", {grouped_chat})
-    assert seen["rows"] == [{"chat_id": CHAT_ID, "chat_group": OTHER}], seen
+    seen = sqlquery.run(f"SELECT chat_id, chat_groups FROM visible.chats WHERE chat_id = {CHAT_ID} LIMIT 5", {grouped_chat})
+    assert seen["rows"] == [{"chat_id": CHAT_ID, "chat_groups": [OTHER]}], seen
     hidden = sqlquery.run("SELECT count(*) AS n FROM visible.messages", {grouped_chat + 1})
     assert "0" in json.dumps(hidden["rows"]), hidden

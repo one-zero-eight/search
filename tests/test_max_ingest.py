@@ -90,7 +90,7 @@ def ready_source(*, raw_id=RAW_CHAT_ID):
 
 
 def save(source, *, enabled=True, group=GROUP, legacy_chat_id=None):
-    state.save_configuration(source["chat_id"], group, enabled=enabled,
+    state.save_configuration(source["chat_id"], [group], enabled=enabled,
                              expected_version=source["config_version"],
                              expected_generation=source["generation"], legacy_chat_id=legacy_chat_id)
     return state.get_source(source["chat_id"])
@@ -115,7 +115,7 @@ def test_discovery_is_private_disabled_and_round_trips_joined_metadata(db):
     source = discover()
     assert source["chat_id"] == CHAT_ID and source["raw_chat_id"] == RAW_CHAT_ID
     assert source["kind"] == "chat" and source["title"] == "Robotics source"
-    assert source["link"] is None and source["group_code"] == "all"
+    assert source["link"] is None and source["group_codes"] == ["all"]
     assert source["enabled"] is False and source["access"] == "unknown"
     assert state.list_sources() == [source]
     assert not state.allowed(CHAT_ID)
@@ -128,7 +128,7 @@ def test_catalog_refresh_preserves_audience_configuration_and_content(db):
     store.write_batch([], [message()])
     refreshed = discover(title="Renamed source", kind="channel")
     assert refreshed["title"] == "Renamed source" and refreshed["kind"] == "channel"
-    for key in ("enabled", "generation", "config_version", "group_code", "requires_verified_group"):
+    for key in ("enabled", "generation", "config_version", "group_codes", "requires_verified_group"):
         assert refreshed[key] == source[key]
     assert stored(db) is not None
 
@@ -154,7 +154,7 @@ def test_off_on_versions_and_stale_writers_preserve_history(db):
     with pytest.raises(state.ConfigurationConflict):
         save(enabled)
     with pytest.raises(state.ConfigurationConflict):
-        state.save_configuration(CHAT_ID, GROUP, enabled=True,
+        state.save_configuration(CHAT_ID, [GROUP], enabled=True,
                                  expected_version=off["config_version"], expected_generation=enabled["generation"])
     again = save(off)
     assert again["generation"] > off["generation"] and again["history_status"] == "pending"
@@ -267,7 +267,7 @@ def test_enabled_audience_is_only_visible_to_matching_verified_group(db):
 
 def test_missing_source_cannot_be_configured_or_requested(db):
     with pytest.raises(state.SourceNotFound):
-        state.save_configuration(CHAT_ID, GROUP, enabled=False, expected_version=0, expected_generation=0)
+        state.save_configuration(CHAT_ID, [GROUP], enabled=False, expected_version=0, expected_generation=0)
     with pytest.raises(state.SourceNotFound):
         state.request_history(CHAT_ID, expected_version=0, expected_generation=0)
     assert not state.allowed(CHAT_ID)
@@ -279,7 +279,7 @@ def test_account_offline_blocks_enable_without_modifying_configuration(db):
     with pytest.raises(state.SourceUnavailable):
         save(source)
     current = state.get_source(CHAT_ID)
-    for key in ("enabled", "generation", "config_version", "group_code"):
+    for key in ("enabled", "generation", "config_version", "group_codes"):
         assert current[key] == source[key]
 
 
@@ -617,7 +617,7 @@ def test_startup_initializes_unrequested_archive_and_indexes_past_messages_once(
     assert started["history_status"] == "pending"
     assert started["history_started_at"] is not None
     assert started["history_before_ms"] is not None
-    for key in ("enabled", "access", "generation", "config_version", "group_code",
+    for key in ("enabled", "access", "generation", "config_version", "group_codes",
                 "requires_verified_group", "legacy_chat_id", "official"):
         assert started[key] == before[key]
     assert state.get_source(disabled["chat_id"]) == disabled
@@ -800,7 +800,7 @@ def test_clear_preserves_policy_tombstones_legacy_and_other_sources_but_fences_a
     other_before = state.get_source(other["chat_id"])
     assert clear_native(before) == 1
     cleared = state.get_source(CHAT_ID)
-    for key in ("enabled", "access", "raw_chat_id", "group_code", "requires_verified_group", "legacy_chat_id"):
+    for key in ("enabled", "access", "raw_chat_id", "group_codes", "requires_verified_group", "legacy_chat_id"):
         assert cleared[key] == before[key]
     assert cleared["enabled"] and official.flags([CHAT_ID])[CHAT_ID]
     assert cleared["generation"] == before["generation"] + 1

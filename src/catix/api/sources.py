@@ -19,7 +19,7 @@ class SourceTopicView(BaseModel):
 class SourceView(BaseModel):
     chat_id: str
     title: str
-    group_code: str
+    group_codes: list[str]
     platform: Literal["telegram", "max"]
     link: StrictStr | None
     forum: bool

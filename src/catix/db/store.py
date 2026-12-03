@@ -497,7 +497,7 @@ def _combine(per_query: list[dict[int, float]], limit: int, reserve: int | None 
 
 
 HITS = """SELECT m.id AS ref_id, m.chat_id, m.msg_id, m.date, m.edit_date, m.sender_name, m.reply_to, m.text, m.link,
-                  c.title AS chat_title, c.official AS chat_official, c.group_code AS chat_group, p.sender_name AS parent_sender, p.text AS parent_text
+                  c.title AS chat_title, c.official AS chat_official, c.group_codes AS chat_groups, p.sender_name AS parent_sender, p.text AS parent_text
            FROM messages m
            JOIN chats c ON c.chat_id = m.chat_id
            LEFT JOIN messages p ON p.chat_id = m.chat_id AND p.msg_id = m.reply_to"""
@@ -634,21 +634,12 @@ def visible_chats(chat_ids: Collection[int] | None) -> list[dict]:
     for a chat the userbot only searches in Telegram (/listen `search`): the knowledge base has its title, not its messages."""
     with pg.connection() as conn:
         return [dict(r) for r in conn.execute(
-            """SELECT title, username, group_code, official, EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.chat_id) AS stored
+            """SELECT title, username, group_codes, official, EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.chat_id) AS stored
                FROM chats c
                WHERE NOT c.max_legacy_archived
                  AND (%(ids)s::bigint[] IS NULL OR chat_id = ANY(%(ids)s::bigint[])) ORDER BY official DESC, title""",
             {"ids": None if chat_ids is None else list(chat_ids)},
         ).fetchall()]
-
-
-def chat_groups(chat_ids: list[int]) -> dict[int, str]:
-    """The group of each chat (`all` or a study group code); a chat the knowledge base does not store is for everybody."""
-    if not chat_ids:
-        return {}
-    with pg.connection() as conn:
-        found = dict(conn.execute("SELECT chat_id, group_code FROM chats WHERE chat_id = ANY(%s::bigint[])", (chat_ids,)).fetchall())
-    return {c: found.get(c, "all") for c in chat_ids}
 
 
 def message_sources(ids: list[int]) -> dict[int, SourceRow]:

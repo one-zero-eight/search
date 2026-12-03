@@ -36,7 +36,7 @@ class MemorySources:
         now = datetime.now(timezone.utc)
         self.sources = {CHAT: dict(
             chat_id=CHAT, raw_chat_id=-101, title="MAX <course>", kind="chat", link=None,
-            group_code="all", requires_verified_group=True, enabled=False, access="ready",
+            group_codes=["all"], requires_verified_group=True, enabled=False, access="ready",
             generation=0, config_version=0, checked_at=now, last_error=None,
             metadata_pending=False, history_status="idle", history_before_ms=None,
             catchup_status="idle", catchup_before_ms=None, catchup_until_ms=None,
@@ -110,10 +110,10 @@ class MemorySources:
                 and self.account["heartbeat_at"] is not None
                 and self.account["heartbeat_at"] >= now - timedelta(seconds=60))
 
-    def save_configuration(self, chat_id, group_code, *, enabled, expected_version,
-                           expected_generation, legacy_chat_id=None):
+    def save_configuration(self, chat_id, group_codes, *, enabled, expected_version,
+                           expected_generation, legacy_chat_id=None, proposal_link=None):
         source = self._source(chat_id, expected_version, expected_generation)
-        code = groups.normalize(group_code)
+        code = groups.normalize_codes(group_codes)
         if code is None:
             raise ValueError("invalid_group")
         if enabled and not self._fresh(source):
@@ -130,8 +130,8 @@ class MemorySources:
                     or legacy.get("linked_chat_id") not in (None, chat_id)):
                 raise state.ConfigurationConflict()
         toggled = enabled != source["enabled"]
-        changed = toggled or code != source["group_code"] or legacy_chat_id != previous_legacy
-        source.update(group_code=code, requires_verified_group=code != "all", enabled=enabled,
+        changed = toggled or code != source["group_codes"] or legacy_chat_id != previous_legacy
+        source.update(group_codes=code, requires_verified_group=code != ["all"], enabled=enabled,
                       legacy_chat_id=legacy_chat_id,
                       config_version=source["config_version"] + int(changed),
                       generation=source["generation"] + int(toggled))
@@ -155,7 +155,7 @@ class MemorySources:
         self.writes.append(("history", chat_id))
 
     def add_legacy(self, chat_id=LEGACY, title="Old MAX course", **overrides):
-        row = dict(chat_id=chat_id, title=title, group_code="B25", message_count=37,
+        row = dict(chat_id=chat_id, title=title, group_codes=["B25"], message_count=37,
                    max_legacy_archived=False, linked_chat_id=None)
         row.update(overrides)
         self.legacy[chat_id] = row
@@ -193,7 +193,7 @@ def domain(monkeypatch):
 
 def body(domain, **overrides):
     source = domain.sources[CHAT]
-    data = {"group_code": "B26", "enabled": True, "legacy_chat_id": None,
+    data = {"group_codes": ["B26"], "enabled": True, "legacy_chat_id": None,
             "config_version": source["config_version"], "generation": source["generation"]}
     return {**data, **overrides}
 
@@ -218,7 +218,7 @@ def test_a_stale_max_save_is_a_conflict_and_writes_nothing(client, domain):
 def test_a_valid_max_save_enables_the_source(client, domain):
     response = client.put(f"/admin/max/{CHAT}", json=body(domain), headers=ADMIN)
     assert response.status_code == 200, response.text
-    assert response.json()["enabled"] is True and response.json()["group_code"] == "B26"
+    assert response.json()["enabled"] is True and response.json()["group_codes"] == ["B26"]
 
 
 def test_a_forged_legacy_source_is_refused_before_saving(client, domain):
@@ -239,10 +239,10 @@ def test_an_admin_cannot_remove_themselves_or_a_fixed_admin(client, monkeypatch)
 def test_put_telegram_chat_saves_policy(client, db):  # noqa: F811
     response = client.put(
         "/admin/telegram/chats/-82001", headers=ADMIN,
-        json={"group_code": "b26-cse-01", "default_mode": "search", "topic_modes": {"7": "store", "8": "off"}, "reader": "auto"},
+        json={"group_codes": ["b26-cse-01"], "default_mode": "search", "topic_modes": {"7": "store", "8": "off"}, "reader": "auto"},
     )
     assert response.status_code == 200, response.text
-    assert response.json()["group_code"] == "B26-CSE-01"
+    assert response.json()["group_codes"] == ["B26-CSE-01"]
     assert config.get_policy(-82001) == {"default": "search", "topics": {7: "store", 8: "off"}}
     assert config.userbot_reads()[-82001] == [7]
 
@@ -252,8 +252,26 @@ def test_the_chat_list_joins_telegram_and_max(client, domain, monkeypatch):
     monkeypatch.setattr(userbot_config, "dialogs", lambda: [dialog])
     monkeypatch.setattr(userbot_config, "listened", lambda: {-5: None})
     monkeypatch.setattr(userbot_config, "readers", lambda: {-5: "search"})
-    monkeypatch.setattr("catix.api.admin._groups_of", lambda ids: {-5: "B26"})
+    monkeypatch.setattr("catix.api.admin._groups_of", lambda ids: {-5: ["B26"]})
     body = client.get("/admin/chats", headers=ADMIN).json()
-    assert [(c["platform"], c["chat_id"], c["connected"], c["group_code"]) for c in body["chats"]] == [
-        ("telegram", "-5", True, "B26"), ("max", str(CHAT), False, "all")]
+    assert [(c["platform"], c["chat_id"], c["connected"], c["group_codes"]) for c in body["chats"]] == [
+        ("telegram", "-5", True, ["B26"]), ("max", str(CHAT), False, ["all"])]
     assert body["chats"][0]["search_only"] is True and body["max_account"]["online"] is True
+
+
+def test_a_proposal_link_of_the_other_platform_is_refused(client, db):  # noqa: F811
+    response = client.put(
+        "/admin/telegram/chats/-82001", headers=ADMIN,
+        json={"group_codes": ["all"], "default_mode": "store", "topic_modes": {}, "reader": "auto", "proposal_link": "https://max.ru/x"},
+    )
+    assert (response.status_code, response.json()["detail"]) == (422, "invalid_link")
+
+
+def test_dismissing_a_proposal_hides_it(client, monkeypatch):
+    from catix import moodle_chats
+
+    hidden = []
+    monkeypatch.setattr(moodle_chats, "dismiss", hidden.append)
+    response = client.post("/admin/chat-proposals/dismiss", json={"link": "t.me/Some_Chat"}, headers=ADMIN)
+    assert response.status_code == 204 and hidden == ["https://t.me/some_chat"]
+    assert client.post("/admin/chat-proposals/dismiss", json={"link": "nonsense"}, headers=ADMIN).status_code == 422

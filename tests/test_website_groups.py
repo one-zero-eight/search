@@ -26,10 +26,10 @@ def test_ask_uses_all_verified_groups_without_telegram(
     from catix.innohassle import token
 
     with db() as conn:
-        conn.execute("""INSERT INTO chats (chat_id, title, group_code, requires_verified_group) VALUES
-            (1, 'Public', 'all', false), (2, 'First', 'B26', true), (3, 'Second', 'B27', true),
-            (4, 'Legacy first', 'B26', false), (5, 'Other', 'B99', true),
-            (6, 'Not public', 'all', true), (7, 'Legacy other', 'B99', false)""")
+        conn.execute("""INSERT INTO chats (chat_id, title, group_codes, requires_verified_group) VALUES
+            (1, 'Public', '{all}', false), (2, 'First', '{B26}', true), (3, 'Second', '{B27}', true),
+            (4, 'Legacy first', '{B26}', false), (5, 'Other', '{B99}', true),
+            (6, 'Not public', '{all}', true), (7, 'Legacy other', '{B99}', false)""")
     monkeypatch.setattr(token, "claims", lambda t: {"uid": "u1", "email": "a@innopolis.university"})
     monkeypatch.setattr(ask, "_asker_name", lambda token: None)
     seen = []
@@ -66,7 +66,7 @@ def test_ask_uses_all_verified_groups_without_telegram(
     async def stream(inputs, config, context, events):
         return await agent.ainvoke(inputs, config, context=context)
 
-    async def no_offers(*args):
+    async def no_offers(*args, **kwargs):
         return []
 
     monkeypatch.setattr(ask, "stream_agent", stream)
@@ -109,3 +109,31 @@ def test_verification_is_fresh_per_user_and_never_falls_back_or_logs_secrets(mon
         assert groups.website_groups(None) == []
     assert sent == ["Bearer user-a", "Bearer user-b", "Bearer user-a", "Bearer user-b", "Bearer user-a"]
     assert not any(value in caplog.text for value in ("private-diagnostic", "user-a", "user-b"))
+
+
+def test_a_chat_of_several_groups_is_visible_to_each_of_them(db):
+    with db() as conn:
+        conn.execute("""INSERT INTO chats (chat_id, title, group_codes, requires_verified_group)
+                        VALUES (91, 'Two groups', '{B26-CSE-01,B26-CSE-02}', true)""")
+    assert 91 in groups.website_chat_ids(["B26-CSE-02"])
+    assert 91 not in groups.website_chat_ids(["B26-CSE-03"])
+
+
+def test_a_stream_code_covers_its_groups(db):
+    with db() as conn:
+        conn.execute("""INSERT INTO chats (chat_id, title, group_codes, requires_verified_group)
+                        VALUES (92, 'Stream', '{B26-CSE}', true), (93, 'Subgroup', '{B26-CSE-01}', true)""")
+    assert {92, 93} <= groups.website_chat_ids(["B26-CSE-01"])
+    assert 92 in groups.website_chat_ids(["B26-CSE-02"])
+    assert 92 in groups.website_chat_ids(["B26-CSE"])
+    assert 93 not in groups.website_chat_ids(["B26-CSE"])
+    assert 92 not in groups.website_chat_ids(["B26-CSEX-01"])
+    assert 92 not in groups.website_chat_ids(["B26"])
+
+
+def test_normalize_codes():
+    assert groups.normalize_codes(["all", "B26"]) is None
+    assert groups.normalize_codes([]) is None
+    assert groups.normalize_codes(["bad group"]) is None
+    assert groups.normalize_codes(["b26", "B26"]) == ["B26"]
+    assert groups.normalize_codes(["ALL"]) == ["all"]

@@ -10,9 +10,18 @@ CREATE TABLE IF NOT EXISTS chats (
     synced_at  timestamptz,
     bot_member boolean NOT NULL DEFAULT false,    -- the Bot API bot is in this chat (getChatMember works)
     link       text,                              -- link to the chat itself, for sources of messages that have no link
-    group_code text NOT NULL DEFAULT 'all'        -- study group the chat belongs to (groups.py); 'all' = everybody
+    group_codes text[] NOT NULL DEFAULT '{all}'   -- study groups the chat belongs to (groups.py); '{all}' = everybody
 );
-ALTER TABLE chats ADD COLUMN IF NOT EXISTS group_code text NOT NULL DEFAULT 'all';  -- tables created before this column existed
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS group_codes text[] NOT NULL DEFAULT '{all}';  -- tables created before this column existed
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM information_schema.columns
+               WHERE table_schema = 'public' AND table_name = 'chats' AND column_name = 'group_code') THEN
+        DROP VIEW IF EXISTS visible.messages, visible.chats;
+        UPDATE chats SET group_codes = ARRAY[group_code];
+        ALTER TABLE chats DROP COLUMN group_code;
+    END IF;
+END $$;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS requires_verified_group boolean NOT NULL DEFAULT false;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS max_legacy_archived boolean NOT NULL DEFAULT false;
 -- An admin marks a chat as official (catix/official.py): only its messages may be called official in an answer.
@@ -132,10 +141,24 @@ DROP TABLE IF EXISTS bot_users;  -- Telegram notifications were removed
 -- The Telegram and MAX chats Moodle courses link to (moodle_chats.py), found when a user's course is synced: a list for
 -- the admins to look through; nothing joins them by itself.
 CREATE TABLE IF NOT EXISTS proposed_chats (
-    link     text PRIMARY KEY,               -- canonical https://t.me/… or https://max.ru/… (chat_links.normalize_link)
-    owner    text NOT NULL,                  -- InNoHassle id of the user whose course linked it first
+    link     text NOT NULL,                  -- canonical https://t.me/… or https://max.ru/… (chat_links.normalize_link)
+    owner    text NOT NULL,                  -- InNoHassle id of a user whose course links it
     course   text NOT NULL DEFAULT '',       -- that course's full name
-    found_at timestamptz NOT NULL DEFAULT now()
+    found_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (link, owner)
+);
+DO $$
+BEGIN
+    IF (SELECT array_agg(a.attname::text ORDER BY a.attname) FROM pg_index i
+        JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey)
+        WHERE i.indrelid = 'proposed_chats'::regclass AND i.indisprimary) = ARRAY['link'] THEN
+        ALTER TABLE proposed_chats DROP CONSTRAINT proposed_chats_pkey, ADD PRIMARY KEY (link, owner);
+    END IF;
+END $$;
+CREATE TABLE IF NOT EXISTS handled_chat_links (
+    link       text PRIMARY KEY,              -- canonical link (chat_links.normalize_link)
+    chat_id    bigint,                        -- the chat an admin connected from this proposal; NULL = hidden by an admin
+    handled_at timestamptz NOT NULL DEFAULT now()
 );
 DROP TABLE IF EXISTS source_request_join_intents, source_request_lease, source_requests;  -- the moderated chat requests were removed
 
@@ -351,7 +374,7 @@ GRANT EXECUTE ON FUNCTION visible.allowed_chats() TO ctx_reader;
 -- security_barrier: the chat filter runs before any condition the query adds, so a clever function in the
 -- query's WHERE cannot see rows of other chats.
 CREATE OR REPLACE VIEW visible.chats WITH (security_barrier = true) AS
-    SELECT c.chat_id, c.title, c.username, c.group_code AS chat_group
+    SELECT c.chat_id, c.title, c.username, c.group_codes AS chat_groups
     FROM public.chats c
     WHERE c.chat_id = ANY (visible.allowed_chats());
 
@@ -366,7 +389,7 @@ CREATE OR REPLACE VIEW visible.messages WITH (security_barrier = true) AS
            m.reply_to,
            m.text,
            m.link,
-           c.group_code AS chat_group
+           c.group_codes AS chat_groups
     FROM public.messages m
     JOIN public.chats c ON c.chat_id = m.chat_id
     WHERE m.chat_id = ANY (visible.allowed_chats());

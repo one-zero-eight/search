@@ -9,7 +9,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
-from catix import abuse, admins, groups, moodle_chats, official, userbot_config
+from catix import abuse, admins, chat_links, groups, moodle_chats, official, userbot_config
 from catix.api.auth import AdminDep, VerifiedDep
 from catix.db import pg, store
 from catix.maxuserbot import state
@@ -92,7 +92,7 @@ class TelegramChatView(BaseModel):
     bot_in: bool
     listened: bool
     reader: Literal["auto", "userbot", "bot", "search"]
-    group_code: str
+    group_codes: list[str]
     official: bool
 
 
@@ -110,7 +110,8 @@ class TelegramChatDetail(TelegramChatView):
 
 
 class TelegramChatIn(BaseModel):
-    group_code: str
+    group_codes: list[str]
+    proposal_link: str | None = None
     default_mode: Mode
     topic_modes: dict[int, Mode]
     reader: Literal["auto", "userbot", "bot"]
@@ -128,16 +129,28 @@ class OfficialView(BaseModel):
     official: bool
 
 
-def _groups_of(chat_ids: list[int]) -> dict[int, str]:
+def _groups_of(chat_ids: list[int]) -> dict[int, list[str]]:
     with pg.connection() as conn:
-        found = conn.execute("SELECT chat_id, group_code FROM chats WHERE chat_id = ANY(%s::bigint[])", (chat_ids,)).fetchall()
-    return {r["chat_id"]: r["group_code"] for r in found}
+        found = conn.execute("SELECT chat_id, group_codes FROM chats WHERE chat_id = ANY(%s::bigint[])", (chat_ids,)).fetchall()
+    return {r["chat_id"]: r["group_codes"] for r in found}
 
 
-def _telegram_view(d: userbot_config.Dialog, listened: bool, reader: str, group: str, marked: bool) -> dict:
+def _proposal_link(link: str | None, prefix: str) -> str | None:
+    if link is None:
+        return None
+    try:
+        canonical = chat_links.normalize_link(link)
+    except (ValueError, AssertionError) as error:
+        raise HTTPException(422, "invalid_link") from error
+    if not canonical.startswith(prefix):
+        raise HTTPException(422, "invalid_link")
+    return canonical
+
+
+def _telegram_view(d: userbot_config.Dialog, listened: bool, reader: str, group_codes: list[str], marked: bool) -> dict:
     return {
         "chat_id": str(d.chat_id), "title": d.title, "username": d.username, "forum": bool(d.forum and not d.bot_only),
-        "bot_only": d.bot_only, "bot_in": d.bot_in, "listened": listened, "reader": reader, "group_code": group, "official": marked,
+        "bot_only": d.bot_only, "bot_in": d.bot_in, "listened": listened, "reader": reader, "group_codes": group_codes, "official": marked,
     }
 
 
@@ -161,7 +174,7 @@ def _telegram_detail(chat_id: int) -> dict:
     policy = {"default": "off", "topics": {}} if dialog.bot_only and not on else userbot_config.get_policy(chat_id)
     view = _telegram_view(
         dialog, on, userbot_config.readers().get(chat_id, "auto"),
-        _groups_of([chat_id]).get(chat_id, groups.ALL), official.flags([chat_id]).get(chat_id, False),
+        _groups_of([chat_id]).get(chat_id, [groups.ALL]), official.flags([chat_id]).get(chat_id, False),
     )
     topics = []
     if view["forum"]:
@@ -179,8 +192,10 @@ def telegram_chat(chat_id: int, user: AdminDep):
 
 @router.put("/telegram/chats/{chat_id}", response_model=TelegramChatDetail)
 def save_telegram_chat(chat_id: int, body: TelegramChatIn, user: AdminDep):
+    proposal_link = _proposal_link(body.proposal_link, "https://t.me/")
     try:
-        userbot_config.save_configuration(chat_id, body.group_code, body.default_mode, body.topic_modes, body.reader)
+        userbot_config.save_configuration(
+            chat_id, body.group_codes, body.default_mode, body.topic_modes, body.reader, proposal_link=proposal_link)
     except ValueError as error:
         raise HTTPException(409, str(error)) from error
     return _telegram_detail(chat_id)
@@ -231,7 +246,7 @@ class MaxSourceView(BaseModel):
     chat_id: str
     raw_chat_id: str
     title: str
-    group_code: str
+    group_codes: list[str]
     enabled: bool
     access: str
     history_status: str
@@ -247,7 +262,7 @@ class ChatListItem(BaseModel):
     platform: Literal["telegram", "max"]
     chat_id: str
     title: str
-    group_code: str
+    group_codes: list[str]
     official: bool
     connected: bool  # Telegram: listened; MAX: reading enabled
     forum: bool
@@ -277,7 +292,8 @@ class MaxSourceDetail(MaxSourceView):
 
 
 class MaxSourceIn(BaseModel):
-    group_code: str
+    group_codes: list[str]
+    proposal_link: str | None = None
     enabled: bool
     legacy_chat_id: str | None = None
     config_version: int
@@ -298,7 +314,7 @@ def _max_view(source: dict) -> dict:
     legacy = source.get("legacy_chat_id")
     return {
         "chat_id": str(source["chat_id"]), "raw_chat_id": str(source["raw_chat_id"]), "title": source["title"] or "",
-        "group_code": source["group_code"], "enabled": source["enabled"], "access": source["access"],
+        "group_codes": source["group_codes"], "enabled": source["enabled"], "access": source["access"],
         "history_status": source["history_status"], "catchup_status": source["catchup_status"], "last_error": source["last_error"],
         "legacy_chat_id": None if legacy is None else str(legacy), "official": bool(source.get("official")),
         "config_version": source["config_version"], "generation": source["generation"],
@@ -338,6 +354,7 @@ def _unavailable() -> HTTPException:
 
 @router.put("/max/{chat_id}", response_model=MaxSourceDetail)
 def save_max_source(chat_id: int, body: MaxSourceIn, user: AdminDep):
+    proposal_link = _proposal_link(body.proposal_link, "https://max.ru/")
     detail = _max_detail(chat_id)
     legacy = None
     if body.legacy_chat_id is not None:
@@ -346,8 +363,8 @@ def save_max_source(chat_id: int, body: MaxSourceIn, user: AdminDep):
         legacy = int(body.legacy_chat_id)
     try:
         state.save_configuration(
-            chat_id, body.group_code, enabled=body.enabled, expected_version=body.config_version,
-            expected_generation=body.generation, legacy_chat_id=legacy,
+            chat_id, body.group_codes, enabled=body.enabled, expected_version=body.config_version,
+            expected_generation=body.generation, legacy_chat_id=legacy, proposal_link=proposal_link,
         )
     except (state.ConfigurationConflict, state.SourceNotFound) as error:
         raise HTTPException(409, "changed") from error
@@ -394,10 +411,16 @@ def refresh_max(user: AdminDep):
 
 class ProposalView(BaseModel):
     link: str
-    owner: str
-    course: str
-    found_at: datetime
-    study_groups: list[str]
+    platform: Literal["telegram", "max"]
+    courses: list[str]  # distinct non-empty course names of all finders, sorted
+    finders: int  # distinct owners
+    study_groups: list[str]  # union of the finders' verified groups, normalized, sorted
+    found_at: datetime  # the latest finding
+    match_chat_id: str | None  # a not-connected chat whose public username or stored link is this link
+
+
+class ProposalDismissIn(BaseModel):
+    link: str
 
 
 class ProposalsView(BaseModel):
@@ -437,6 +460,16 @@ def chat_proposals(user: AdminDep, offset: int = Query(0, ge=0), limit: int = Qu
     return {"total": total, "items": items}
 
 
+@router.post("/chat-proposals/dismiss", status_code=204)
+def dismiss_chat_proposal(body: ProposalDismissIn, user: AdminDep):
+    try:
+        link = chat_links.normalize_link(body.link)
+    except (ValueError, AssertionError) as error:
+        raise HTTPException(422, "invalid_link") from error
+    moodle_chats.dismiss(link)
+    return Response(status_code=204)
+
+
 @router.get("/abuse", response_model=AbuseListView)
 def abuse_list(user: AdminDep):
     return {
@@ -472,7 +505,7 @@ def _telegram_items() -> list[dict]:
     marks = official.flags(ids)
     return [
         {
-            "platform": "telegram", "chat_id": str(d.chat_id), "title": d.title, "group_code": group_of.get(d.chat_id, groups.ALL),
+            "platform": "telegram", "chat_id": str(d.chat_id), "title": d.title, "group_codes": group_of.get(d.chat_id, [groups.ALL]),
             "official": marks.get(d.chat_id, False), "connected": d.chat_id in on, "forum": bool(d.forum and not d.bot_only),
             "bot_in": d.bot_in, "search_only": readers.get(d.chat_id) == "search", "raw_chat_id": None, "access": None,
             "history_status": None,
@@ -484,7 +517,7 @@ def _telegram_items() -> list[dict]:
 def _max_items() -> list[dict]:
     return [
         {
-            "platform": "max", "chat_id": str(s["chat_id"]), "title": s["title"] or "", "group_code": s["group_code"],
+            "platform": "max", "chat_id": str(s["chat_id"]), "title": s["title"] or "", "group_codes": s["group_codes"],
             "official": bool(s.get("official")), "connected": s["enabled"], "forum": False, "bot_in": False, "search_only": False,
             "raw_chat_id": str(s["raw_chat_id"]), "access": s["access"], "history_status": s["history_status"],
         }

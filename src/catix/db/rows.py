@@ -34,7 +34,7 @@ class MessageHit:
     link: str | None
     chat_title: str
     chat_official: bool
-    chat_group: str  # `all` or a study group code: whom the chat is for
+    chat_groups: list[str]  # ['all'] or the study group codes the chat is for
     parent_sender: str | None
     parent_text: str | None
     relevance: float | None = None  # (not a column) its second best score of the reranker over the queries, from store._rerank

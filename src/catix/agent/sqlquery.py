@@ -35,10 +35,12 @@ counts, rankings, lists with several filters ("сколько сообщений
 relevance and meaning). Always add LIMIT; at most 50 rows are returned.
 
 Tables (only the chats the user may see; nothing else exists):
-  visible.chats(chat_id, title, username, chat_group)
-  visible.messages(ref, chat_id, chat, topic_id, day, sent_at, sender_name, reply_to, text, link, chat_group)
+  visible.chats(chat_id, title, username, chat_groups)
+  visible.messages(ref, chat_id, chat, topic_id, day, sent_at, sender_name, reply_to, text, link, chat_groups)
       day = local date, sent_at = timestamptz, chat = chat title, ref identifies the message for citations,
-      chat_group = 'all' (a chat for everybody) or the study group the chat belongs to.
+      chat_groups = text[]: {all} (a chat for everybody) or the study groups/streams the chat is for; a code also
+      covers its subgroups (B24-CSE covers B24-CSE-01). Chats of group B24-CSE-01:
+      EXISTS (SELECT 1 FROM unnest(chat_groups) g WHERE g = 'B24-CSE-01' OR starts_with('B24-CSE-01', g || '-')).
 Rules:
   - PostgreSQL syntax. Case-insensitive text match, Cyrillic included: text ILIKE '%мидтерм%'.
   - Dates: day >= current_date - 7; date_trunc('day', sent_at); count(*) FILTER (WHERE ...).

@@ -28,6 +28,7 @@ def _clear_chats():
     with pg.connection() as conn:
         conn.execute("DELETE FROM proposed_chats WHERE owner IN (%s, %s)", (U1, U2))
         conn.execute("DELETE FROM proposed_chats WHERE link LIKE 'https://t.me/+catixMoodleTest%%'")
+        conn.execute("DELETE FROM handled_chat_links WHERE link LIKE 'https://t.me/+catixMoodleTest%%'")
 
 
 @pytest.fixture
@@ -259,7 +260,7 @@ def test_course_chat_links_are_recorded_once(client):
     def rows():
         with pg.connection() as conn:
             return conn.execute("SELECT link, owner, course FROM proposed_chats WHERE owner IN (%s, %s) "
-                                "OR link LIKE 'https://t.me/+catixMoodleTest%%'", (U1, U2)).fetchall()
+                                "OR link LIKE 'https://t.me/+catixMoodleTest%%' ORDER BY owner", (U1, U2)).fetchall()
 
     assert client.put("/users/my-moodle/overview", headers=A, json=overview()).status_code == 200
     assert client.put("/users/my-moodle/courses/1/content", headers=A, json=content).status_code == 200
@@ -267,4 +268,36 @@ def test_course_chat_links_are_recorded_once(client):
 
     assert client.put("/users/my-moodle/overview", headers=B, json=overview("b@innopolis.university")).status_code == 200
     assert client.put("/users/my-moodle/courses/1/content", headers=B, json=content).status_code == 200
-    assert rows() == [{"link": link, "owner": U1, "course": "Course one"}]
+    assert rows() == [{"link": link, "owner": U1, "course": "Course one"}, {"link": link, "owner": U2, "course": "Course one"}]
+
+
+def test_proposals_merge_finders_and_a_hidden_link_stays_hidden(client, monkeypatch):
+    from catix import moodle_chats
+
+    monkeypatch.setattr(moodle_chats, "connected_links", lambda: [])
+    monkeypatch.setattr(moodle_chats, "matches", lambda links: {})
+    link = "https://t.me/+catixMoodleTest" + "B" * 8
+    content = moodle_sync.MoodleCourseContentIn.model_validate({"sections": [{
+        "section_id": 1, "summary_html": f'<a href="{link}">chat</a>', "modules": []}]})
+    with pg.connection() as conn:
+        for uid, name, study in ((U1, "Course one", ["b26-cse-01"]), (U2, "Course two", ["B26-CSE-02", "B26-CSE-01"])):
+            conn.execute("INSERT INTO moodle_accounts (innohassle_id, moodle_user_id, study_groups) VALUES (%s, 1, %s) "
+                         "ON CONFLICT (innohassle_id) DO UPDATE SET study_groups = excluded.study_groups", (uid, study))
+            conn.execute("INSERT INTO moodle_courses (innohassle_id, course_id, fullname, shortname) VALUES (%s, 1, %s, %s) "
+                         "ON CONFLICT (innohassle_id, course_id) DO UPDATE SET fullname = excluded.fullname", (uid, name, name))
+    try:
+        assert moodle_chats.record_chats(U1, 1, content) == 1
+        assert moodle_chats.record_chats(U2, 1, content) == 1
+        total, items = moodle_chats.proposals(0, 200)
+        [item] = [i for i in items if i["link"] == link]
+        assert item["finders"] == 2 and item["platform"] == "telegram"
+        assert item["courses"] == ["Course one", "Course two"]
+        assert item["study_groups"] == ["B26-CSE-01", "B26-CSE-02"]
+
+        moodle_chats.dismiss(link)
+        assert link not in [i["link"] for i in moodle_chats.proposals(0, 200)[1]]
+        assert moodle_chats.record_chats("test-moodle-u3", 1, content) == 0
+        assert link not in [i["link"] for i in moodle_chats.proposals(0, 200)[1]]
+    finally:
+        with pg.connection() as conn:
+            conn.execute("DELETE FROM moodle_accounts WHERE innohassle_id IN (%s, %s)", (U1, U2))
