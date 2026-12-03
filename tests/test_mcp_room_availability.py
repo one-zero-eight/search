@@ -254,6 +254,30 @@ def test_rooms_follow_access_rules_without_permission_requests(room_api):
     assert not [r for r in room_api["requests"] if r.url.path.endswith("/can-book")]
 
 
+def test_restricted_rooms_show_their_windows_when_asked(room_api):
+    room_api["rooms"] = [
+        {"id": "r", "title": "Room", "access_level": "yellow"},
+        {"id": "staff", "access_level": "red"},
+        {"id": "staffbusy", "access_level": "red"},
+        {"id": "lec", "access_level": "yellow", "restrict_daytime": True},
+    ]
+    room_api["bookings"] = [{"room_id": "staffbusy", "start": DAY + "T10:00:00+03:00", "end": DAY + "T11:00:00+03:00"}]
+    data = invoke(arguments={**INTERVAL, "include_restricted": True}).data
+    assert [f["room_id"] for f in data["free"]] == ["r"]
+    assert {f["room_id"]: (f["reason"], f["windows"]) for f in data["restricted_free"]} == {
+        "lec": (NIGHT_ONLY, ["10:00-11:00"]), "staff": (STAFF_ONLY, ["10:00-11:00"])}
+    assert data["restricted_booked"] == ["staffbusy"]
+    assert data["not_bookable"] == {}
+    assert not [r for r in room_api["requests"] if r.url.path.endswith("/can-book")]
+
+
+def test_a_started_range_today_is_searched_from_the_next_quarter_hour(room_api):
+    day = "2026-11-09"
+    assert invoke(arguments={"day": day, "time_from": "09:15", "time_to": "16:00"}).data["range"] == "12:15-16:00"
+    data = invoke(arguments={"day": day, "time_from": "09:00", "time_to": "12:10"}).data
+    assert "already past" in data["error"]
+
+
 def test_a_short_gap_is_booked_unless_a_duration_fits(room_api):
     room_api["bookings"] = [
         {"room_id": "r", "start": DAY + "T18:00:00+03:00", "end": DAY + "T18:30:00+03:00"},

@@ -376,14 +376,15 @@ def _next_step(now: datetime) -> datetime:
 
 def _search_span(day: date | None, time_from: time | None, time_to: time | None, now: datetime) -> tuple[datetime, datetime]:
     """The searched range. Both times: the exact interval, like a booking (no day = the next such interval).
-    Otherwise a scan: no start = from now (today) or 08:00 (another day), no end = until midnight; a scan that has
+    Otherwise a scan: no start = from now (today) or 08:00 (another day), no end = until midnight. A range that has
     begun starts from the next quarter hour."""
     if time_from and time_to:
-        return _room_span(day or next_start(time_from, now), time_from, time_to)
-    day = day or now.date()
-    start = _at(day, time_from or (time(0) if day == now.date() else DAY_START))
-    end = _at(day, time_to) if time_to else _at(day + timedelta(days=1), time(0))
-    if start <= now < end:
+        start, end = _room_span(day or next_start(time_from, now), time_from, time_to)
+    else:
+        day = day or now.date()
+        start = _at(day, time_from or (time(0) if day == now.date() else DAY_START))
+        end = _at(day, time_to) if time_to else _at(day + timedelta(days=1), time(0))
+    if start <= now < end and _next_step(now) < end:
         start = _next_step(now)
     return start, end
 
@@ -560,11 +561,11 @@ def account_get_my_profile(
     return result
 
 
-@tool(**metadata(usage="Free rooms the asker may book, for a range. day, time_from, time_to are optional: pass only what the user said. No end: until midnight; no start: from now (today) or 08:00 (another day); a start already past today: from now. tonight/вечером: time_from 18:00; утром: 08:00-12:00; днём: 12:00-18:00. Both times: that exact interval (an end before the start ends the next day). duration_minutes only for a length the user named. free lists rooms with their windows (no booking then, at least min_minutes); booked = no such window; not_bookable = by its reason. A booking must fit in one window and is made only with book_room when the user asks to book; Room Booking checks the asker's rights then (students: at most 3 hours). Data may be cached; nothing is reserved."))
+@tool(**metadata(usage="Free rooms the asker may book, for a range. day, time_from, time_to are optional: pass only what the user said. No end: until midnight; no start: from now (today) or 08:00 (another day); a start already past today (also with both times): from now, and range shows what was searched. tonight/вечером: time_from 18:00; утром: 08:00-12:00; днём: 12:00-18:00. Both times: that exact interval (an end before the start ends the next day). duration_minutes only for a length the user named. free lists rooms with their windows (no booking then, at least min_minutes); booked = no such window; not_bookable = by its reason. include_restricted: true only for a room for an employee (a professor, staff) or when red/staff rooms are asked about: rooms the asker cannot book (red = employees, special without access, lecture rooms on weekdays 08:00-19:00) then come in restricted_free (windows, reason) or restricted_booked instead of not_bookable; never offer to book them for the asker. A booking must fit in one window and is made only with book_room when the user asks to book; Room Booking checks the asker's rights then (students: at most 3 hours). Data may be cached; nothing is reserved."))
 @result_boundary()
 def rooms_get_free_rooms(
     time_from: ClockTime | None = None, time_to: ClockTime | None = None, day: date | None = None,
-    duration_minutes: Annotated[int | None, Field(ge=15, le=720)] = None,
+    duration_minutes: Annotated[int | None, Field(ge=15, le=720)] = None, include_restricted: bool = False,
     *, token: str = Depends(require_innohassle),
 ) -> dict:
     """Room booking availability: which rooms are free to book, and their free time, in a range (an evening, a day, an exact interval).
@@ -591,34 +592,42 @@ def rooms_get_free_rooms(
         access = innohassle.my_access_rooms(token)
     except (innohassle.ServiceError, httpx.HTTPError, ValueError):
         access = set()
-        extra["not_read"] = "Special-access rooms (309A, 108, ...) could not be checked; they are not listed."
-    free, minutes, booked = [], {}, []
+        extra["not_read"] = "The asker's special-access rooms (309A, 108, ...) could not be read; they count as staff or special access only."
+    free, restricted, minutes, booked, restricted_booked = [], [], {}, [], []
     not_bookable: dict[str, list[str]] = {STAFF_ONLY: [], NIGHT_ONLY: []}
     for room in rooms:
         rid = room["id"]
-        if rid not in access and room.get("access_level") != "yellow":
+        staff = rid not in access and room.get("access_level") != "yellow"
+        if staff and not include_restricted:
             not_bookable[STAFF_ONLY].append(rid)
             continue
         taken = busy.get(rid, [])
-        if not any(b - a >= need for a, b in _gaps(taken, start, end)):
-            booked.append(rid)
+        open_ = [(a, b) for a, b in _gaps(taken, start, end) if b - a >= need]
+        if not open_:
+            (restricted_booked if staff else booked).append(rid)
             continue
-        night = room.get("restrict_daytime") is True and rid not in access
-        windows = [(a, b) for a, b in _gaps(taken + _workdays(start, end) if night else taken, start, end) if b - a >= need]
-        if not windows:
+        night = not staff and room.get("restrict_daytime") is True and rid not in access
+        windows = [(a, b) for a, b in _gaps(taken + _workdays(start, end), start, end) if b - a >= need] if night else open_
+        if not staff and not windows and not include_restricted:
             not_bookable[NIGHT_ONLY].append(rid)
             continue
+        listed, windows = (restricted, open_) if staff or not windows else (free, windows)
         minutes[rid] = sum((b - a for a, b in windows), timedelta()) // timedelta(minutes=1)
         item = {"room_id": rid, "title": room.get("title"), "capacity": room.get("capacity"),
-                "night_only": "only 19:00-08:00 and at weekends" if night else None}
-        free.append({**{k: v for k, v in item.items() if v}, "windows": [f"{a:%H:%M}-{b:%H:%M}" for a, b in windows],
-                     "whole_range": windows == [(start, end)]})
+                "night_only": "only 19:00-08:00 and at weekends" if night and listed is free else None,
+                "reason": (STAFF_ONLY if staff else NIGHT_ONLY) if listed is restricted else None}
+        listed.append({**{k: v for k, v in item.items() if v}, "windows": [f"{a:%H:%M}-{b:%H:%M}" for a, b in windows],
+                       "whole_range": windows == [(start, end)]})
     free.sort(key=lambda r: (-minutes[r["room_id"]], r["room_id"]))
+    restricted.sort(key=lambda r: (-minutes[r["room_id"]], r["room_id"]))
     return {
         "date": start.strftime("%Y-%m-%d %a"), "range": f"{start:%H:%M}-{end:%H:%M}",
         "min_minutes": need // timedelta(minutes=1),
         "free": free, "booked": sorted(booked),
-        "not_bookable": {reason: sorted(ids) for reason, ids in not_bookable.items() if ids}, **extra,
+        "not_bookable": {reason: sorted(ids) for reason, ids in not_bookable.items() if ids},
+        **({"restricted_free": restricted, "restricted_booked": sorted(restricted_booked),
+            "restricted_note": "restricted_free and restricted_booked: rooms the asker cannot book (staff/special access, or a lecture room by day), judged by bookings only. Neither the asker nor book_room can book them; someone with that access books them in Room Booking, which checks their rights."}
+           if include_restricted else {}), **extra,
         "checked_at": now.isoformat(), "timezone": str(settings.tz),
         "note": "Occupancy may be cached Outlook data and access is judged from the room list; nothing is reserved "
                 "and Room Booking rechecks rights and occupancy when booking.",

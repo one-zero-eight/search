@@ -79,6 +79,9 @@ def _choose(found: Any, values: dict, room: str | None) -> tuple[dict, dict]:
     if not isinstance(found, dict) or "error" in found or not isinstance(found.get("free"), list):
         error = found.get("error") if isinstance(found, dict) else None
         raise _Stop({"done": False, "error": error or "Free rooms could not be checked; nothing was booked."})
+    asked = f"{values['time_from']}-{values['time_to']}"
+    if found.get("range") != asked:
+        raise _Stop({"done": False, "error": f"Free rooms were checked for {found.get('range')}, not {asked}: its start has passed; nothing was booked."})
     free = [r for r in found["free"] if isinstance(r, dict) and isinstance(r.get("room_id"), str)
             and r.get("whole_range") is True]
     ids = [r["room_id"] for r in free]

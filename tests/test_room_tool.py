@@ -28,7 +28,7 @@ def mcp(monkeypatch):
     def request(method, payload, token=None, **credentials):
         sent.append((payload["name"], payload["arguments"]))
         if payload["name"] == "rooms_get_free_rooms":
-            return FREE
+            return {**FREE, "range": f"{payload['arguments']['time_from']}-{payload['arguments']['time_to']}"}
         return {"done": True, "booked": {"room": payload["arguments"]["room_id"]}}
 
     monkeypatch.setattr(mcp_client, "request_sync", request)
@@ -95,3 +95,17 @@ def test_only_a_signed_in_site_user_can_book(mcp):
     agent, config = start({}, "room-anonymous", AgentContext())
     assert not agent.get_state(config).interrupts
     assert "error" in result(agent, config) and mcp == []
+
+
+def test_a_passed_start_stops_before_the_approval_card(monkeypatch):
+    names = []
+
+    def request(method, payload, token=None, **credentials):
+        names.append(payload["name"])
+        return {**FREE, "range": "12:15-16:00"}
+
+    monkeypatch.setattr(mcp_client, "request_sync", request)
+    agent, config = start({"day": "2026-11-09", "time_from": "09:15", "time_to": "16:00", "title": "Лекция"}, "room-past")
+    assert not agent.get_state(config).interrupts
+    assert "error" in result(agent, config)
+    assert names == ["rooms_get_free_rooms"]

@@ -51,11 +51,13 @@ def services(monkeypatch):
 
 
 EXACT = {"day": DAY, "time_from": "15:00", "time_to": "16:00"}
+STAFF = {"day": DAY, "time_from": "09:15", "time_to": "16:00", "include_restricted": True}
 
 
 @pytest.mark.model
 @pytest.mark.parametrize("case,question,expected", [
     ("exact_ru", "Найди свободную аудиторию завтра с 15:00 до 16:00.", EXACT),
+    ("staff_ru", "Помоги профессору найти свободную аудиторию завтра с 9:15 до 16:00.", {**STAFF}),
 ])
 def test_model_routes_free_rooms_without_agenda(monkeypatch, services, case, question, expected):
     services["agenda"] = {"error": "Synthetic personal agenda is unavailable", "code": "upstream_timeout"}
@@ -116,7 +118,7 @@ def test_model_routes_free_rooms_without_agenda(monkeypatch, services, case, que
         return {k: v for k, v in arguments.items() if not (k == "day" and v == "2026-11-09" and "day" not in expected)}
     assert all(normal(call["args"]["arguments"]) == expected for call in reads)
     assert not local_reads, "Room availability must not read AI Calendar"
-    assert answer.strip() and expected["time_from"] in answer
+    assert answer.strip() and expected["time_from"].lstrip("0") in answer
 
 
 @pytest.mark.model
