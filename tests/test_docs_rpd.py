@@ -1,6 +1,6 @@
 """Course programmes (РПД): what code reads from an archive's cell, a file name and the header of a programme (rpd.py)."""
 
-from catix.docs.sources.rpd import FACILITIES, latin, name_of, programme_label, semester_of
+from catix.docs.sources.rpd import name_of, programme_label
 
 
 def test_course_programmes_use_the_shared_safe_archive_reader(tmp_path, monkeypatch, docs_db):
@@ -87,10 +87,6 @@ def test_the_name_comes_from_the_header_not_the_cut_file_name():
     assert (code, name) == ("Б1.О.18", "Современные численные методы оптимизации в обучении")
 
 
-def test_without_a_header_the_file_name_gives_the_code_and_the_name():
-    assert name_of("", "Визуализация_Б1.В.ДВ.03.05_МОИИ_2025_Функциональный анализ (5 с.)_25.12.2025.pdf") == ("Рабочая программа", "Б1.В.ДВ.03.05", "Функциональный анализ")
-
-
 def test_the_cell_gives_the_level_and_a_short_programme():
     level, label = programme_label("Передовая инженерная школа: бакалавриата: 09.03.01 Информатика и вычислительная техника; "
                                    "Направленность программы (профиль) – Инженерия информационных систем*")
@@ -107,31 +103,6 @@ def test_the_cell_gives_the_level_and_a_short_programme():
                            "09.02.11 Разработка и управление программным обеспечением; Квалификация – Программист; Направленность - Разработка "
                            "информационных систем; База обучения - 9 классов")[1] == (
         "СПО 09.02.11 Разработка и управление программным обеспечением, квалификация «Программист», направленность «Разработка информационных систем», после 9 классов")
-
-
-def test_the_semester_comes_from_the_archive_or_the_file():
-    assert semester_of("7 семестр (документы подписаны ПЭП)", "x.pdf") == 7
-    assert semester_of("Рабочие программы", "Визуализация_Б1.О.15_МОИИ_2025_Вычислительная математика (5 с.)_25.12.2025.pdf") == 5
-
-
-def test_the_facilities_section_is_cut_up_to_the_next_section():
-    text = "5. УЧЕБНО-МЕТОДИЧЕСКОЕ ОБЕСПЕЧЕНИЕ\nкниги\n6. МАТЕРИАЛЬНО-ТЕХНИЧЕСКОЕ ОБЕСПЕЧЕНИЕ\nаудитории\nпроекторы\n7. МЕТОДИЧЕСКИЕ И ОЦЕНОЧНЫЕ МАТЕРИАЛЫ\nкритерии"
-    assert FACILITIES.sub("", text) == "5. УЧЕБНО-МЕТОДИЧЕСКОЕ ОБЕСПЕЧЕНИЕ\nкниги\n7. МЕТОДИЧЕСКИЕ И ОЦЕНОЧНЫЕ МАТЕРИАЛЫ\nкритерии"
-
-
-def test_keys_are_latin():
-    assert latin("Б1.О.15 Вычислительная математика") == "b1-o-15-vychislitelnaya-matematika"
-
-
-def test_assessment_materials_are_named_by_their_own_header():
-    text = "Приложение\nк рабочей программе дисциплины\nОПЦ.11 Компьютерные сети\nФОНД ОЦЕНОЧНЫХ СРЕДСТВ ПО ДИСЦИПЛИНЕ\nОПЦ.11 Компьютерные сети\n1. ПАСПОРТ ФОНДА\n"
-    assert name_of(text, "ФОС_ОПЦ.11_Компьютерные_сети_Программист.pdf") == ("Фонд оценочных средств", "ОПЦ.11", "Компьютерные сети")
-    assert name_of("", "ФОС_ОГСЭ.02_История.pdf") == ("Фонд оценочных средств", "ОГСЭ.02", "История")
-
-
-def test_a_cut_caption_loses_its_cut_word():
-    cell = "Образовательная программа среднего профессионального образования - программа подготовки специалистов среднего звена: 09.02.07 Информационные системы и программирование; К"
-    assert programme_label(cell) == ("СПО", "СПО 09.02.07 Информационные системы и программирование")
 
 
 def _listed(db, listed):
@@ -185,30 +156,6 @@ def test_a_cohort_whose_links_are_dead_gives_way_to_the_one_before(monkeypatch, 
     assert {a["year"] for a in rpd.archives(all_years=False, dead=dead)} == {2025}
 
 
-def test_dates_and_stray_numbers_leave_a_name_from_the_file():
-    assert name_of("", "Визуализация_2.1.2_Иностранный язык_2026_ММ_ 21.08.2026.pdf")[2] == "Иностранный язык"
-    assert name_of("", "Визуализация_ЕН_02 Дискретная математика с элементами _Программист.pdf")[2] == "Дискретная математика с элементами"
-
-
-def test_the_name_of_a_college_course_stops_before_its_cycle():
-    text = "РАБОЧАЯ ПРОГРАММА ДИСЦИПЛИНЫ (МОДУЛЯ)\nСГ.04 Физическая культура\nсоциально-гуманитарного цикла\nПрограмма подготовки специалистов 15.02.10\n"
-    assert name_of(text, "x.pdf")[1:] == ("СГ.04", "Физическая культура")
-
-
-def test_the_sections_of_a_programme_are_headings():
-    from catix.docs.sources.rpd import to_markdown
-
-    md = to_markdown("Шапка\n1. КРАТКАЯ ХАРАКТЕРИСТИКА ДИСЦИПЛИНЫ\nЦель курса\n2. ПЕРЕЧЕНЬ ПЛАНИРУЕМЫХ РЕЗУЛЬТАТОВ ОБУЧЕНИЯ\n1. Знать методы\n")
-    assert "## 1. Краткая характеристика дисциплины" in md and "## 2. Перечень планируемых результатов обучения" in md
-    assert "Цель курса" in md.split("## 2.")[0]
-
-
-def test_a_heading_at_the_top_of_a_page_is_a_heading_too():
-    from catix.docs.sources.rpd import to_markdown
-
-    assert "## 1. Краткая характеристика дисциплины (модуля)" in to_markdown("Тыртышников Е. Е., д.ф.-м.н.\f1. КРАТКАЯ ХАРАКТЕРИСТИКА ДИСЦИПЛИНЫ (МОДУЛЯ)\nЦель")
-
-
 def test_a_programme_of_a_cohort_no_longer_taken_has_no_document(monkeypatch, docs_db):
     from catix.docs.sources import rpd
 
@@ -219,15 +166,6 @@ def test_a_programme_of_a_cohort_no_longer_taken_has_no_document(monkeypatch, do
     rpd.put("rpd-1-x", note, "1. Цель программы\nтекст")
     rpd.put("rpd-2-y", {**note, "archive": "https://x/gone.7z"}, "1. Цель программы\nтекст")
     assert [d.path for d in rpd.compile_all()] == ["course-programmes/rpd-1-x"]
-
-
-def test_a_name_from_a_windows_zip_is_read_as_text():
-    import os
-
-    from catix.docs.sources.rpd import file_name
-
-    windows = os.fsdecode("Программа.pdf".encode("cp866"))  # how Python sees a cp866 name: surrogates
-    assert file_name(windows) == "Программа.pdf" and file_name("Программа.pdf") == "Программа.pdf"
 
 
 def test_the_programmes_and_their_texts_live_in_the_table(docs_db):

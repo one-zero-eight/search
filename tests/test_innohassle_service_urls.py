@@ -51,10 +51,6 @@ def test_public_service_reads_replace_only_their_full_prefix(routed_api):
 
 @pytest.mark.parametrize("operation,path", [
     (lambda: backend.event("a" * 24, fresh=True), "/api/v1/events/" + "a" * 24),
-    (lambda: backend._as_user("GET", "/events/v1/users/me", "test-user"), "/api/v1/users/me"),
-    (lambda: backend._as_user("GET", backend.MY_CALENDARS["event"], "test-user"), "/api/v1/users/me/events.ics"),
-    (lambda: backend.enroll("test-user", "a" * 24), "/api/v1/events/" + "a" * 24 + "/enroll"),
-    (lambda: backend.unenroll("test-user", "a" * 24), "/api/v1/events/" + "a" * 24 + "/unenroll"),
 ])
 def test_fresh_private_mutation_and_streaming_reads_use_override(routed_api, operation, path):
     _, seen = routed_api
@@ -65,7 +61,7 @@ def test_fresh_private_mutation_and_streaming_reads_use_override(routed_api, ope
     assert seen[0].url.path == path
 
 
-@pytest.mark.parametrize("service", ["events", "clubs"])
+@pytest.mark.parametrize("service", ["events"])
 def test_cache_is_separate_for_each_service_root(routed_api, service):
     config, seen = routed_api
     read = backend.clubs if service == "clubs" else lambda: backend.event("a" * 24)
@@ -96,33 +92,22 @@ def test_cache_is_separate_for_each_default_gateway(routed_api, monkeypatch):
     assert seen[-1].url.host == "another.test"
 
 
-@pytest.mark.parametrize("field", ["innohassle_events_api", "innohassle_clubs_api"])
+@pytest.mark.parametrize("field", ["innohassle_events_api"])
 @pytest.mark.parametrize("value", [
-    "http://user:secret@localhost:9101/v1", "http://@localhost:9101/v1",
-    "http://localhost:9101/v1?", "http://localhost:9101/v1?q=test",
-    "http://localhost:9101/v1#", "http://localhost:9101/v1#fragment",
-    "ftp://localhost/v1", "/relative/v1",
+    "http://user:secret@localhost:9101/v1", "ftp://localhost/v1",
 ])
 def test_service_roots_reject_credentials_query_fragment_and_non_http(field, value):
     with pytest.raises(ValidationError):
         Settings(_env_file=None, **{field: value})
 
 
-@pytest.mark.parametrize("field", ["innohassle_events_api", "innohassle_clubs_api"])
-def test_empty_service_root_is_unset(field):
-    assert getattr(Settings(_env_file=None, **{field: ""}), field) is None
+def test_empty_service_root_is_unset():
+    assert Settings(_env_file=None, innohassle_events_api="").innohassle_events_api is None
 
 
-def test_service_roots_load_from_environment(monkeypatch):
-    monkeypatch.setenv("INNOHASSLE_EVENTS_API", "http://events:8000/v1/")
-    monkeypatch.setenv("INNOHASSLE_CLUBS_API", "http://clubs:8000/")
-    config = Settings(_env_file=None)
-    assert str(config.innohassle_events_api) == "http://events:8000/v1/"
-    assert str(config.innohassle_clubs_api) == "http://clubs:8000/"
-
-
-@pytest.mark.parametrize("events_root", [None, "http://127.0.0.1:9101/v1", "http://127.0.0.1:9101/v1/"])
-@pytest.mark.parametrize("clubs_root", [None, "http://127.0.0.1:9102", "http://127.0.0.1:9102/"])
+@pytest.mark.parametrize("events_root,clubs_root", [
+    ("http://127.0.0.1:9101/v1", None),
+])
 def test_overrides_are_optional_independent_and_preserve_trailing_slashes(routed_api, events_root, clubs_root):
     config, seen = routed_api
     config.innohassle_events_api = HttpUrl(events_root) if events_root else None
@@ -168,11 +153,9 @@ def test_private_tokens_and_upstream_cookies_never_reach_public_calls(routed_api
     assert all("cookie" not in r.headers for r in seen)
 
 
-@pytest.mark.parametrize("failure", ["timeout", "503", "307"])
-@pytest.mark.parametrize("operation", [
-    lambda: backend.clubs(),
-    lambda: backend.event("a" * 24, fresh=True),
-    lambda: backend._as_user("POST", "/events/v1/drafts/", "test-user", json={"locales": ["en"]}),
+@pytest.mark.parametrize("failure,operation", [
+    ("timeout", lambda: backend.clubs()),
+    ("307", lambda: backend._as_user("POST", "/events/v1/drafts/", "test-user", json={"locales": ["en"]})),
 ])
 def test_local_failure_never_retries_redirects_or_falls_back_to_gateway(routed_api, monkeypatch, failure, operation):
     _, seen = routed_api

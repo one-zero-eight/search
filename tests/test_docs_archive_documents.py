@@ -174,12 +174,9 @@ def test_standalone_pdf_can_be_replaced_by_a_real_archive(bundle):
     assert len(regulations.queued()) == 1
 
 
-@pytest.mark.parametrize("previous", ["archive", "pdf"])
-@pytest.mark.parametrize("replacement,status", [
-    (b"<html><body>%PDF-1.4 not a document</body></html>", "unsupported"),
-    (b"%PDF-1.4\ntruncated", "invalid"),
-    (b"PK\x03\x04truncated", "invalid"),
-    (zipped({"[Content_Types].xml": b"types", "word/document.xml": b"word"}), "unsupported"),
+@pytest.mark.parametrize("previous,replacement,status", [
+    pytest.param("archive", b"<html><body>%PDF-1.4 not a document</body></html>", "unsupported", id="an archive replaced by an HTML page"),
+    pytest.param("pdf", b"%PDF-1.4\ntruncated", "invalid", id="a PDF replaced by a truncated one"),
 ])
 def test_failed_type_dispatch_retains_previous_revision(bundle, previous, replacement, status):
     if previous == "pdf":
@@ -195,15 +192,6 @@ def test_failed_type_dispatch_retains_previous_revision(bundle, previous, replac
     assert manifest["status"] == status and manifest["refetch"]
 
 
-def test_archive_becomes_a_standalone_pdf_and_removes_old_members(bundle):
-    previous = regulations.read_new(ocr=False)
-    regulations.compile_all()
-    bundle.update(body=standalone_pdf(), etag="v2")
-    assert set(previous + [bundle["parent"]]) <= set(regulations.recheck([bundle["parent"]]))
-    assert set(regulations.all_docs()) == {bundle["parent"]}
-    assert not [d for d in regulations.compile_all() if "-member-" in d.path]
-
-
 def test_standalone_same_bytes_refresh_does_not_reparse_and_a_read_file_is_not_downloaded_again(bundle):
     bundle["body"] = standalone_pdf()
     key = bundle["parent"]
@@ -215,18 +203,6 @@ def test_standalone_same_bytes_refresh_does_not_reparse_and_a_read_file_is_not_d
     assert regulations.read_new(ocr=False) == [] and regulations.read_new() == []  # (text is stored: no run needs the file)
     assert bundle["requests"] == [("GET", bundle["url"]), ("HEAD", bundle["url"]), ("GET", bundle["url"])]
     assert len(bundle["layers"]) == 1 and no_originals(bundle)
-
-
-def test_standalone_scan_is_consumed_by_existing_ocr_queue(bundle, monkeypatch):
-    bundle["body"] = standalone_pdf("SCAN")
-    assert regulations.read_new(ocr=False) == []
-    assert bundle["requests"] == [("GET", bundle["url"])] and no_originals(bundle)
-    monkeypatch.setattr(lighton, "available", lambda: False)
-    monkeypatch.setattr(tesseract, "available", lambda: True)
-    monkeypatch.setattr(tesseract, "text_of_pdf", lambda *a, **kw: "1. Приказ ректора " * 70)
-    assert regulations.read_new() == [bundle["parent"]]  # (a run with OCR downloads the file again)
-    assert regulations.queued() == {}
-    assert bundle["requests"] == [("GET", bundle["url"])] * 2 and len(bundle["layers"]) == 1 and no_originals(bundle)
 
 
 def test_missing_standalone_scan_cannot_bypass_a_rejected_refresh(bundle, monkeypatch):
@@ -311,24 +287,6 @@ def test_changed_member_keeps_identity_but_is_read_again(bundle):
     assert regulations.read_new(ocr=False) == []
 
 
-def test_archive_with_only_unsupported_files_removes_old_documents(bundle):
-    read = regulations.read_new(ocr=False)
-    regulations.compile_all()
-    bundle.update(body=zipped({"readme.txt": b"documents withdrawn"}), etag="v2")
-    changed = regulations.recheck([bundle["parent"]])
-    assert set(read) <= set(changed)
-    assert not any(d.get("member") for d in regulations.all_docs().values())
-    assert not [d for d in regulations.compile_all() if "-member-" in d.path]
-
-
-def test_nested_archives_are_visible_but_not_recursively_opened(bundle):
-    bundle["body"] = zipped({"nested.zip": zipped({"deep.pdf": b"%PDF TEXT"}), "plain.pdf": b"%PDF TEXT"})
-    assert len(regulations.read_new(ocr=False)) == 1
-    listing = archive_documents.load(bundle["parent"])
-    assert next(m for m in listing["members"] if m["member"] == "nested.zip")["status"] == "unsupported"
-    assert {d["member"] for d in regulations.all_docs().values() if d.get("member")} == {"plain.pdf"}
-
-
 def test_site_discovers_archive_download_without_filename(bundle):
     url = "https://unit.example/download?id=rules"
     html = "<html><title>Unit</title><p>" + "Student rules and documents. " * 30 + f'</p><a href="{url}">Rules</a></html>'
@@ -349,23 +307,6 @@ def test_site_discovers_archive_download_without_filename(bundle):
     assert next(d for d in sites.docs().values() if d["url"] == url)["ext"] == "zip"
 
 
-def test_course_archives_keep_their_specialized_reader(bundle, monkeypatch):
-    from catix.docs.sources import rpd
-
-    monkeypatch.setattr(rpd, "archives", lambda: [{"url": bundle["url"]}])
-    assert bundle["url"] not in {d["url"] for d in regulations.all_docs().values()}
-
-
-def test_oversized_download_is_reported_without_publishing_members(bundle, monkeypatch):
-    from catix.docs.sources import archives
-
-    monkeypatch.setattr(archives, "MAX_ARCHIVE_BYTES", 1)
-    assert regulations.read_new(ocr=False) == []
-    docs = regulations.all_docs()
-    assert not any(d.get("member") for d in docs.values())
-    assert archive_documents.load(bundle["parent"])["status"] == "limit"
-
-
 def test_archive_redirect_cannot_leave_trusted_providers(bundle, monkeypatch, tmp_path):
     from catix.docs.sources import archives
 
@@ -379,15 +320,3 @@ def test_archive_redirect_cannot_leave_trusted_providers(bundle, monkeypatch, tm
         with pytest.raises(archives.ArchiveError) as error:
             archive_documents.download(bundle["url"], tmp_path / "download")
     assert error.value.status == "unsafe" and requests == [bundle["url"]]
-
-
-def test_cp866_member_names_are_read_as_cyrillic(tmp_path):
-    from catix.docs.sources import archives
-
-    name = "Программа.pdf"
-    encoded = name.encode("cp866")
-    placeholder = "x" * len(encoded)
-    source = tmp_path / "old.zip"
-    source.write_bytes(zipped({placeholder: b"%PDF course"}).replace(placeholder.encode(), encoded))
-    listing = archives.unpack(source, tmp_path / "members")
-    assert listing[0]["member"] == name

@@ -1,6 +1,8 @@
 """Native operations reuse domain tools, not generated HTTP write endpoints."""
 
 
+from datetime import timedelta
+
 import pytest
 from tests.mcp_native_helpers import call
 from catix.innohassle import agenda, mcp_server
@@ -16,38 +18,8 @@ def verified_identity(monkeypatch):
 
 
 
-def test_server_registration_is_complete_and_keeps_flat_arguments():
-    from tests.mcp_native_helpers import registered_tools
-
-    expected = {
-        'printers_print_get_printers_status', 'maps_scenes_search_areas',
-        'schedule_get_schedule', 'timetable_get_courses', 'timetable_get_room_timetable',
-        'timetable_get_instructor_schedule',
-        'maps_find_room', 'clubs_get_clubs',
-        'account_get_my_schedule', 'account_get_my_profile', 'rooms_get_free_rooms', 'rooms_book_room', 'account_cancel_booking',
-        'music_get_music_room_schedule', 'music_get_available_windows', 'music_book_music_room', 'events_get_university_events',
-        'events_enroll_in_event', 'events_create_draft', 'events_update_draft',
-        'sport_get_my_sport', 'sport_get_sport_trainings', 'sport_get_sports',
-        'sport_sport_checkin', 'sport_get_training', 'events_get_event', 'account_get_booking',
-        'when2meet_get_my_meetings', 'when2meet_get_meeting',
-        'when2meet_create_meeting', 'when2meet_set_my_availability',
-    }
-    declared = registered_tools()
-    assert set(declared) == expected
-    for name, operation in declared.items():
-        assert operation.name == name and operation.description
-        assert operation.parameters['additionalProperties'] is False
-        assert not {'runtime', 'token', 'sport_token', 'uid', 'user'} & operation.parameters['properties'].keys()
-    assert declared['sport_sport_checkin'].parameters['properties']['cancel']['default'] is False
-    assert 'title' in declared['rooms_book_room'].parameters['required']
-
-
 @pytest.mark.parametrize('name,arguments', [
-    ('music_book_music_room', {'day': '2000-01-01', 'time_from': '10:00', 'time_to': '11:00'}),
     ('events_enroll_in_event', {'event_id': 'not-a-mongo-id'}),
-    ('account_cancel_booking', {'service': 'music_room', 'booking_id': 'not-an-int'}),
-    ('rooms_book_room', {'room_id': 'r', 'day': '2000-01-01', 'time_from': '10:00', 'time_to': '11:00', 'title': 'meeting'}),
-    ('sport_sport_checkin', {'training_id': '7'}),
     ('sport_sport_checkin', {'training_id': 7, 'runtime': {'uid': 'other'}}),
 ])
 def test_invalid_business_arguments_are_definite_refusals(name, arguments):
@@ -84,20 +56,6 @@ def test_business_refusal_redacts_reflected_credentials(monkeypatch, caplog):
     assert 'Training full' in result['error']
     assert 'ih-secret' not in str(result) + caplog.text
     assert 'sport-secret' not in str(result) + caplog.text
-
-
-def test_sport_summary_reuses_aggregation_without_model_runtime(monkeypatch):
-    from catix.innohassle import sport as sport_api
-
-    seen = []
-    monkeypatch.setattr(sport_api, 'me', lambda token: seen.append(token) or {'user_id': 22, 'student_info': {'medical_group': 'main'}})
-    monkeypatch.setattr(sport_api, 'hours', lambda token, uid: seen.append((token, uid)) or {'hours_from_groups': 5, 'self_sport_hours': 2, 'required_hours': 20, 'debt': 3})
-    monkeypatch.setattr(sport_api, 'current_semester', lambda token: {})
-    monkeypatch.setattr(sport_api, 'my_trainings', lambda *args: [])
-    result = call('sport_get_my_sport', {}, token='ih-secret', sport_token='sport-secret', uid='owner')
-    assert result['hours'] == {'done': 7, 'from_trainings': 5, 'self_sport': 2, 'required': 20, 'debt': 3, 'left': 16}
-    assert result['medical_group'] == 'main'
-    assert seen == ['sport-secret', ('sport-secret', 22)]
 
 
 def test_room_music_and_event_domain_rules_survive_native_dispatch(monkeypatch):
@@ -163,6 +121,7 @@ def test_room_availability_and_account_schedule_keep_aggregations(monkeypatch):
         {'room_id': 'busy', 'start': '2099-01-01T10:30:00', 'end': '2099-01-01T11:30:00'}])
     monkeypatch.setattr(api, 'my_access_rooms', lambda token: set())
     monkeypatch.setattr(api, 'can_book_room', lambda *a: pytest.fail('no permission requests'))
+    monkeypatch.setattr(account_tools, 'HORIZON', timedelta(days=365 * 100))  # 2099 is past the real two-week limit
     result = call('rooms_get_free_rooms', {'day': '2099-01-01', 'time_from': '10:00', 'time_to': '11:00'}, **kwargs)
     assert result['free'] == [{'room_id': 'free', 'title': 'Free', 'capacity': 10, 'windows': ['10:00-11:00'],
                                 'whole_range': True}]

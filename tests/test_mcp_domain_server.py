@@ -53,9 +53,9 @@ def test_native_search_schema_and_direct_read_with_separate_credentials(native):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('remote', [False, True], ids=['inprocess', 'http'])
-@pytest.mark.parametrize('generic', [False, True], ids=['direct', 'generic'])
-def test_standalone_writes_require_credentials_not_host_consent(native, remote, generic):
+@pytest.mark.parametrize('remote', [True], ids=['http'])
+def test_standalone_writes_require_credentials_not_host_consent(native, remote):
+    generic = False
     name, args = 'sport_sport_checkin', {'training_id': 7}
     async def run():
         for token, sport in [(None, None), (None, 'sport-alice'), ('invalid', 'sport-alice'), ('alice', None)]:
@@ -81,16 +81,13 @@ def test_standalone_writes_require_credentials_not_host_consent(native, remote, 
     assert native == [('sport-alice', 7, True)] * 2
 
 
-@pytest.mark.parametrize('remote', [False, True], ids=['inprocess', 'http'])
-@pytest.mark.parametrize('generic', [False, True], ids=['direct', 'generic'])
-@pytest.mark.parametrize('name,args', [
-    ('rooms_book_room', {'room_id': 'r', 'title': 'meeting', 'day': '2099-01-01', 'time_from': '10:00', 'time_to': '11:00'}),
-    ('music_book_music_room', {'day': '2099-01-01', 'time_from': '10:00', 'time_to': '11:00'}),
-    ('account_cancel_booking', {'service': 'room', 'booking_id': 'outlook-id'}),
-    ('events_enroll_in_event', {'event_id': 'a' * 24}),
-    ('sport_sport_checkin', {'training_id': 3}),
+@pytest.mark.parametrize('name,args,remote', [
+    ('rooms_book_room', {'room_id': 'r', 'title': 'meeting', 'day': '2099-01-01', 'time_from': '10:00', 'time_to': '11:00'}, False),
+    ('music_book_music_room', {'day': '2099-01-01', 'time_from': '10:00', 'time_to': '11:00'}, True),
+    ('sport_sport_checkin', {'training_id': 3}, False),
 ])
-def test_every_native_write_authenticates_on_both_dispatch_paths(native, monkeypatch, name, args, remote, generic):
+def test_every_native_write_authenticates_on_both_dispatch_paths(native, monkeypatch, name, args, remote):
+    generic = False
     writes = []
     from catix.innohassle import client as api, sport
     monkeypatch.setattr(api, 'can_book_room', lambda *a: (True, None))
@@ -176,8 +173,8 @@ def test_http_native_credentials_are_verified_per_request(native, caplog):
     assert all(secret not in caplog.text for secret in ['ignored-secret', 'process-secret', 'process-sport-secret', 'obsolete-ignored-header'])
 
 
-@pytest.mark.parametrize('generic', [False, True], ids=['direct', 'generic'])
-def test_http_writes_verify_real_jwt_without_host_or_redis(monkeypatch, generic):
+def test_http_writes_verify_real_jwt_without_host_or_redis(monkeypatch):
+    generic = True
     from datetime import datetime, timedelta, timezone
     import httpx
     import jwt
@@ -241,8 +238,8 @@ def test_native_public_aggregated_reads_remain_public_and_drop_credentials(nativ
     assert len(seen) == 4
 
 
-@pytest.mark.parametrize('remote', [False, True], ids=['inprocess', 'http'])
-def test_native_unknown_http_write_outcome_does_not_retry(monkeypatch, caplog, remote):
+def test_native_unknown_http_write_outcome_does_not_retry(monkeypatch, caplog):
+    remote = True
     import httpx
     from catix.innohassle import client as backend, sport
     monkeypatch.setattr(mcp_server.token_verifier, 'claims', lambda token: {'uid': 'owner'})

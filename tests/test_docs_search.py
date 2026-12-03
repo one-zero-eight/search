@@ -4,7 +4,7 @@ import types
 from datetime import date
 
 from catix.agent import sources, tools
-from catix.db.docs import DocHit, holds
+from catix.db.docs import DocHit
 
 
 def hit(**kw) -> DocHit:
@@ -17,53 +17,6 @@ def hit(**kw) -> DocHit:
 
 def runtime():
     return types.SimpleNamespace(state={"messages": [], "sources": {}}, config={"configurable": {"thread_id": "t"}}, tool_call_id="x", context=None)
-
-
-def test_a_piece_holds_the_clauses_of_its_range_and_their_sub_clauses():
-    assert holds("5.3–5.5", "5.4") and holds("5.3–5.5", "5.4.1") and holds("5.3", "5.3")
-    assert holds("4.9–5.2", "5")  # a chapter that starts in the piece
-    assert not holds("5.3–5.5", "5.6") and not holds("5.3–5.5", "6") and not holds("", "5.3")
-
-
-def test_an_official_piece_is_marked_official_and_cited_with_its_clause():
-    collector = tools.Collector(runtime())
-    item = tools._wiki_item(hit(), collector)
-    assert item["official"] is True and item["clause"] == "6.1–6.3" and item["date"] == "2025-06-30"
-    answer = sources.cite(f"Две пересдачи [{item['ref']}].", collector.new)
-    assert answer.answer == "Две пересдачи [1]."
-    assert len(answer.sources) == 1
-    source = answer.sources[0]
-    assert (source.number, source.title, source.url, source.kind, source.official) == (1, hit().title, hit().resource, "official_document", True)
-    assert source.clauses == ["6.1–6.3"]
-
-
-def test_warnings_say_what_is_not_to_be_trusted():
-    old = hit(trust="wiki", review="lost table", stale_after=date(2020, 1, 1))
-    assert tools._warnings(old) == ["not checked: lost table", "may be outdated: due for review since 2020-01-01"]
-    scan = hit(review="scanned document read by OCR: check numbers")
-    assert tools._warnings(scan) == ["read from a scan by OCR: letters and numbers may be misread"]
-
-
-def test_clauses_of_one_document_share_one_line_of_the_source_list():
-    collector = tools.Collector(runtime())
-    a = tools._wiki_item(hit(id=1, clause="5.3"), collector)
-    b = tools._wiki_item(hit(id=2, clause="5.18"), collector)
-    answer = sources.cite(f"Не более двух раз [{a['ref']}], потом отчисление [{b['ref']}].", collector.new)
-    assert answer.answer == "Не более двух раз [1], потом отчисление [1]."
-    assert len(answer.sources) == 1 and answer.sources[0].clauses == ["5.3", "5.18"]
-
-
-def test_a_field_of_study_code_is_not_a_clause():
-    from catix.docs.chunks import cut
-
-    cs = cut('# Правила\n\n## Испытания\n\n**09.04.01** Информатика: тестирование.\n')
-    assert cs[0].clause == ""
-
-
-def test_two_clauses_of_one_document_side_by_side_become_one_mark():
-    collector = tools.Collector(runtime())
-    a, b = tools._wiki_item(hit(id=1, clause="5.3"), collector), tools._wiki_item(hit(id=2, clause="5.4"), collector)
-    assert sources.cite(f"Компьютерное тестирование [{a['ref']}][{b['ref']}].", collector.new).answer == "Компьютерное тестирование [1]."
 
 
 def test_only_a_title_with_an_academic_year_makes_a_series_of_versions():

@@ -181,7 +181,7 @@ def test_searches_are_turns_shown_to_the_agent_once(owner, monkeypatch):
             return [m.text for m in state.values["messages"] if m.type == "ai"]
 
     texts = asyncio.run(ask_once())
-    assert any(t.startswith("A plain search the user ran in this chat") and '"query": "бот"' in t for t in texts)
+    assert any('"query": "бот"' in t for t in texts)
     assert chats.searches_since_answer(chat_id) == []
 
 

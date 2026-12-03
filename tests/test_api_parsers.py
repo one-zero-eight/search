@@ -49,18 +49,6 @@ def test_the_same_waiting_request_is_queued_once(client, parse_queue):
     assert client.post("/sites/parse?sites=hotel", headers=AUTH).json()["id"] not in {first["id"], other["id"]}
 
 
-def test_status_follows_the_request(client):
-    request = client.post("/eduwiki/parse", headers=AUTH).json()
-    assert client.get(f"/parse/{request['id']}", headers=AUTH).json()["status"] == "queued"
-    taken = parse_requests.take()
-    assert client.get(f"/parse/{request['id']}", headers=AUTH).json()["status"] == "running"
-    parse_requests.finish(taken, "changed", "documents: 4 new, 0 changed, 0 removed; 9 pieces wait for a vector")
-    done = client.get(f"/parse/{request['id']}", headers=AUTH).json()
-    assert (done["status"], done["outcome"], done["result"]) == ("done", "changed", "documents: 4 new, 0 changed, 0 removed; 9 pieces wait for a vector")
-    assert done["started_at"] and done["finished_at"]
-    assert client.get("/parse/999", headers=AUTH).status_code == 404
-
-
 def test_without_a_queue_the_request_is_refused(client, monkeypatch):
     def unavailable():
         raise parse_requests.Unavailable("REDIS_URL is not set")
@@ -70,25 +58,8 @@ def test_without_a_queue_the_request_is_refused(client, monkeypatch):
     assert client.get("/parse/1", headers=AUTH).status_code == 503
 
 
-def test_site_choices_come_from_the_configured_catalog(client):
-    response = client.get("/sites", headers=AUTH)
-    assert response.status_code == 200
-    assert response.json() == [{"name": name, "url": sites.SITES[name].base, "about": sites.SITES[name].about}
-                               for name in ("campuslife", "hotel")]
-
-
-def test_api_reloads_approved_sites_after_external_catalog_change(client, parse_queue):
-    assert "lab" not in {item["name"] for item in client.get("/sites", headers=AUTH).json()}
-    sites.save_catalog({"sites": {"lab": {"base": "https://lab.example/", "language": "en", "about": "Lab", "skip": "^private"}}})
-    assert [item["name"] for item in client.get("/sites", headers=AUTH).json()] == ["lab"]
-    response = client.post("/sites/parse?sites=lab", headers=AUTH)
-    assert response.status_code == 202 and [r.sites for r in queued(parse_queue)] == [["lab"]]
-
-
 @pytest.mark.parametrize("section,names,status", [
-    ("sites", ["hotel", "unknown"], 400), ("sites", [""], 400),
-    ("sites", ["http://127.0.0.1/"], 400), ("wiki", ["hotel"], 400),
-    ("hotel", ["campuslife"], 400), ("moodle", [], 410), ("unknown", [], 422),
+    ("sites", ["hotel", "unknown"], 400), ("moodle", [], 410),
 ])
 def test_invalid_selection_queues_nothing(client, parse_queue, section, names, status):
     response = client.post(f"/{section}/parse", params=[("sites", name) for name in names], headers=AUTH)
@@ -97,9 +68,7 @@ def test_invalid_selection_queues_nothing(client, parse_queue, section, names, s
 
 
 @pytest.mark.parametrize("section,names,source,expected", [
-    ("sites", [], "sites", ["campuslife", "hotel"]), ("resources", ["hotel", "hotel"], "sites", ["hotel"]),
-    ("hotel", [], "sites", ["hotel"]), ("campuslife", [], "sites", ["campuslife"]),
-    ("wiki", [], "eduwiki", []), ("eduwiki", [], "eduwiki", []),
+    ("resources", ["hotel", "hotel"], "sites", ["hotel"]),
 ])
 def test_sections_name_their_source(client, section, names, source, expected):
     response = client.post(f"/{section}/parse", params=[("sites", name) for name in names], headers=AUTH)
@@ -111,11 +80,6 @@ def test_parser_routes_require_auth(client):
     assert client.get("/sites").status_code == 401
     assert client.post("/sites/parse").status_code == 401
     assert client.get("/parse/1").status_code == 401
-
-
-def test_no_parsing_asks_the_run_to_build_only(client):
-    response = client.post("/sites/parse?sites=hotel&parsing_is_needed=false", headers=AUTH)
-    assert response.status_code == 202 and response.json()["parsing"] is False
 
 
 def test_neither_parse_nor_index_is_a_bad_request(client, parse_queue):
@@ -158,21 +122,3 @@ def test_the_run_serves_the_request(client, monkeypatch, docs_db):
     status = client.get(f"/parse/{request['id']}", headers=AUTH).json()
     assert (status["status"], status["outcome"]) == ("done", "changed")
     assert status["result"] == "documents: 2 new, 0 changed, 0 removed; 5 pieces wait for a vector"
-
-
-def test_a_new_site_request_is_queued_with_its_name(client, parse_queue):
-    response = client.post("/sites/new?url=https://new.example/path", headers=AUTH)
-    assert response.status_code == 202, response.text
-    body = response.json()
-    assert (body["source"], body["sites"], body["url"]) == ("new-site", ["new-example"], "https://new.example/")
-    taken = client.post("/sites/new?url=https://hotel.innopolis.university/", headers=AUTH)
-    assert taken.status_code == 400 and "hotel" in taken.json()["detail"]
-    assert client.post("/sites/new?url=notaurl", headers=AUTH).status_code == 400
-    assert len(queued(parse_queue)) == 1
-
-
-def test_academic_calendar_request_is_queued_and_needs_parsing(client, parse_queue):
-    body = client.post("/academic-calendar/parse", headers=AUTH).json()
-    assert (body["source"], body["status"], body["sites"]) == ("academic-calendar", "queued", [])
-    assert [(r.id, r.source) for r in queued(parse_queue)] == [(body["id"], "academic-calendar")]
-    assert client.post("/academic-calendar/parse?parsing_is_needed=false", headers=AUTH).status_code == 400

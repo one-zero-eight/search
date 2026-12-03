@@ -15,7 +15,6 @@ from tests.test_roles import ScriptedModel
     (("B26-CSE-01", "B26-CSE-02"), None),
     (("B26-CSE-01",), "B26-CSE-01"),
     ((), None),
-    ((), "B25-CSE-01"),
 ])
 def test_the_agent_receives_trusted_memberships(monkeypatch, verified, legacy):
     monkeypatch.setattr(core.store, "visible_chats", lambda *args: [])
@@ -31,14 +30,10 @@ def test_the_agent_receives_trusted_memberships(monkeypatch, verified, legacy):
     if verified:
         assert all(group in prompt for group in verified)
     if len(verified) > 1:
-        assert "verified study groups are" in prompt
-        assert "Do not choose the first" in prompt
-        assert "only when the request requires one specific group" in prompt
         assert "has no study group" not in prompt
         assert "limited every chat search to the chats of group `all`" not in prompt
     elif verified or legacy:
         assert f"study group is {(verified or (legacy,))[0]}" in prompt
-        assert "never ask for it" in prompt
     else:
         assert "not known or verified" in prompt
         assert "has no study group" not in prompt

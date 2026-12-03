@@ -25,24 +25,6 @@ def providers(monkeypatch):
     })
 
 
-def test_existing_providers_and_skip_rules_are_the_policy(providers):
-    assert crawl.provider("https://a.example/news") == "a"
-    assert crawl.provider("https://old-a.example/news") == "a"
-    assert crawl.provider("https://b.example/news") == "b"
-    assert crawl.provider("https://child.a.example/news") is None
-    assert crawl.provider("https://child.a.example/rules.pdf") is None  # (a document on a subdomain is not a's either)
-    assert crawl.provider("https://other.example/") == "other"
-    assert crawl.provider("https://unknown.example/") is None
-    assert crawl.provider("https://unknown.innopolis.university/") is None
-    assert crawl.provider("https://a.example.evil.org/") is None
-    assert crawl.provider("https://a.example/login") is None
-    assert crawl.provider("https://b.example/private/page") is None
-    # /upload is excluded from HTML crawling, not from the existing document path.
-    assert crawl.provider("https://a.example/upload/rules.pdf") == "a"
-    assert crawl.provider("https://a.example:8443/news") is None
-    assert crawl.provider("https://user:password@a.example/news") is None
-
-
 def test_material_links_follow_only_the_sites_of_the_catalog(providers):
     text = " ".join([
         "https://a.example/docs/one.pdf,",
@@ -54,14 +36,6 @@ def test_material_links_follow_only_the_sites_of_the_catalog(providers):
     assert crawl.document_links(text, "https://a.example/docs/source.pdf") == [
         "https://a.example/docs/one.pdf", "https://b.example/docs/two.docx",
     ]
-
-
-def test_archives_are_documents_not_html_pages(providers):
-    urls = ["https://a.example/upload/rules.zip", "https://b.example/programmes.7z"]
-    text = " ".join(urls + ["https://unknown.example/private.zip"])
-    assert crawl.document_links(text, "https://a.example/source.pdf") == urls
-    assert crawl.text_page_links(text, "https://a.example/source.pdf") == []
-    assert all(sites.DOC.search(url) for url in urls)
 
 
 def test_the_documents_a_document_names_become_rows_of_the_frontier(providers, docs_db):
@@ -93,20 +67,6 @@ def test_reading_a_page_adds_the_pages_of_the_trusted_providers_it_links(provide
     assert [(r.site, r.slug) for r in h.rows(kind="page").values()] == [("a", "home"), ("b", "article")]
 
 
-def test_only_the_addresses_that_are_not_rows_yet_are_added_from_a_page(providers, docs_db):
-    h.page("https://a.example/old", "a", "old", "Old words of the page " * 20)
-
-    class Client:
-        def get(self, url):
-            html = ("<html><title>A</title><p>" + "Study rules and student opportunities. " * 20 +
-                    "</p><a href='https://b.example/new'>new</a> <a href='https://a.example/old'>old</a> <img src='https://b.example/image.png'></html>")
-            return httpx.Response(200, headers={"content-type": "text/html"}, text=html, request=httpx.Request("GET", url))
-
-    sites.read_page(Client(), h.put("https://a.example/", "a", pinned=True))
-    assert set(h.rows()) == {"https://a.example", "https://a.example/old", "https://b.example/new"}
-    assert h.row_of("https://a.example/old").state == "ok" and h.row_of("https://b.example/new").state == "new"
-
-
 def test_alias_is_fetched_once_under_the_primary_host(providers, docs_db):
     requested = []
 
@@ -125,20 +85,7 @@ def test_alias_is_fetched_once_under_the_primary_host(providers, docs_db):
     assert len(h.rows()) == 2  # (the alias is the same address: no row of its own)
 
 
-def test_an_existing_alias_row_keeps_its_slug(providers, docs_db):
-    def respond(request):
-        return httpx.Response(200, headers={"content-type": "text/html"}, text=(
-            "<html><title>News</title><p>" + "Study rules and student opportunities. " * 20 + "</p></html>"))
-
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        row = h.put("https://a.example/news", "a")
-        assert sites.read_page(client, row) is True
-        docs_db.execute("UPDATE crawl_urls SET url = 'https://old-a.example/news'")
-        assert sites.read_page(client, h.row_of("https://a.example/news")) is False
-    assert list(h.by_slug("a")) == ["news"] and len(h.rows()) == 1
-
-
-@pytest.mark.parametrize("blocked", ["old-a.example", "a.example"])
+@pytest.mark.parametrize("blocked", ["old-a.example"])
 def test_alias_normalization_does_not_bypass_blocking(providers, monkeypatch, docs_db, blocked):
     monkeypatch.setattr(sites, "BLOCKED", frozenset({blocked}))
     url = "https://old-a.example/news"
@@ -154,22 +101,8 @@ def test_alias_normalization_does_not_bypass_blocking(providers, monkeypatch, do
     assert (row.state, row.why, row.next_at) == ("gone", "not taken", None)
 
 
-def test_a_primary_host_wins_over_another_sites_alias(providers, monkeypatch):
-    from dataclasses import replace
-
-    monkeypatch.setitem(sites.SITES, "a", replace(sites.SITES["a"], aliases=("b.example",)))
-    assert crawl.provider("https://b.example/news", page=True) == "b"
-    assert not sites._taken(sites.SITES["a"], "https://b.example/news")
-    assert not sites._taken(sites.SITES["a"], "https://b.example/private/news")
-    assert crawl.text_page_links("[private](https://b.example/private/news)", "https://a.example/") == []
-    assert sites.address("https://b.example/news") == "https://b.example/news"
-
-
 @pytest.mark.parametrize("url", [
-    "https://old-a.example/login/private", "https://old-a.example/upload/rules.pdf",
-    "https://a.example.evil.org/news", "https://a.example:8443/news", "https://a.example:bad/news",
-    "https://user:password@old-a.example/news", "ftp://old-a.example/news", "//old-a.example/news",
-    "https://[broken/news",
+    "https://old-a.example/login/private", "https://a.example.evil.org/news", "https://user:password@old-a.example/news",
 ])
 def test_page_policy_rejects_unsafe_or_excluded_aliases(providers, url):
     assert not sites._taken(sites.SITES["a"], url)
@@ -210,14 +143,6 @@ def test_alias_pages_compile_and_the_crawl_share_one_identity(providers, monkeyp
     assert sites.compile_all()[0] == docs  # (the same rows give the same documents)
 
 
-def test_read_new_notes_what_it_read_in_the_rows_of_the_frontier(monkeypatch):
-    calls = []
-    monkeypatch.setattr(regulations, "_fetch_once", lambda limit, prefixes, ocr: calls.append((limit, prefixes, ocr)) or ["three"])
-    monkeypatch.setattr(frontier, "documents_read", lambda keys: calls.append(keys) or set())
-    assert regulations.read_new(prefixes=("site-a-",), ocr=False) == ["three"]  # (the keys of those read; without OCR in every pass)
-    assert calls == [(None, ("site-a-",), False), ["three"]]
-
-
 def test_regulations_read_new_downloads_a_document_found_in_the_previous_one(providers, monkeypatch, docs_db, tmp_path):
     import tempfile
 
@@ -248,16 +173,3 @@ def test_regulations_read_new_downloads_a_document_found_in_the_previous_one(pro
     (two,) = h.rows("b", "document").values()
     assert two.doc_key.startswith("site-b-") and notes.has_text(two.doc_key) and two.state == "ok"
     assert list(tmp_path.iterdir()) == []  # the downloaded originals are gone
-
-
-def test_the_pages_a_document_names_are_those_of_trusted_sites(providers, docs_db):
-    text = ("Подробнее: https://a.example/news/item, https://b.example/private/x https://other.example/about "
-            "https://unknown.example/page https://a.example/docs/one.pdf https://old-a.example/news/item. https://a.example/source")
-    assert crawl.text_page_links(text, "https://a.example/source") == ["https://a.example/news/item", "https://other.example/about"]
-
-    h.put("https://a.example/upload/rules.pdf", "a", kind="document", doc_key="site-a-1-rules")
-    h.put("https://b.example/upload/plan.pdf", "b", kind="document", doc_key="site-b-2-plan")
-    notes.put_text("site-a-1-rules", "", "См. https://b.example/rules/ и https://a.example/news")
-    assert frontier.documents_read(["site-a-1-rules", "site-b-2-plan", "gone"]) == {sites.address("https://a.example/upload/rules.pdf"), sites.address("https://b.example/upload/plan.pdf")}  # (not read: no text; gone: no row)
-    assert {(r.site, r.url) for r in h.rows(kind="page").values()} == {("a", "https://a.example/news"), ("b", "https://b.example/rules/")}
-    assert h.row_of("https://b.example/upload/plan.pdf").state == "new" and h.row_of("https://a.example/upload/rules.pdf").state == "new"

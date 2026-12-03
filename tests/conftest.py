@@ -179,6 +179,14 @@ def pytest_configure(config):
     config.addinivalue_line("markers", "model: the test calls the model server directly")
 
 
+def pytest_collection_modifyitems(config, items):
+    """A test that asks for the agent or the judge needs the model server, like one with the `model` marker: give it the
+    marker, so `-m model` / `-m "not model"` split the suite whatever the test declares."""
+    for item in items:
+        if MODEL_FIXTURES & set(item.fixturenames):
+            item.add_marker(pytest.mark.model)
+
+
 FAILED_TRACES: dict[str, list[str]] = {}  # test id -> the Phoenix links of the questions it asked
 _project_id: str | None = None
 

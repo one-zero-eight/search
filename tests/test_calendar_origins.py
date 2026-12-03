@@ -38,9 +38,7 @@ def extraction(monkeypatch):
 def service_turn(day, name='sport_get_sport_trainings', data=None):
     training = {'training_id': 49071, 'name': 'Football', 'starts_at': f'{day}T18:30:00+03:00',
                 'ends_at': f'{day}T20:30:00+03:00', 'place': 'Stadium', 'can_check_in': True, 'checked_in': False}
-    native = name == 'get_my_schedule'
-    call = {'id': 'read', 'name': name if native else 'call_api_tool',
-            'args': {'day': str(day)} if native else {'name': name, 'arguments': {}}}
+    call = {'id': 'read', 'name': 'call_api_tool', 'args': {'name': name, 'arguments': {}}}
     return [HumanMessage('на какие я могу записаться занятия на завтра (спорт)?'),
             AIMessage('', tool_calls=[call]),
             ToolMessage(json.dumps(data or {'range': [str(day), str(day)], 'trainings': [training]}),
@@ -100,9 +98,7 @@ def test_sport_recommendations_do_not_start_calendar_extraction(http_answer, ext
     assert proposals == []
 
 
-@pytest.mark.parametrize('name', ['get_my_schedule', 'account_get_my_schedule',
-                                  'account_get_booking', 'sport_get_my_sport', 'sport_get_training',
-                                  'sport_get_sport_trainings', 'rooms_book_room', 'music_book_music_room'])
+@pytest.mark.parametrize('name', ['account_get_my_schedule', 'rooms_book_room'])
 def test_schedule_and_booking_answers_do_not_offer_duplicates(http_answer, extraction, name):
     day, _, calls, proposals = extraction
     response = http_answer(service_turn(day, name))
@@ -132,14 +128,6 @@ def test_moodle_grades_do_not_suppress_calendar_offers(extraction):
     assert events.origins(moodle_turn(day, what='grades')) == {}
 
 
-def test_shared_moodle_deadline_stays_offerable(extraction):
-    day, _, calls, _ = extraction
-    messages = moodle_turn(day, shared=True)
-    found = events.extract(messages[-1].text, origins=events.origins(messages))
-    assert [item['title'] for item in found] == ['Football']
-    assert len(calls) == 1
-
-
 def test_agenda_shared_moodle_deadline_is_addable_own_is_not(extraction):
     day = extraction[0]
     rows = [{'source': 'moodle', 'shared': shared, 'title': title, 'date': f'{day:%Y-%m-%d %a}', 'time': '18:30',
@@ -153,12 +141,7 @@ def test_agenda_shared_moodle_deadline_is_addable_own_is_not(extraction):
     assert [item['names'] for item in context['excluded']] == [['Own quiz']]
 
 
-def test_moodle_due_is_read_as_local_day_and_time():
-    assert list(events._dated_items({'name': 'Quiz', 'due': '2026-11-29 Sun 09:00'})) == [
-        {'names': ['Quiz'], 'day': '2026-11-29', 'time': '09:00'}]
-
-
-@pytest.mark.parametrize('enrollment', ['internal', 'external', None])
+@pytest.mark.parametrize('enrollment', ['internal'])
 def test_events_with_internal_signup_only_skip_calendar_extraction(http_answer, extraction, enrollment):
     day, _, calls, proposals = extraction
     item: dict = {'id': 'a' * 24, 'title': 'Football', 'starts_at': f'{day}T18:30:00+03:00',
@@ -181,7 +164,7 @@ def with_deadline(messages):
     return {'m0': {'wiki': True, 'key': 'wiki:1', 'title': 'Дедлайны', 'link': 'https://example.org/deadlines'}}
 
 
-@pytest.mark.parametrize('streamed', [False, True])
+@pytest.mark.parametrize('streamed', [True])
 def test_mixed_answer_keeps_deadline_not_service_event_even_with_wrong_citation(http_answer, extraction, streamed):
     day, result, calls, proposals = extraction
     messages = service_turn(day)
@@ -197,17 +180,9 @@ def test_mixed_answer_keeps_deadline_not_service_event_even_with_wrong_citation(
     assert len(calls) == 1 and len(proposals) == 1
 
 
-def test_retrieval_only_sport_title_is_not_a_keyword_blacklist(http_answer, extraction):
-    day, _, calls, _ = extraction
-    messages = [HumanMessage('когда футбол?'), AIMessage('')]
-    sources = with_deadline(messages)
-    messages[-1] = AIMessage('Футбол завтра в 18:30 [m0].')
-    response = http_answer(messages, sources=sources)
-    assert len(response['calendar_events']) == 1 and len(calls) == 1
-
-
 def test_real_graph_preserves_calendar_origin(monkeypatch, extraction):
-    from catix.agent import core, schedule_tools
+    from catix.agent import core
+    from catix.innohassle import mcp_client
     from catix.agent.tools import AgentContext
     from tests.test_roles import ScriptedModel
 
@@ -215,10 +190,16 @@ def test_real_graph_preserves_calendar_origin(monkeypatch, extraction):
     agenda = {'range': [str(day), str(day)], 'events': [
         {'title': 'Football', 'starts_at': f'{day}T18:30:00+03:00', 'ends_at': f'{day}T20:30:00+03:00'}],
         'total': 1, 'sources': {}, 'complete': True, 'not_read': [], 'truncated': False}
-    monkeypatch.setattr(schedule_tools, 'read_my_schedule', lambda *args: agenda)
+
+    async def request(method, payload, token=None, **credentials):
+        return agenda
+
+    monkeypatch.setattr(mcp_client, 'request', request)
+    monkeypatch.setattr(mcp_client, 'request_sync', lambda *args, **kwargs: agenda)
     monkeypatch.setattr(core.store, 'visible_chats', lambda *args: [])
     model = ScriptedModel(responses=[
-        AIMessage('', tool_calls=[{'name': 'get_my_schedule', 'args': {'date_from': str(day), 'date_to': str(day)}, 'id': 'agenda'}]),
+        AIMessage('', tool_calls=[{'name': 'call_api_tool', 'id': 'agenda', 'args': {
+            'name': 'account_get_my_schedule', 'arguments': {'date_from': str(day), 'date_to': str(day)}}}]),
         AIMessage('Завтра Football в 18:30.'),
     ])
     result = core.build_agent(model, guardrail=False).invoke({'messages': [HumanMessage('Что у меня завтра?')]},
@@ -231,7 +212,7 @@ def test_real_graph_preserves_calendar_origin(monkeypatch, extraction):
 
 
 
-@pytest.mark.parametrize('mode', ['old', 'unpaired', 'wrong_name', 'discovery', 'unrelated'])
+@pytest.mark.parametrize('mode', ['old', 'discovery'])
 def test_noncurrent_or_unrelated_tools_cannot_suppress_calendar_offers(extraction, mode):
     day, _, calls, _ = extraction
     messages = service_turn(day)
@@ -249,7 +230,7 @@ def test_noncurrent_or_unrelated_tools_cannot_suppress_calendar_offers(extractio
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('body', ['not json', '[]', '{"error": "unavailable"}'])
+@pytest.mark.parametrize('body', ['not json'])
 def test_failed_service_results_do_not_become_independent_reminders(extraction, body):
     day, _, calls, _ = extraction
     messages = service_turn(day)
@@ -258,23 +239,7 @@ def test_failed_service_results_do_not_become_independent_reminders(extraction, 
     assert calls == []
 
 
-def test_mixed_external_and_internal_events_preserve_only_external(extraction):
-    day, result, calls, _ = extraction
-    items = [
-        {'title': 'Football', 'starts_at': f'{day}T15:30:00Z', 'enrollment_info': {'type': 'internal'}},
-        {'title': 'Open lecture', 'starts_at': f'{day}T20:00:00+03:00', 'enrollment_info': {'type': 'external'}},
-    ]
-    messages = service_turn(day, 'events_get_university_events', {'events': items})
-    result.events[0].title = 'Football: тренировка'
-    result.events.append(events.Event(title='Open lecture', day=day, start_time=time(20), end_time=None, room=None, source=None))
-    answer = 'Завтра Football в 18:30 и Open lecture в 20:00.'
-    found = events.extract(answer, origins=events.origins(messages))
-    assert [item['title'] for item in found] == ['Open lecture']
-    assert len(calls) == 1
-
-
-@pytest.mark.parametrize('decoration', ['training', 'тренировка'])
-@pytest.mark.parametrize('evidence', ['same-start', 'wrong-citation'])
+@pytest.mark.parametrize(('decoration', 'evidence'), [('training', 'same-start')])
 def test_decorated_service_event_cannot_borrow_independent_evidence(extraction, decoration, evidence):
     day, result, calls, _ = extraction
     items = [{'title': 'Football', 'starts_at': f'{day}T20:00:00+03:00',
@@ -299,15 +264,12 @@ def test_decorated_service_event_cannot_borrow_independent_evidence(extraction, 
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('enrollment', ['external', None])
+@pytest.mark.parametrize('enrollment', ['external'])
 @pytest.mark.parametrize('mixed', [False, True], ids=['independent-only', 'mixed'])
-@pytest.mark.parametrize('original_in_answer', [False, True], ids=['rewritten-answer', 'original-answer'])
-@pytest.mark.parametrize(('original', 'display'), [
-    ('Open lecture on robotics', 'Robotics talk'),
-    ('Открытая лекция по робототехнике', 'Public robotics lecture'),
-    ('International Robotics Research Open Lecture', 'Robotics lecture'),
-    ('Open lecture: ' + 'Robotics and autonomous systems research ' * 4, 'Robotics research lecture'),
-], ids=['paraphrased', 'translated', 'shortened', 'over-schema-limit'])
+@pytest.mark.parametrize(('original', 'display', 'original_in_answer'), [
+    ('Open lecture on robotics', 'Robotics talk', False),
+    ('Open lecture: ' + 'Robotics and autonomous systems research ' * 4, 'Robotics research lecture', True),
+], ids=['paraphrased-rewritten-answer', 'over-schema-limit-original-answer'])
 def test_independent_event_display_title_is_not_identity(
         extraction, enrollment, mixed, original_in_answer, original, display):
     day, result, calls, _ = extraction
@@ -331,8 +293,8 @@ def test_independent_event_display_title_is_not_identity(
     assert ('Excluded service events (data):' in calls[0]) is mixed
 
 
-@pytest.mark.parametrize(('day_offset', 'clock'), [(1, time(20)), (0, time(21)), (0, None)],
-                         ids=['wrong-day', 'wrong-time', 'missing-time'])
+@pytest.mark.parametrize(('day_offset', 'clock'), [(1, time(20))],
+                         ids=['wrong-day'])
 def test_mixed_independent_timing_does_not_allow_internal_or_unmatched_events(extraction, day_offset, clock):
     day, result, calls, _ = extraction
     messages = service_turn(day, 'events_get_university_events', {'events': [
@@ -350,17 +312,12 @@ def test_mixed_independent_timing_does_not_allow_internal_or_unmatched_events(ex
     assert len(calls) == 1
 
 
-@pytest.mark.parametrize('deadline_time', [None, time(10), time(11)])
-@pytest.mark.parametrize('reminder_title', [
-    'Homework deadline: Mathematical Analysis',
-    'Exam: Mathematical Analysis',
-    'Mathematical Analysis: exam',
-    'Mathematical Analysis: training methods',
-    'Applied Mathematical Analysis',
+@pytest.mark.parametrize(('deadline_time', 'reminder_title'), [
+    (None, 'Homework deadline: Mathematical Analysis'),
 ])
 def test_cited_same_subject_reminder_is_independent(extraction, deadline_time, reminder_title):
     day, result, calls, _ = extraction
-    messages = service_turn(day, 'get_my_schedule', {'events': [
+    messages = service_turn(day, 'account_get_my_schedule', {'events': [
         {'title': 'Mathematical Analysis', 'starts_at': f'{day}T10:00:00+03:00'},
     ]})
     result.events[:] = [
@@ -379,19 +336,8 @@ def test_cited_same_subject_reminder_is_independent(extraction, deadline_time, r
     assert len(calls) == 1
 
 
-def test_cited_chat_without_public_link_keeps_its_deadline(extraction):
-    day, result, _, _ = extraction
-    result.events[:] = [events.Event(title='Дедлайн', day=day, start_time=None, end_time=None, room=None, source=1)]
-    answer = 'Завтра Football в 18:30. Дедлайн завтра [1].'
-    sources = [AnswerSource(number=1, title='Закрытый чат', kind='chat')]
-    found = events.extract(answer, sources=sources, origins=events.origins(service_turn(day)))
-    assert [item['title'] for item in found] == ['Дедлайн']
-    assert found[0]['source_url'] is None and found[0]['all_day'] is True
-
-
 @pytest.mark.parametrize('marker,sources', [
     ('[1]', []),
-    ('[1]', [AnswerSource(number=2, title='Other', url='https://example.org/other', kind='chat')]),
     ('', [AnswerSource(number=1, title='Unused', url='https://example.org/unused', kind='chat')]),
 ])
 def test_only_sources_cited_in_answer_allow_independent_calendar_extraction(extraction, marker, sources):

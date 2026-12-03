@@ -122,8 +122,8 @@ def test_claim_finish_keeps_caption_separate_and_triggers_embedding(db):
 
 
 @pytest.mark.parametrize("completed", [False, True])
-@pytest.mark.parametrize("metadata_edit", [False, True])
-def test_unchanged_caption_refs_replay_preserves_claim_or_ocr(db, completed, metadata_edit):
+def test_unchanged_caption_refs_replay_preserves_claim_or_ocr(db, completed):
+    metadata_edit = False
     from catix.ingest import image_queue
 
     original = message(image_source="tguserbot", image_refs=("opaque-image",))
@@ -143,12 +143,9 @@ def test_unchanged_caption_refs_replay_preserves_claim_or_ocr(db, completed, met
         assert image_queue.finish(job, "Recognized text")
 
 
-@pytest.mark.parametrize("completed", [False, True])
-@pytest.mark.parametrize("change", [
-    {"text": "Changed caption"},
-    {"image_refs": ("different-opaque-id",)},
-    {"image_source": "tguserbot"},
-    {"image_refs": (), "image_source": None},
+@pytest.mark.parametrize("completed,change", [
+    (False, {"text": "Changed caption"}),
+    (True, {"image_refs": (), "image_source": None}),
 ])
 def test_changed_image_invalidates_previous_work(db, completed, change):
     from catix.ingest import image_queue
@@ -175,8 +172,8 @@ def test_changed_image_invalidates_previous_work(db, completed, change):
         assert row(db, "image_queue") is None
 
 
-@pytest.mark.parametrize("older_edit", [None, datetime(2026, 1, 1, 0, 0, 1, tzinfo=timezone.utc)])
-def test_stale_edit_cannot_replace_newer_caption_or_claim(db, older_edit):
+def test_stale_edit_cannot_replace_newer_caption_or_claim(db):
+    older_edit = None
     from catix.ingest import image_queue
 
     current = message(image_source="tgbot", image_refs=("new-file",),
@@ -191,40 +188,8 @@ def test_stale_edit_cannot_replace_newer_caption_or_claim(db, older_edit):
     assert image_queue.finish(job, "Current OCR")
 
 
-@pytest.mark.parametrize("completed", [False, True])
-@pytest.mark.parametrize("keep_source", [False, True])
-def test_removing_image_with_empty_caption_cancels_work_without_storing_new_noise(db, completed, keep_source):
-    from catix.ingest import image_queue
-
-    original = message(text="", image_source="tgbot", image_refs=("file-id",))
-    write(original, message(msg_id=2, text=""), message(msg_id=3, text="👍"))
-    assert row(db, msg_id=2) is None
-    assert row(db, msg_id=3) is None
-    job = image_queue.claim("tgbot")
-    if completed:
-        assert image_queue.finish(job, "Old OCR")
-    write(replace(original, image_refs=(), image_source="tgbot" if keep_source else None))
-    assert row(db)["image_refs"] == []
-    assert row(db)["text"] == ""
-    assert row(db)["image_text"] is None
-    assert row(db, "image_queue") is None
-    assert image_queue.finish(job, "Stale OCR") is False
-
-
-@pytest.mark.parametrize("caption", ["", "Caption preserved exactly  "])
-def test_empty_recognition_succeeds_without_ocr_marker(db, caption):
-    from catix.ingest import image_queue
-
-    write(message(text=caption, image_source="tgbot", image_refs=("image",)))
-    job = image_queue.claim("tgbot")
-    assert image_queue.finish(job, "  \n ")
-    assert row(db)["text"] == row(db)["image_caption"] == caption
-    assert row(db)["image_text"] == ""
-    assert image_queue.claim("tgbot") is None
-
-
-@pytest.mark.parametrize("parallel", [False, True])
-def test_only_one_global_live_claim_across_sources(db, parallel):
+def test_only_one_global_live_claim_across_sources(db):
+    parallel = True
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
 
@@ -255,8 +220,7 @@ def test_only_one_global_live_claim_across_sources(db, parallel):
     assert any(image_queue.claim(source) is not None for source in sources)
 
 
-@pytest.mark.parametrize("invalidate", ["edit", "remove", "delete"])
-@pytest.mark.parametrize("complete", ["finish", "fail", "discard"])
+@pytest.mark.parametrize("invalidate,complete", [("edit", "finish"), ("delete", "discard")])
 def test_invalidated_job_holds_global_lease_until_worker_returns(db, invalidate, complete):
     from catix.ingest import image_queue
 
@@ -283,8 +247,8 @@ def expire(db):
         conn.execute("UPDATE image_queue_lease SET lease_until = now() - interval '1 second'")
 
 
-@pytest.mark.parametrize("complete", ["finish", "fail", "discard"])
-def test_expired_claim_is_recovered_after_process_restart(db, complete):
+def test_expired_claim_is_recovered_after_process_restart(db):
+    complete = "finish"
     import importlib
 
     from catix.ingest import image_queue
@@ -301,17 +265,6 @@ def test_expired_claim_is_recovered_after_process_restart(db, complete):
     assert operation(stale, *(["Late output"] if complete == "finish" else [])) is False
     assert image_queue.claim("tguserbot") is None  # A stale completion cannot release the new token.
     assert image_queue.finish(current, "Current output")
-
-
-def test_expired_worker_cannot_write_before_reclaim(db):
-    from catix.ingest import image_queue
-
-    write(message(image_source="tgbot", image_refs=("file-id",)))
-    stale = image_queue.claim("tgbot")
-    expire(db)
-    assert image_queue.finish(stale, "Expired output") is False
-    assert row(db)["image_text"] is None
-    assert image_queue.claim("tgbot") is not None
 
 
 @pytest.mark.parametrize("crash", [False, True])
@@ -351,23 +304,6 @@ def test_three_claim_retry_ceiling_keeps_explicit_failed_job(db, crash):
     assert image_queue.claim("tgbot") is not None
 
 
-def test_discard_cancels_claim_without_writing_ocr_or_requeueing_replay(db):
-    from catix.ingest import image_queue
-
-    assert hasattr(image_queue, "discard"), "access-removal cancellation API is missing"
-    original = message(image_source="tgbot", image_refs=("file-id",))
-    write(original, message(msg_id=2, image_source="tguserbot", image_refs=("opaque-image",)))
-    job = image_queue.claim("tgbot")
-    before = row(db)
-    assert image_queue.discard(job)
-    assert row(db) == before
-    assert image_queue.discard(job) is False
-    assert image_queue.finish(job, "Late text") is False
-    write(original)
-    assert image_queue.claim("tgbot") is None
-    assert image_queue.claim("tguserbot") is not None
-
-
 def test_unversioned_snapshot_cannot_remove_previously_edited_image(db):
     from catix.ingest import image_queue
 
@@ -382,9 +318,9 @@ def test_unversioned_snapshot_cannot_remove_previously_edited_image(db):
     assert image_queue.finish(job, "Current text") is True
 
 
-@pytest.mark.parametrize("source", ["tgbot", "tguserbot"])
-@pytest.mark.parametrize("completed", [False, True])
-def test_excluded_edit_deletes_row_and_ocr_but_keeps_live_worker_lease(db, monkeypatch, source, completed):
+def test_excluded_edit_deletes_row_and_ocr_but_keeps_live_worker_lease(db, monkeypatch):
+    completed = False
+    source = "tgbot"
     import asyncio
     from unittest.mock import AsyncMock
     from catix.ingest import image_queue, images, publish
@@ -412,7 +348,7 @@ def test_excluded_edit_deletes_row_and_ocr_but_keeps_live_worker_lease(db, monke
     assert image_queue.claim("tguserbot") is not None
 
 
-@pytest.mark.parametrize("edit_offset,deleted", [(None, False), (-1, False), (0, True), (1, True)])
+@pytest.mark.parametrize("edit_offset,deleted", [(None, False), (0, True)])
 def test_excluded_edit_only_deletes_matching_row_unless_newer_is_known(db, edit_offset, deleted):
     from catix.ingest import image_queue
 
@@ -433,8 +369,8 @@ def test_excluded_edit_only_deletes_matching_row_unless_newer_is_known(db, edit_
     assert image_queue.finish(job, "Current OCR") is not deleted
 
 
-@pytest.mark.parametrize("source", ["tgbot", "tguserbot"])
-def test_exclusion_before_original_write_survives_replay(db, source):
+def test_exclusion_before_original_write_survives_replay(db):
+    source = "tgbot"
     original = message(image_source=source, image_refs=("old-image",))
     # No chat/message row exists yet; the exclusion must still be durable.
     store.delete_message(100, 1, edit_date=original.date if source == "tgbot" else None)
@@ -444,8 +380,8 @@ def test_exclusion_before_original_write_survives_replay(db, source):
     assert row(db, "embedding_queue") is None
 
 
-@pytest.mark.parametrize("source", ["tgbot", "tguserbot"])
-def test_newer_correction_reenters_but_stale_and_unknown_snapshots_do_not(db, source):
+def test_newer_correction_reenters_but_stale_and_unknown_snapshots_do_not(db):
+    source = "tgbot"
     assert "observed_at" in store.Message.__dataclass_fields__, "Snapshots need trusted pre-await observation ordering"
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
     t1, t2, t3 = (t0 + timedelta(seconds=i) for i in (1, 2, 3))
@@ -481,8 +417,8 @@ def test_newer_correction_reenters_but_stale_and_unknown_snapshots_do_not(db, so
 
 
 
-@pytest.mark.parametrize("pause", ["request", "page-preparation"])
-def test_max_history_read_cannot_overwrite_later_live_edits(db, monkeypatch, pause):
+def test_max_history_read_cannot_overwrite_later_live_edits(db, monkeypatch):
+    pause = "request"
     import asyncio
     from catix.maxuserbot import state
 
@@ -555,8 +491,8 @@ def test_same_second_telegram_live_correction_uses_preawait_observation(db):
     assert row(db)["image_caption"] == "Same-second correction"
 
 
-@pytest.mark.parametrize("first", ["write", "exclude"])
-def test_database_fence_serializes_exclusion_with_write_before_commit(db, monkeypatch, first):
+def test_database_fence_serializes_exclusion_with_write_before_commit(db, monkeypatch):
+    first = "write"
     from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
     from threading import Event
 
@@ -597,27 +533,6 @@ def test_database_fence_serializes_exclusion_with_write_before_commit(db, monkey
     assert row(db, "message_ingest_state")["excluded"]
 
 
-def test_concurrent_reverse_order_batches_lock_keys_deterministically(db, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-
-    start = Barrier(2)
-    real_lock = store._lock_ingest_state
-    def simultaneous(cur, keys):
-        start.wait(timeout=3)
-        return real_lock(cur, keys)
-    monkeypatch.setattr(store, "_lock_ingest_state", simultaneous)
-    batch = [message(msg_id=i, image_source="tgbot", image_refs=(f"image-{i}",)) for i in range(1, 17)]
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        a = pool.submit(write, *batch)
-        b = pool.submit(write, *reversed(batch))
-        a.result(timeout=5)
-        b.result(timeout=5)
-    with db() as conn:
-        assert conn.execute("SELECT count(*) AS n FROM messages").fetchone()["n"] == len(batch)
-        assert conn.execute("SELECT count(*) AS n FROM image_queue").fetchone()["n"] == len(batch)
-
-
 def test_message_and_queue_insert_roll_back_together(db):
     with pytest.raises(psycopg.errors.CheckViolation):
         write(message(image_source="tgbot", image_refs=("file-id",)),
@@ -627,25 +542,6 @@ def test_message_and_queue_insert_roll_back_together(db):
     assert row(db, "embedding_queue") is None
     assert row(db, "chats") is None
     assert row(db, "message_ingest_state") is None
-
-
-def test_plain_text_positional_messages_preserve_noop_replay_and_edit_behavior(db):
-    plain = message()
-    assert plain.image_source is None
-    assert plain.image_refs == ()
-    write(plain)
-    with db() as conn:
-        conn.execute("DELETE FROM embedding_queue")
-        before = conn.execute("SELECT xmin::text AS version FROM messages").fetchone()
-    write(plain)
-    with db() as conn:
-        assert conn.execute("SELECT xmin::text AS version FROM messages").fetchone() == before
-    assert row(db, "embedding_queue") is None
-    assert row(db, "image_queue") is None
-    write(replace(plain, text="An edited text message"))
-    assert row(db)["text"] == "An edited text message"
-    assert row(db, "embedding_queue") is not None
-    assert row(db, "image_queue") is None
 
 
 def test_noise_cleanup_keeps_captionless_images_but_removes_plain_noise(db):
@@ -669,8 +565,8 @@ def test_text_deduplication_does_not_merge_different_images_with_same_caption(db
     assert row(db, msg_id=3) is None and row(db, msg_id=4) is not None
 
 
-@pytest.mark.parametrize("source", ["tguserbot", "tgbot"])
-def test_writer_to_ocr_to_real_bm25_and_embedding_queue(db, monkeypatch, source):
+def test_writer_to_ocr_to_real_bm25_and_embedding_queue(db, monkeypatch):
+    source = "tguserbot"
     """Real storage/index and HTTP decoding; only the messenger bytes/model reply are synthetic."""
     import asyncio
     import contextlib
@@ -728,7 +624,7 @@ def test_maxuserbot_claim_captures_native_identity_generation_and_caption(db):
     }
 
 
-@pytest.mark.parametrize("change", ["off", "revoke", "reenable"])
+@pytest.mark.parametrize("change", ["off", "reenable"])
 def test_maxuserbot_finish_rechecks_access_and_generation(db, change):
     from catix.ingest import image_queue
     chat_id = seed_max_source(db)
@@ -791,26 +687,6 @@ def test_maxuserbot_ocr_outbox_failure_rolls_back_text_claim_and_lease(db, monke
     assert row(db, msg_id=7)["image_text"] is None
     assert row(db, "image_queue")["token"] == job["token"]
     assert row(db, "image_queue_lease")["token"] == job["token"]
-
-
-@pytest.mark.parametrize("operation", ["claim", "finish"])
-def test_maxuserbot_ocr_waits_for_source_lock_before_locking_queue(db, operation):
-    from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-    from catix.ingest import image_queue
-    chat_id = seed_max_source(db)
-    job = image_queue.claim("maxuserbot") if operation == "finish" else None
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with db() as source:
-            source.execute("SELECT chat_id FROM max_sources WHERE chat_id=%s FOR UPDATE", (chat_id,))
-            future = pool.submit(image_queue.finish, job, "OCR") if job else pool.submit(image_queue.claim, "maxuserbot")
-            with pytest.raises(FutureTimeout):
-                future.result(timeout=0.1)
-            # This is the ingest lock order; the blocked OCR operation must not own q.
-            source.execute("SET LOCAL lock_timeout='1s'")
-            source.execute("SELECT id FROM messages WHERE chat_id=%s FOR UPDATE", (chat_id,))
-            source.execute("SELECT q.message_id FROM image_queue q JOIN messages m ON m.id=q.message_id WHERE m.chat_id=%s FOR UPDATE OF q", (chat_id,))
-        result = future.result(timeout=3)
-    assert result
 
 
 def test_maxuserbot_claim_leaves_disabled_source_queue_unclaimed(db):

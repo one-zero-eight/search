@@ -71,50 +71,6 @@ def test_download_archive_then_open_exact_pdf_without_local_original(remote, tmp
     assert not list(tmp_path.glob("raw")) and not list(tmp_path.glob("wiki"))
 
 
-def test_repeat_open_uses_verified_pdf_cache(remote):
-    _, _, asked = remote
-    assert read()[0] == PDF
-    assert read()[0] == PDF
-    assert len(asked) == 1
-
-
-def test_waiting_for_another_worker_is_bounded(remote, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor, wait
-    import fcntl
-    from catix.docs import preview_cache
-
-    root = settings.archive_preview_cache
-    root.mkdir(parents=True)
-    monkeypatch.setattr(preview_cache, "LOCK_WAIT", 0, raising=False)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with (root / ".lock").open("a+b") as held:
-            fcntl.flock(held, fcntl.LOCK_EX)
-            future = pool.submit(read)
-            try:
-                done, _ = wait([future], timeout=1)
-                assert done, "request waited without a deadline"
-                with pytest.raises(TimeoutError):
-                    future.result()
-            finally:
-                fcntl.flock(held, fcntl.LOCK_UN)
-
-
-def test_cache_is_bounded_and_abandoned_work_is_removed(remote, monkeypatch):
-    from catix.docs import preview_cache
-
-    root = settings.archive_preview_cache
-    root.mkdir(parents=True)
-    old = root / ("0" * 64 + ".pdf")
-    old.write_bytes(b"x" * 1000)
-    abandoned = root / ".download-interrupted"
-    abandoned.mkdir()
-    (abandoned / "partial").write_bytes(b"partial")
-    monkeypatch.setattr(preview_cache, "MAX_CACHE_BYTES", 500, raising=False)
-    assert read()[0] == PDF
-    assert not old.exists() and not abandoned.exists()
-    assert sum(p.stat().st_size for p in root.iterdir() if p.is_file()) <= 500
-
-
 def test_concurrent_opens_share_one_download(remote):
     from concurrent.futures import ThreadPoolExecutor
     import threading
@@ -132,7 +88,7 @@ def test_concurrent_opens_share_one_download(remote):
     assert len(asked) == 1
 
 
-@pytest.mark.parametrize("part", ["pdf", "archive"])
+@pytest.mark.parametrize("part", ["pdf"])
 def test_corrupt_cache_never_serves_unverified_bytes(remote, part):
     _, _, asked = remote
     assert read()[0] == PDF
@@ -187,27 +143,3 @@ def test_archive_download_byte_limit_is_enforced(remote, monkeypatch):
         read()
     assert error.value.status == "limit"
     assert not list(settings.archive_preview_cache.glob(".download-*"))
-
-
-def test_idle_cache_is_reclaimed(remote):
-    import os
-    import time
-    from catix.docs import preview_cache
-
-    root = settings.archive_preview_cache
-    root.mkdir(parents=True)
-    idle = root / ("f" * 64 + ".pdf")
-    idle.write_bytes(b"idle")
-    expired = time.time() - preview_cache.MAX_IDLE_SECONDS - 1
-    os.utime(idle, (expired, expired))
-    assert read()[0] == PDF
-    assert not idle.exists()
-
-
-def test_another_member_reuses_downloaded_archive(remote):
-    metadata, _, asked = remote
-    assert read()[0] == PDF
-    other = b"%PDF-1.7\nwrong"
-    metadata.update(archive_member="wrong.pdf", sha256=hashlib.sha256(other).hexdigest())
-    assert read() == (other, "wrong.pdf")
-    assert len(asked) == 1

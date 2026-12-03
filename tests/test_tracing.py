@@ -107,11 +107,3 @@ def test_feedback_is_an_annotation_and_a_second_vote_replaces_the_first(phoenix)
     annotations = phoenix.spans.get_span_annotations(span_ids=[span_id], project_identifier=settings.phoenix_project)
     votes = {a["identifier"]: (a["result"]["label"], a["result"]["score"], a["result"].get("explanation")) for a in annotations}
     assert votes == {"tg:4242": ("👎", 0.0, None), "tg:4343": ("👍", 1.0, None), "api:u1": ("👎", 0.0, "Не тот корпус")}
-
-
-def test_without_tracing_nothing_breaks(monkeypatch):
-    monkeypatch.setattr(tracing, "_provider", None)
-    with tracing.question("t", "1", "q") as traced:
-        traced.answer("a")
-    assert traced.id is None and tracing.run_config("t", "1") == {"configurable": {"thread_id": "t"}}
-    tracing.score_feedback("abc", "tg:1", True)  # off: does nothing

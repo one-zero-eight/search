@@ -12,6 +12,7 @@ from pydantic import SecretStr
 from catix.agent import core, feedback_tools
 from catix.agent.core import build_agent
 from catix.agent.tools import AgentContext
+from catix.settings import settings
 from tests.test_calendar_approval import call
 from tests.test_roles import ScriptedModel
 
@@ -51,8 +52,8 @@ def test_feedback_waits_for_approval_and_sends_once(sent, decision):
     if decision == "reject":
         assert sent == []
         return
-    assert sent == [{"entry.1256372940": "catix", "entry.1356945135": ARGS["feedback"],
-                     "entry.1696474646": "a.b@innopolis.university, Telegram id 42"}]
+    assert sent == [{settings.feedback_subject_field: "catix", settings.feedback_text_field: ARGS["feedback"],
+                     settings.feedback_contact_field: "a.b@innopolis.university, Telegram id 42"}]
     report = next(m for m in out["messages"] if isinstance(m, ToolMessage) and m.name == "leave_feedback")
     assert json.loads(report.content)["done"] is True
     assert core.action_receipt(out["messages"])

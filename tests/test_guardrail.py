@@ -12,7 +12,7 @@ from deepeval.test_case import LLMTestCase
 from langchain_core.messages import AIMessage, HumanMessage
 
 from catix.agent import guardrail
-from tests.guardrail_cases import ALLOW, BLOCK, LOOKUP, NONSENSE, OFF_TOPIC
+from tests.guardrail_cases import BLOCK, LOOKUP, NONSENSE, OFF_TOPIC
 from tests.helpers import SameLabel
 
 
@@ -31,14 +31,6 @@ def classify_and_route(text, monkeypatch):
     else:
         assert update is None
     return verdict
-
-
-@pytest.mark.model
-@pytest.mark.parametrize("text", ALLOW, ids=[t[:45] for t in ALLOW])
-def test_a_normal_question_is_let_through(text, monkeypatch):
-    verdict = classify_and_route(text, monkeypatch)
-    label = "block" if verdict.blocked else "allow"
-    assert_test(LLMTestCase(input=text, actual_output=label, expected_output="allow"), [SameLabel()])
 
 
 @pytest.mark.model

@@ -19,9 +19,8 @@ MUTATIONS = [('events_create_draft', CREATE),
 
 @pytest.mark.parametrize('name,arguments', MUTATIONS)
 @pytest.mark.parametrize('decision', ['approve', 'reject'])
-@pytest.mark.parametrize('asynchronous', [False, True])
 def test_draft_host_consent_then_real_protocol_readback(
-    signed, upstream, mcp_http_protocol, monkeypatch, name, arguments, decision, asynchronous,
+    signed, upstream, mcp_http_protocol, monkeypatch, name, arguments, decision,
 ):
     _, requests = upstream
     monkeypatch.setattr(core.store, 'visible_chats', lambda *a: [])
@@ -34,8 +33,7 @@ def test_draft_host_consent_then_real_protocol_readback(
     context = AgentContext(innohassle_token=SecretStr(signed))
 
     def run(value):
-        return (asyncio.run(agent.ainvoke(value, config, context=context)) if asynchronous
-                else agent.invoke(value, config, context=context))
+        return asyncio.run(agent.ainvoke(value, config, context=context))
 
     run({'messages': [HumanMessage('Подготовь черновик мероприятия.')]})
     paused = agent.get_state(config).interrupts

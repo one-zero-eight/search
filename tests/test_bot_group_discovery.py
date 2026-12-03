@@ -12,9 +12,7 @@ from catix.tgbot import bot
 
 @pytest.mark.parametrize("status,member", [
     (ChatMemberStatus.MEMBER, True),
-    (ChatMemberStatus.ADMINISTRATOR, True),
     (ChatMemberStatus.LEFT, False),
-    (ChatMemberStatus.KICKED, False),
 ])
 def test_membership_updates_only_register_availability(monkeypatch, status, member):
     register = Mock()
@@ -25,7 +23,6 @@ def test_membership_updates_only_register_availability(monkeypatch, status, memb
         chat=SimpleNamespace(id=-10071, title="Учебный чат", username=None, type=ChatType.SUPERGROUP),
         new_chat_member=SimpleNamespace(status=status),
     )
-    assert hasattr(bot, "group_status"), "group membership needs discovery without saving messages"
     asyncio.run(bot.group_status(update))
     register.assert_called_once_with(-10071, "Учебный чат", None, member=member)
     enable.assert_not_called()

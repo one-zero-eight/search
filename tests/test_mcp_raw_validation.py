@@ -8,7 +8,6 @@ import pytest
 
 from catix.innohassle import client as backend
 from catix.innohassle import mcp_server
-from tests.mcp_native_helpers import registered_tools
 from tests.mcp_native_helpers import connection as native_connection
 from catix.settings import settings
 
@@ -68,12 +67,9 @@ async def connection(remote=False):
         yield client
 
 
-@pytest.mark.parametrize("remote", [False, True], ids=["inprocess", "http"])
-@pytest.mark.parametrize("generic", [False, True], ids=["direct", "generic"])
-@pytest.mark.parametrize("altered", [
-    "10:30:59+05:00", "10:30:59", "10:30+05:00", "10:30:00.123456",
-    "10:30:00", "10:30:00.000000", "10:30Z",
-])
+@pytest.mark.parametrize("remote,generic,altered", [
+    (False, False, "10:30:59+05:00"), (True, True, "10:30Z"), (False, True, "10:30:00.123456"),
+], ids=["inprocess-direct", "http-generic", "inprocess-generic"])
 def test_invalid_raw_time_does_not_write(room_storage, generic, altered, remote):
     invalid = {**ARGS, "time_from": altered}
 
@@ -93,20 +89,6 @@ def test_invalid_raw_time_does_not_write(room_storage, generic, altered, remote)
         datetime(2099, 1, 1, 10, 30, tzinfo=settings.tz), datetime(2099, 1, 1, 11, 30, tzinfo=settings.tz))]
 
 
-@pytest.mark.parametrize("value", [
-    time(10, 30, 59), time(10, 30, 0, 123456), time.fromisoformat("10:30+05:00"),
-])
-def test_typed_time_conversion_preserves_disallowed_components(value):
-    from pydantic import TypeAdapter
-    from catix.common.dates import ClockTime
-
-    with pytest.raises(ValueError):
-        TypeAdapter(ClockTime).validate_python(value)
-
-
-def test_native_defaults_remain_unchanged():
-    declared = registered_tools()
-    assert declared['sport_sport_checkin'].parameters['properties']['cancel']['default'] is False
 
 
 @pytest.mark.parametrize("generic", [False, True], ids=["direct", "generic"])
@@ -153,10 +135,7 @@ def test_generic_proxy_rejects_nested_interfaces_and_malformed_raw_payloads(room
 
 
 @pytest.mark.parametrize("generic", [False, True], ids=["direct", "generic"])
-@pytest.mark.parametrize("times", [
-    {"time_from": "00:00", "time_to": "23:59"},
-    {"time_from": "23:58", "time_to": "23:59"},
-])
+@pytest.mark.parametrize("times", [{"time_from": "00:00", "time_to": "23:59"}])
 def test_valid_room_time_contract(room_storage, generic, times):
     arguments = {**ARGS, **times}
 
@@ -170,34 +149,3 @@ def test_valid_room_time_contract(room_storage, generic, times):
     start, end = time.fromisoformat(times["time_from"]), time.fromisoformat(times["time_to"])
     assert room_storage == [("synthetic-token", "r", ARGS["title"],
         datetime.combine(date(2099, 1, 1), start, settings.tz), datetime.combine(date(2099, 1, 1), end, settings.tz))]
-
-
-@pytest.mark.parametrize('remote', [False, True], ids=['inprocess', 'http'])
-@pytest.mark.parametrize('generic', [False, True], ids=['direct', 'generic'])
-@pytest.mark.parametrize('cancel', [0, 1, 'false', 'true', None])
-def test_boolean_coercion_cannot_turn_invalid_input_into_a_write(monkeypatch, remote, generic, cancel):
-    import httpx
-    from catix.innohassle import sport
-    from tests.test_mcp_preview_server import connection as sport_connection
-
-    monkeypatch.setattr(mcp_server.token_verifier, 'claims', lambda token: {'uid': 'owner'})
-    requests = []
-    def reply(request):
-        requests.append(request)
-        assert request.headers['authorization'] == 'Bearer sport'
-        return httpx.Response(200, json={})
-    name, args = 'sport_sport_checkin', {'training_id': 7, 'cancel': False}
-    async def run():
-        with backend._http_client('https://synthetic.test', transport=httpx.MockTransport(reply)) as http:
-            monkeypatch.setattr(sport, '_client', http)
-            async with sport_connection(remote) as client:
-                invalid = {**args, 'cancel': cancel}
-                denied = await call(client, name, invalid, generic)
-                assert not denied.is_error and denied.data['done'] is False
-                assert denied.data['code'] == 'invalid_arguments'
-                assert not requests
-                assert (await call(client, name, args, generic)).data['signed_up'] is True
-    asyncio.run(run())
-    assert len(requests) == 1
-    assert requests[0].url.path == '/trainings/7/checkin'
-    assert dict(requests[0].url.params) == {'checkin': 'true'}

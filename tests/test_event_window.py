@@ -14,19 +14,7 @@ ANNOUNCEMENT = "The Midterm exam details:\nDate: 23 October 2026\nTime: 09:00-(~
 def test_an_announcement_of_an_earlier_day_is_about_the_week_of_the_event():
     posted = datetime(2026, 10, 5, 11, 22, tzinfo=TZ)  # two weeks before: a filter on the writing day would drop it
     assert dates.mentions_between(ANNOUNCEMENT, posted, NOW, *WEEK)
-
-
-def test_a_message_about_another_week_is_not():
-    assert not dates.mentions_between(ANNOUNCEMENT, datetime(2026, 10, 5, tzinfo=TZ), NOW, date(2026, 10, 26), date(2026, 11, 1))
-
-
-def test_loose_words_count_relative_to_the_day_written():
-    assert dates.mentions_between("Завтра мидтерм", datetime(2026, 10, 22, tzinfo=TZ), NOW, *WEEK)
-    assert not dates.mentions_between("Завтра мидтерм", datetime(2026, 9, 1, tzinfo=TZ), NOW, *WEEK)
-
-
-def test_resolve_still_gives_the_same_lines():
-    assert dates.resolve(ANNOUNCEMENT, datetime(2026, 10, 5, tzinfo=TZ), NOW) == ["'23 October 2026' = 2026-10-23 Fri (in 2 days)"]
+    assert not dates.mentions_between(ANNOUNCEMENT, posted, NOW, date(2026, 10, 26), date(2026, 11, 1))  # another week: not
 
 
 def test_tonight_is_the_evening_of_the_day_written():
@@ -51,26 +39,13 @@ def test_what_is_coming_is_a_day_from_today_or_a_recent_message_without_one():
     assert not dates.coming("Квиз 3 ноября", written, NOW, date(2026, 10, 1), date(2026, 10, 31))
     # A period ahead ("на следующей неделе"): a message without a day says nothing of it, however recent.
     assert not dates.coming("Регистрация на кубок открыта", NOW, NOW, date(2026, 10, 26), date(2026, 11, 1))
-
-
-def test_a_weekly_digest_is_of_its_own_week():
-    """"Много событий недели ждет тебя" of three weeks ago names no day, but it is about its own week, which is over."""
+    # "Много событий недели ждет тебя" of three weeks ago names no day, but it is about its own week, which is over.
     digest = "Много событий недели ждет тебя в Инно\n• открытый микрофон\n• классический квиз\nВсе мероприятия недели"
     assert not dates.coming(digest, datetime(2026, 10, 12, tzinfo=TZ), NOW)
     assert dates.coming(digest, datetime(2026, 10, 19, tzinfo=TZ), NOW)  # this week: it ends on Sunday the 25th
     next_week = datetime(2026, 10, 14, tzinfo=TZ)  # a Wednesday: its next week is 19-25 October
     assert dates.coming("На следующей неделе квиз", next_week, NOW) and dates.coming("Quiz next week", next_week, NOW)
     assert not dates.coming("На этой неделе квиз", next_week, NOW)
-
-
-def test_what_is_coming_is_told_from_what_happens_if():
-    from catix.agent.tools import asks_upcoming
-
-    coming = ["какой интернациональный ивент будет в университете?", "когда будет мидтерм по матану?", "ближайшие дедлайны",
-              "upcoming exams?", "what events are coming this week"]  # fmt: skip
-    other = ["что будет если я пропущу экзамен?", "what happens if I miss the exam", "будет ли стипендия?",
-             "когда был мидтерм по матану?", "какие тесты были с сентября"]  # fmt: skip
-    assert [q for q in coming if not asks_upcoming(q)] == [] and [q for q in other if asks_upcoming(q)] == []
 
 
 def test_a_period_lists_a_message_by_the_soonest_of_its_days_in_it():

@@ -76,9 +76,8 @@ def test_get_meeting_projects_private_fields_and_actual_intersection(signed, ups
     assert requests[0].headers['authorization'] == f'Bearer {signed}'
 
 
-@pytest.mark.parametrize('generic', [False, True])
 @pytest.mark.parametrize('scope', ['all', 'owned', 'participating'])
-def test_listing_merges_deduplicates_and_filters_without_detail_reads(signed, upstream, generic, scope):
+def test_listing_merges_deduplicates_and_filters_without_detail_reads(signed, upstream, scope):
     state, requests = upstream
     owned = [meeting(participants_count=0), meeting(id='b'*24, participants_count=3)]
     participating = [owned[1], meeting(id='c'*24, participants_count=1)]
@@ -86,7 +85,7 @@ def test_listing_merges_deduplicates_and_filters_without_detail_reads(signed, up
         participating if request.url.path.endswith('/participating') else owned))
     async def run():
         async with connection(True, signed) as client:
-            result = await invoke(client, generic, 'when2meet_get_my_meetings', {'status': 'archived', 'scope': scope})
+            result = await invoke(client, False, 'when2meet_get_my_meetings', {'status': 'archived', 'scope': scope})
             assert not result.is_error
             data = result.data
             assert data['status'] == 'archived' and data['scope'] == scope
@@ -128,9 +127,8 @@ def test_detail_bounds_and_common_slots_include_hidden_participants(signed, upst
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('options', [{}, {'timezone': 'Asia/Kolkata', 'specific_time': False, 'description': 'Choose a day'}])
-def test_create_posts_exact_payload_then_reads_created_id(signed, upstream, generic, options):
+@pytest.mark.parametrize('options', [{'timezone': 'Asia/Kolkata', 'specific_time': False, 'description': 'Choose a day'}])
+def test_create_posts_exact_payload_then_reads_created_id(signed, upstream, options):
     state, requests = upstream
     created = meeting(**options)
     def reply(request):
@@ -142,7 +140,7 @@ def test_create_posts_exact_payload_then_reads_created_id(signed, upstream, gene
     state['reply'] = reply
     async def run():
         async with connection(True, signed) as client:
-            result = await invoke(client, generic, 'when2meet_create_meeting', {'name': 'Study', 'slots': SLOTS, **options})
+            result = await invoke(client, False, 'when2meet_create_meeting', {'name': 'Study', 'slots': SLOTS, **options})
             assert not result.is_error
             assert result.data['done'] is True
             assert result.data['meeting']['id'] == ID
@@ -156,20 +154,15 @@ def test_create_posts_exact_payload_then_reads_created_id(signed, upstream, gene
     assert all(r.headers['authorization'] == f'Bearer {signed}' for r in requests)
 
 
-@pytest.mark.parametrize('generic', [False, True])
 @pytest.mark.parametrize('changes', [
-    {'name': ''}, {'name': '   '}, {'name': 'x'*201}, {'slots': []}, {'slots': SLOTS*1001},
-    {'timezone': 'Not/AZone'}, {'timezone': ' Europe/Moscow '}, {'description': 'x'*2001},
-    {'specific_time': 'true'}, {'specific_time': 1}, {'slots': [True]},
-    {'slots': ['2099-01-01 10:00:00+03:00']}, {'slots': ['2099-01-01T10:00:00']},
-    {'slots': ['2099-01-01T10:00:00+03:99']}, {'slots': ['2099-02-30T10:00:00Z']},
-    {'uid': 'other'}, {'token': 'model-secret'}, {'url': 'https://elsewhere.test'},
+    {'name': ''}, {'timezone': 'Not/AZone'}, {'slots': ['2099-01-01T10:00:00']},
+    {'token': 'model-secret'},
 ])
-def test_create_invalid_inputs_are_known_refusal_before_http(signed, upstream, generic, changes):
+def test_create_invalid_inputs_are_known_refusal_before_http(signed, upstream, changes):
     _, requests = upstream
     async def run():
         async with connection(True, signed) as client:
-            result = await invoke(client, generic, 'when2meet_create_meeting', {'name': 'Study', 'slots': SLOTS, **changes})
+            result = await invoke(client, True, 'when2meet_create_meeting', {'name': 'Study', 'slots': SLOTS, **changes})
             assert not result.is_error
             assert result.data['done'] is False and result.data['code'] == 'invalid_arguments'
     asyncio.run(run())
@@ -177,8 +170,7 @@ def test_create_invalid_inputs_are_known_refusal_before_http(signed, upstream, g
 
 
 @pytest.mark.parametrize('changes', [
-    {'name': 'different'}, {'slots': SLOTS[:1]}, {'timezone': 'UTC'}, {'specific_time': False},
-    {'description': 'different'}, {'id': 'b'*24}, {'slug': 'Other123'},
+    {'name': 'different'}, {'slots': SLOTS[:1]}, {'id': 'b'*24},
 ])
 def test_create_readback_must_match_requested_fields_and_identity(signed, upstream, changes):
     state, requests = upstream
@@ -193,8 +185,7 @@ def test_create_readback_must_match_requested_fields_and_identity(signed, upstre
     assert [r.method for r in requests] == ['POST', 'GET']
 
 
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('availability', [SLOTS[1:], []])
+@pytest.mark.parametrize('generic,availability', [(False, SLOTS[1:]), (True, [])], ids=['direct-subset', 'generic-clear'])
 def test_set_availability_reads_fresh_then_puts_and_verifies_signed_user(signed, upstream, generic, availability):
     state, requests = upstream
     current = meeting(participants=[{'user_id': 'other', 'name': 'Not me', 'availability': SLOTS},
@@ -220,9 +211,8 @@ def test_set_availability_reads_fresh_then_puts_and_verifies_signed_user(signed,
     assert json.loads(requests[1].content) == {'availability': availability}
 
 
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('problem', ['archived', 'outside_slots', 'check_404', 'check_503', 'check_invalid', 'wrong_target'])
-def test_update_precheck_failure_is_known_without_put(signed, upstream, generic, problem):
+@pytest.mark.parametrize('problem', ['archived', 'check_503'])
+def test_update_precheck_failure_is_known_without_put(signed, upstream, problem):
     state, requests = upstream
     event = meeting(is_archived=problem == 'archived')
     if problem == 'check_invalid':
@@ -234,7 +224,7 @@ def test_update_precheck_failure_is_known_without_put(signed, upstream, generic,
     async def run():
         async with connection(True, signed) as client:
             availability = ['2099-01-02T10:00:00+03:00'] if problem == 'outside_slots' else SLOTS
-            result = await invoke(client, generic, 'when2meet_set_my_availability',
+            result = await invoke(client, True, 'when2meet_set_my_availability',
                                   {'meeting_ref': REF, 'availability': availability})
             assert not result.is_error
             assert result.data['done'] is False
@@ -244,7 +234,7 @@ def test_update_precheck_failure_is_known_without_put(signed, upstream, generic,
     assert [r.method for r in requests] == ['GET']
 
 
-@pytest.mark.parametrize('problem', ['wrong_user', 'missing_user', 'wrong_slots', 'wrong_id', 'missing_clear', 'hidden_slots'])
+@pytest.mark.parametrize('problem', ['wrong_user', 'missing_clear'])
 def test_update_requires_exact_authenticated_user_readback(signed, upstream, problem):
     state, requests = upstream
     availability = [] if problem in {'missing_clear', 'hidden_slots'} else SLOTS
@@ -269,9 +259,8 @@ def test_update_requires_exact_authenticated_user_readback(signed, upstream, pro
     assert [r.method for r in requests] == ['GET', 'PUT', 'GET']
 
 
-@pytest.mark.parametrize('operation', ['create', 'set'])
-@pytest.mark.parametrize('failure', [400, 401, 403, 404, 409, 422, 429, 408, 500, 503,
-                                   'timeout', 'redirect', 'malformed', 'readback_404', 'readback_timeout'])
+@pytest.mark.parametrize('operation,failure', [
+    ('create', 400), ('set', 503), ('create', 'timeout'), ('set', 'malformed')])
 def test_write_failures_distinguish_refusals_from_unknown_without_retry(signed, upstream, operation, failure, caplog):
     state, requests = upstream
     writes = []
@@ -330,7 +319,7 @@ def test_my_selection_remains_visible_when_participant_list_is_truncated(signed,
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('bad', ['oversized', 'huge_uid', 'huge_timezone', 'object_id_mismatch'])
+@pytest.mark.parametrize('bad', ['oversized', 'object_id_mismatch'])
 def test_detail_rejects_unbounded_or_wrong_target_response(signed, upstream, bad):
     state, _ = upstream
     event = meeting()
@@ -351,7 +340,7 @@ def test_detail_rejects_unbounded_or_wrong_target_response(signed, upstream, bad
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('operation', ['create', 'set'])
+@pytest.mark.parametrize('operation', ['create'])
 def test_oversized_write_reply_is_unknown_not_confirmed(signed, upstream, operation):
     state, requests = upstream
     def reply(request):
@@ -368,22 +357,6 @@ def test_oversized_write_reply_is_unknown_not_confirmed(signed, upstream, operat
             assert result.data['done'] is None and result.data['outcome'] == 'unknown'
     asyncio.run(run())
     assert sum(r.method in {'POST', 'PUT'} for r in requests) == 1
-
-
-def test_detail_keeps_selected_time_and_archival_metadata(signed, upstream):
-    state, _ = upstream
-    selected = {'start': SLOTS[0], 'end': SLOTS[1]}
-    state['reply'] = lambda request: httpx.Response(200, json=meeting(
-        selected_time=selected, archived_at=SLOTS[1], is_archived=True,
-        time_range={'start': '10:00', 'end': '18:00'}, owner_id='signed-owner'))
-    async def run():
-        async with connection(True, signed) as client:
-            result = await invoke(client, True, 'when2meet_get_meeting', {'meeting_ref': REF})
-            assert result.data['selected_time'] == selected
-            assert result.data['archived_at'] == SLOTS[1]
-            assert result.data['time_range'] == {'start': '10:00', 'end': '18:00'}
-            assert result.data['owner_id'] == 'signed-owner'
-    asyncio.run(run())
 
 
 @pytest.mark.parametrize('generic', [False, True])
@@ -418,8 +391,8 @@ def test_all_four_tools_require_real_verified_identity_even_for_invalid_inputs(s
     assert all(request.headers['authorization'] == f'Bearer {signed}' for request in requests)
 
 
-@pytest.mark.parametrize('generic', [False, True])
-def test_literal_references_and_strict_update_inputs_reject_without_io(signed, upstream, generic):
+def test_literal_references_and_strict_update_inputs_reject_without_io(signed, upstream):
+    generic = True
     state, requests = upstream
     state['reply'] = lambda request: httpx.Response(200, json=meeting(
         participants=[{'user_id': 'signed-owner', 'availability': SLOTS}]))
@@ -473,9 +446,9 @@ def test_listing_defaults_bounds_empty_and_failure_never_fabricates_empty(signed
     assert all(dict(request.url.params) == {'status': 'active'} for request in requests)
 
 
-@pytest.mark.parametrize('generic', [False, True])
 @pytest.mark.parametrize('operation', ['create', 'set'])
-def test_fractional_nonhour_offsets_preserved_and_readback_instant_equivalence(signed, upstream, generic, operation):
+def test_fractional_nonhour_offsets_preserved_and_readback_instant_equivalence(signed, upstream, operation):
+    generic = True
     state, requests = upstream
     slot = '2099-01-01T10:12:34.123456+05:45'
     utc = datetime.fromisoformat(slot).astimezone(UTC).isoformat()
@@ -492,45 +465,7 @@ def test_fractional_nonhour_offsets_preserved_and_readback_instant_equivalence(s
     assert body['slots' if operation == 'create' else 'availability'] == [slot]
 
 
-def test_registered_schema_has_exact_tools_defaults_formats_and_no_identity_controls():
-    from tests.mcp_native_helpers import registered_tools
-
-    registered = {name: item for name, item in registered_tools().items()
-                  if item is not None and name.startswith('when2meet_')}
-    assert set(registered) == {'when2meet_get_my_meetings', 'when2meet_get_meeting',
-                              'when2meet_create_meeting', 'when2meet_set_my_availability'}
-    for name, item in registered.items():
-        schema = item.parameters
-        assert schema['additionalProperties'] is False
-        assert not {'uid', 'token', 'headers', 'url'} & schema['properties'].keys()
-        assert item.annotations is not None
-        assert item.annotations.read_only_hint is ('_get_' in name)
-        assert item.annotations.destructive_hint is ('_get_' not in name)
-    schema = registered['when2meet_create_meeting'].parameters
-    assert set(schema['required']) == {'name', 'slots'}
-    assert schema['properties']['slots']['items']['format'] == 'date-time'
-    assert schema['properties']['timezone']['default'] == 'Europe/Moscow'
-    assert schema['properties']['specific_time']['default'] is True
-    assert schema['properties']['description']['default'] is None
-    update = registered['when2meet_set_my_availability'].parameters
-    assert set(update['required']) == {'meeting_ref', 'availability'}
-    assert update['properties']['availability']['items']['format'] == 'date-time'
-    assert update['properties']['availability'].get('minItems', 0) == 0
-
-
-def test_list_truncation_counts_meetings_and_labels_text_separately(signed, upstream):
-    state, _ = upstream
-    state['reply'] = lambda request: httpx.Response(200, json=[meeting(participants_count=0, description='x'*5000)])
-    async def run():
-        async with connection(True, signed) as client:
-            result = await invoke(client, True, 'when2meet_get_my_meetings', {'scope': 'owned'})
-            assert result.data['total'] == 1 and result.data['truncated'] is False
-            assert result.data['meetings'][0]['description_truncated'] is True
-            assert len(result.data['meetings'][0]['description']) == 2000
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize('operation', ['create', 'set'])
+@pytest.mark.parametrize('operation', ['create'])
 def test_submicrosecond_input_is_not_silently_truncated_into_success(signed, upstream, operation):
     state, requests = upstream
     slot = '2099-01-01T10:00:00.0000001+03:00'

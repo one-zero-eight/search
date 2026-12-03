@@ -1,7 +1,7 @@
 """Real graph/protocol checks: required arguments the model left out are filled on the approval form."""
 import asyncio
 import pytest
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langgraph.types import Command
 from pydantic import SecretStr
 

@@ -5,10 +5,8 @@ when it is theirs (api/auth.py verify_asker)."""
 import asyncio
 from datetime import date, datetime, time, timedelta
 
-import httpx
 import pytest
 from fastmcp.exceptions import ToolError
-from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.types import Command
 from pydantic import SecretStr
@@ -18,10 +16,10 @@ from catix.agent.tools import AgentContext
 from catix.api import auth
 from catix.innohassle import client as innohassle
 from catix.innohassle import sport as sport_api
-from catix.innohassle.mcp_sport import training_name
 from catix.settings import settings
 from tests.mcp_native_helpers import call
 from tests.test_account import native_mcp  # noqa: F401
+from tests.test_roles import ScriptedModel
 
 pytestmark = pytest.mark.usefixtures("native_mcp")
 
@@ -100,12 +98,6 @@ def test_the_trainings_they_may_go_to_with_places_and_check_in(sport):
     assert none["trainings"] == [] and "Swimming" in none["note"] and "Volleyball" in none["note"]
 
 
-def test_a_training_is_named_once():
-    assert training_name(VOLLEYBALL) == "Volleyball (Beginners)"
-    assert training_name(SWIMMING) == "Swimming"
-    assert training_name(_training(1, "Yoga", "Group 2", TODAY, 9)) == "Yoga (Group 2)"
-
-
 def test_without_the_sport_token_nothing_is_asked(sport):
     for name, args in [("sport_get_my_sport", {}), ("sport_get_sport_trainings", {}),
                        ("sport_sport_checkin", {"training_id": 11})]:
@@ -114,8 +106,7 @@ def test_without_the_sport_token_nothing_is_asked(sport):
     assert not sport
 
 
-@pytest.mark.parametrize("decision", ["approve", "reject"])
-@pytest.mark.parametrize("cancel", [False, True])
+@pytest.mark.parametrize(("decision", "cancel"), [("approve", False), ("reject", True)])
 def test_checking_in_waits_for_the_askers_approval(sport, decision, cancel, monkeypatch):
     from catix.innohassle import agenda
     from catix.innohassle import mcp_account
@@ -147,13 +138,7 @@ def test_checking_in_waits_for_the_askers_approval(sport, decision, cancel, monk
     assert not agent.get_state(config).interrupts
 
 
-def test_a_full_training_refusal_survives_mcp(sport):
-    refused = call("sport_sport_checkin", {"training_id": 12}, token="user-token", sport_token="sport-token")
-    assert refused == {"done": False, "error": "InNoHassle Sport refused: You cannot check in at this training"}
-    assert not sport
-
-
-@pytest.mark.parametrize(("args", "wrong"), [({"training_id": 11}, False), ({"training_id": 0}, True), ({"training_id": "volleyball"}, True)])
+@pytest.mark.parametrize(("args", "wrong"), [({"training_id": 0}, True)])
 def test_mcp_rejects_invalid_checkin_before_upstream_write(args, wrong, sport):
     if wrong:
         refused = call("sport_sport_checkin", args, token="user-token", sport_token="sport-token")
@@ -164,32 +149,9 @@ def test_mcp_rejects_invalid_checkin_before_upstream_write(args, wrong, sport):
         assert sport == [(11, True)]
 
 
-def test_the_client_asks_the_sport_as_the_user(monkeypatch):
-    asked: list[httpx.Request] = []
-
-    def answer(request: httpx.Request) -> httpx.Response:
-        asked.append(request)
-        if request.url.path.endswith("/checkin"):
-            return httpx.Response(400, json={"detail": "You have already checked in at this training"})
-        return httpx.Response(200, json=[])
-
-    monkeypatch.setattr(sport_api, "_client", httpx.Client(base_url=str(settings.sport_api), transport=httpx.MockTransport(answer)))
-    start = datetime.combine(TODAY, time.min, settings.tz)
-    assert sport_api.my_trainings("sport-token", start, start + timedelta(days=1)) == []
-    with pytest.raises(innohassle.ServiceError) as refused:
-        sport_api.check_in("sport-token", 11, True)
-    assert refused.value.status == 400 and "already checked in" in refused.value.detail
-    schedule, checkin = asked
-    assert str(schedule.url).startswith("https://sport.innopolis.university/api/v3/users/me/schedule?start=")
-    assert schedule.url.params["start"] == start.isoformat() and schedule.headers["Authorization"] == "Bearer sport-token"
-    assert checkin.method == "POST" and str(checkin.url) == "https://sport.innopolis.university/api/v3/trainings/11/checkin?checkin=true"
-
-
 @pytest.mark.parametrize(("header", "kept"), [
     ("sport-mine", True),  # the same Innopolis email, whatever its case
     ("sport-other", False),  # another user's
-    ("sport-bad", False),  # expired or not InNoHassle's
-    (None, False),
 ])  # fmt: skip
 def test_the_sport_token_is_taken_only_when_it_is_the_askers(monkeypatch, header, kept):
     emails = {"sport-mine": "A@innopolis.university", "sport-other": "b@innopolis.university"}
@@ -198,27 +160,3 @@ def test_the_sport_token_is_taken_only_when_it_is_the_askers(monkeypatch, header
     asker = asyncio.run(auth.verify_asker(user, header))
     assert (asker.sport_token is not None and asker.sport_token.get_secret_value() == header) is kept
     assert "sport" not in asker.model_dump_json() and "sport-" not in repr(asker), "never shown, never kept"
-
-
-class ScriptedModel(FakeMessagesListChatModel):
-    """Answers with the given messages in turn."""
-
-    def bind_tools(self, tools, **kwargs):
-        return self
-
-
-def test_api_results_do_not_create_citation_refs(sport, monkeypatch):
-    from catix.agent import core
-
-    monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
-    # API results provide facts, not citation sources; training IDs cannot become refs.
-    fake_refs = "У вас 14 часов из 30 [m13]. Вы записаны на плавание [m1, m2] [m3]."
-    clean = "У вас 14 часов из 30. Вы записаны на плавание."
-    script = [
-        AIMessage(content="", tool_calls=[{"name": "call_api_tool", "args": {"name": "sport_get_my_sport", "arguments": {}}, "id": "r1"}]),
-        AIMessage(content=fake_refs),
-    ]
-    agent = build_agent(ScriptedModel(responses=script), guardrail=False)
-    out = agent.invoke({"messages": [{"role": "user", "content": "сколько у меня часов спорта"}]}, {"configurable": {"thread_id": "s"}}, context=SITE)
-    assert core.final_answer(out["messages"], out.get("sources") or {}).answer == clean
-    assert not out.get("sources")

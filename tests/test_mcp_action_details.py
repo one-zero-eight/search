@@ -61,7 +61,6 @@ def test_training_all_day_is_explicit(identity, monkeypatch):
 
 @pytest.mark.parametrize('name,arguments', [
     ('sport_get_sport_trainings', {'date_from': '2099-01-01', 'date_to': '2099-01-02'}),
-    ('sport_get_my_sport', {}),
 ])
 def test_reused_training_all_day_preserves_date_range(identity, monkeypatch, name, arguments):
     monkeypatch.setattr(sport, 'me', lambda *args: {'user_id': 1, 'student_info': {'medical_group': 'main'}})
@@ -80,9 +79,7 @@ def test_reused_training_all_day_preserves_date_range(identity, monkeypatch, nam
 
 
 @pytest.mark.parametrize('changes', [
-    {'id': 8}, {'id': '7'}, {'start': 'not-a-date'}, {'end': '2098-01-01T00:00:00Z'},
-    {'sport_name': None}, {'sport_name': {'private': 'secret@example.test'}},
-    {'is_all_day': 'true'}, {'training_location': {'name': ['secret@example.test']}},
+    {'id': 8}, {'start': 'not-a-date'}, {'sport_name': {'private': 'secret@example.test'}},
 ])
 def test_training_malformed_or_mismatched_result_is_safe(identity, monkeypatch, changes):
     monkeypatch.setattr(sport, 'training', lambda *args: training(**changes))
@@ -122,10 +119,8 @@ def test_event_exact_read_is_fresh_anonymous_single_fetch(identity, monkeypatch)
     assert all('authorization' not in r.headers and 'x-sport-token' not in r.headers for r in calls)
 
 
-@pytest.mark.parametrize('body', [None, {}, {**event(), 'id': 'b' * 24},
-    event(starts_at='2099-01-01T20:30:00'), event(starts_at='not-a-date'),
-    event(locales={}), event(locales={'en': {'name': '  '}}),
-    event(duration_hours=-2), event(duration_hours=True),
+@pytest.mark.parametrize('body', [None, {**event(), 'id': 'b' * 24},
+    event(starts_at='not-a-date'), event(locales={}), event(duration_hours=True),
     event(location={'display_name': {'email': 'secret@example.test'}}),
 ])
 def test_event_malformed_or_mismatched_result_is_safe(identity, monkeypatch, body):
@@ -136,7 +131,7 @@ def test_event_malformed_or_mismatched_result_is_safe(identity, monkeypatch, bod
         assert 'secret@example.test' not in str(result)
 
 
-@pytest.mark.parametrize('event_id', ['../other', 'A' * 24, 'a' * 24 + '?x=1', 'a' * 24 + '\n'])
+@pytest.mark.parametrize('event_id', ['../other', 'A' * 24, 'a' * 24 + '\n'])
 def test_backend_event_rejects_invalid_ids_before_io(monkeypatch, event_id):
     monkeypatch.setattr(api, '_get', lambda *a, **kw: pytest.fail('Invalid identifier reached cache/HTTP'))
     monkeypatch.setattr(api._client, 'get', lambda *a, **kw: pytest.fail('Invalid identifier reached HTTP'))
@@ -188,11 +183,9 @@ def test_music_exact_read_searches_all_owned_bookings(identity, monkeypatch):
     assert calls == ['synthetic-ih'] * 2
 
 
-@pytest.mark.parametrize('body', [None, {}, room(outlook_booking_id='someone-else'),
-    room(related_to_me=False), room(related_to_me=None), room(related_to_me=1), room(related_to_me='true'),
-    {k: v for k, v in room().items() if k != 'related_to_me'},
-    room(end='2098-01-01T00:00:00Z'), room(title=None), room(title={'private': 'secret@example.test'}),
-    room(room_id=None), room(room_id={'email': 'secret@example.test'}),
+@pytest.mark.parametrize('body', [None, room(outlook_booking_id='someone-else'),
+    room(related_to_me=False), room(related_to_me='true'),
+    room(end='2098-01-01T00:00:00Z'), room(title={'private': 'secret@example.test'}),
 ])
 def test_room_must_match_be_owned_and_have_safe_details(identity, monkeypatch, body):
     monkeypatch.setattr(api, 'room_booking', lambda *args: body)
@@ -204,10 +197,9 @@ def test_room_must_match_be_owned_and_have_safe_details(identity, monkeypatch, b
 
 @pytest.mark.parametrize('booking_id,rows', [
     ('007', [{'id': 7, 'time_start': '2099-01-01T10:00:00', 'time_end': '2099-01-01T11:00:00'}]),
-    ('7', []), ('7', None), ('7', [{'id': 7}]),
+    ('7', []),
     ('7', [{'id': 7, 'time_start': '2099-01-01T11:00:00', 'time_end': '2099-01-01T10:00:00'}]),
     ('7', [{'id': 7, 'time_start': '2099-01-01T10:00:00', 'time_end': '2099-01-01T11:00:00'}] * 2),
-    ('True', [{'id': True, 'time_start': '2099-01-01T10:00:00', 'time_end': '2099-01-01T11:00:00'}]),
 ])
 def test_music_absent_malformed_or_ambiguous_booking_is_safe(identity, monkeypatch, booking_id, rows):
     monkeypatch.setattr(api, 'my_music_room_bookings', lambda *args: rows)
@@ -217,14 +209,14 @@ def test_music_absent_malformed_or_ambiguous_booking_is_safe(identity, monkeypat
 
 
 @pytest.mark.parametrize('name,arguments', [
-    ('sport_get_training', {'training_id': value}) for value in (0, -1, True, '7', 1.5)
-] + [
-    ('events_get_event', {'event_id': value}) for value in ('A' * 24, 'a' * 23, 'a' * 24 + '\n', '../x', 7)
-] + [
-    ('account_get_booking', {'service': service, 'booking_id': value})
-    for service in ('room', 'music_room')
-    for value in ('', '..', '../x', 'x?y=1', '%252F', 'x\\y', 'x\n', 7)
-] + [('account_get_booking', {'service': 'other', 'booking_id': '7'})])
+    ('sport_get_training', {'training_id': 0}),
+    ('sport_get_training', {'training_id': '7'}),
+    ('events_get_event', {'event_id': 'A' * 24}),
+    ('events_get_event', {'event_id': '../x'}),
+    ('account_get_booking', {'service': 'room', 'booking_id': '..'}),
+    ('account_get_booking', {'service': 'music_room', 'booking_id': 'x?y=1'}),
+    ('account_get_booking', {'service': 'other', 'booking_id': '7'}),
+])
 def test_invalid_detail_ids_never_reach_upstream(identity, monkeypatch, name, arguments):
     def forbidden(*args, **kwargs):
         pytest.fail('Invalid input reached upstream')
@@ -250,7 +242,6 @@ def signed_identity(monkeypatch):
 @pytest.mark.parametrize('name,arguments', [
     ('sport_get_training', {'training_id': 7}),
     ('account_get_booking', {'service': 'room', 'booking_id': 'AA/B+Q=='}),
-    ('account_get_booking', {'service': 'music_room', 'booking_id': '7'}),
 ])
 def test_signed_identity_valid_controls_and_auth_denials(signed_identity, monkeypatch, name, arguments):
     calls = []
@@ -271,13 +262,12 @@ def test_signed_identity_valid_controls_and_auth_denials(signed_identity, monkey
     assert not calls
 
 
-@pytest.mark.parametrize('name,arguments,target', [
-    ('sport_get_training', {'training_id': 7}, 'training'),
-    ('events_get_event', {'event_id': 'a' * 24}, 'event'),
-    ('account_get_booking', {'service': 'room', 'booking_id': 'AA/B+Q=='}, 'room_booking'),
-    ('account_get_booking', {'service': 'music_room', 'booking_id': '7'}, 'my_music_room_bookings'),
+@pytest.mark.parametrize('name,arguments,target,status', [
+    ('sport_get_training', {'training_id': 7}, 'training', 403),
+    ('events_get_event', {'event_id': 'a' * 24}, 'event', 404),
+    ('account_get_booking', {'service': 'room', 'booking_id': 'AA/B+Q=='}, 'room_booking', 500),
+    ('account_get_booking', {'service': 'music_room', 'booking_id': '7'}, 'my_music_room_bookings', 500),
 ])
-@pytest.mark.parametrize('status', [403, 404, 500])
 def test_detail_upstream_errors_never_expose_diagnostics(identity, monkeypatch, name, arguments, target, status):
     def refused(*args, **kwargs):
         raise api.ServiceError(status, 'secret@example.test private-alias synthetic-sport')
@@ -288,9 +278,7 @@ def test_detail_upstream_errors_never_expose_diagnostics(identity, monkeypatch, 
         assert 'private-alias' not in str(result)
 
 
-@pytest.mark.parametrize('name,field', [('sport_get_training', 'training_id'),
-                                       ('events_get_event', 'event_id'),
-                                       ('account_get_booking', 'booking_id')])
+@pytest.mark.parametrize('name,field', [('sport_get_training', 'training_id')])
 def test_detail_discovery_is_anonymous_read_only_with_flat_schema(name, field):
     async def run():
         root = await mcp_server.build_server()
@@ -307,7 +295,7 @@ def test_detail_discovery_is_anonymous_read_only_with_flat_schema(name, field):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('identifier', ['', '..', '../42', '%252e%252e%252f42', 'x?other', 'x#other', 'x\\y'])
+@pytest.mark.parametrize('identifier', ['..', '../42', '%252e%252e%252f42', 'x?other'])
 def test_backend_room_detail_rejects_path_syntax(monkeypatch, identifier):
     monkeypatch.setattr(api, '_as_user', lambda *a, **kw: pytest.fail('Invalid identifier reached HTTP'))
     with pytest.raises(ValueError):

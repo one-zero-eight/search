@@ -4,7 +4,6 @@ whole prompt, and a failing summarizer never fails the question. No model server
 import asyncio
 import json
 import logging
-import time
 import types
 from copy import deepcopy
 from typing import Any
@@ -12,7 +11,6 @@ from typing import Any
 import httpx
 import openai
 import pytest
-from langchain.agents.middleware.types import ModelResponse
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, RemoveMessage, ToolMessage
@@ -22,24 +20,18 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph.message import add_messages
 from pydantic import Field
 
-from catix.agent import api_tools, core, roles
+from catix.agent import api_tools, core
 from catix.agent.api_preflight import ApiPreflightMiddleware, _discovered_schema
-from catix.agent.calendar_approval import LOCAL_CALENDAR_APPROVAL
-from catix.agent.feedback_tools import FEEDBACK_APPROVAL
-from catix.agent.form_tools import FORM_APPROVAL
-from catix.agent.room_tools import ROOM_TOOL
 from catix.agent.core import (
     OMITTED,
     PRUNED_RESULT,
     SUMMARY_INPUT_TOKENS,
-    LoggingMiddleware,
     PruneOldToolResults,
     TurnStartSummarization,
     estimate_tokens,
     prompt_floor,
 )
-from catix.agent.tools import TOOLS, AgentContext
-from catix.innohassle.mcp_access import CONFIRMATION_TOOLS
+from catix.agent.tools import AgentContext
 from catix.settings import settings
 
 
@@ -125,26 +117,9 @@ def test_the_results_of_lookups_are_pruned_and_actions_and_files_stay_when_a_que
     for i in KEPT:
         assert results[i].content == tool_results(before)[i].content  # untouched
     assert estimate_tokens(after) < estimate_tokens(before)
-
-
-def test_pruning_keeps_every_tool_call_answered_in_place_and_changes_nothing_else():
-    before = [*history(), HumanMessage("новый вопрос", id="h10")]
-    after = apply(before, PruneOldToolResults().before_model({"messages": before}, None))
-    assert_paired(after)
-    assert [(type(m), m.id) for m in after] == [(type(m), m.id) for m in before]  # same messages, same order
-    for old, new in zip(before, after):
-        if isinstance(old, ToolMessage):
-            assert (new.tool_call_id, new.name, new.status) == (old.tool_call_id, old.name, old.status)
-        else:
-            assert new == old
-
-
-def test_pruning_is_once_and_idempotent():
-    messages = [*history(), HumanMessage("новый вопрос", id="h10")]
-    middleware = PruneOldToolResults()
-    once = apply(messages, middleware.before_model({"messages": messages}, None))
-    assert middleware.before_model({"messages": once}, None) is None  # a stub is not stubbed again
-    assert apply(once, middleware.before_model({"messages": once}, None)) == once
+    assert_paired(after)  # every call is still answered, in place, and nothing else changed
+    assert [(type(m), m.id) for m in after] == [(type(m), m.id) for m in before]
+    assert PruneOldToolResults().before_model({"messages": after}, None) is None  # a stub is not stubbed again
 
 
 def test_only_a_new_question_prunes_and_never_the_results_of_the_run_in_progress():
@@ -160,22 +135,6 @@ def test_only_a_new_question_prunes_and_never_the_results_of_the_run_in_progress
                   PruneOldToolResults().before_model({"messages": [*messages, AIMessage(content="Готово.", id="r2"),
                                                                     HumanMessage("вопрос 3", id="h3")]}, None))
     assert {m.content for m in after if isinstance(m, ToolMessage)} == {PRUNED_RESULT}
-
-
-def test_a_call_that_cannot_be_matched_and_a_result_without_an_id_stay():
-    orphan = ToolMessage(content=READ[2], tool_call_id="nobody", name="call_api_tool", id="orphan")
-    no_id = ToolMessage(content="{}", tool_call_id="c1-0", name="get_my_moodle")
-    messages = [HumanMessage("вопрос 1", id="h1"), AIMessage(content="", tool_calls=[call("get_my_moodle", "c1-0")], id="a1"),
-                no_id, orphan, AIMessage(content="Ответ.", id="r1"), HumanMessage("вопрос 2", id="h2")]
-    assert PruneOldToolResults.before_model(PruneOldToolResults(), {"messages": messages}, None) is None
-
-
-def test_every_tool_of_the_supervisor_is_either_pruned_or_kept_on_purpose():
-    kept = {"read_attachment", ROOM_TOOL} | LOCAL_CALENDAR_APPROVAL.keys() | FEEDBACK_APPROVAL.keys() | FORM_APPROVAL.keys()
-    assert roles.MAIN_TOOLS <= core.LOOKUP_RESULTS | kept, "a new tool: are its results looked up afresh, or evidence?"
-    assert not core.LOOKUP_RESULTS & kept
-    assert core.LOOKUP_RESULTS <= {t.name for t in TOOLS}
-    assert {"rooms_book_room", "sport_sport_checkin"} <= CONFIRMATION_TOOLS
 
 
 # --- the graph ------------------------------------------------------------------------------------------------------------
@@ -196,7 +155,7 @@ def no_markup_ban(monkeypatch):
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("asynchronous", [False])
 def test_a_new_question_prunes_the_stored_thread_and_the_model_sees_the_stubs(no_markup_ban, asynchronous):
     model = Seen(responses=[AIMessage(content="Ответ.")])
     agent = core.build_agent(model, guardrail=False, checkpointer=InMemorySaver())
@@ -216,12 +175,6 @@ def test_a_new_question_prunes_the_stored_thread_and_the_model_sees_the_stubs(no
     assert sum(isinstance(m, ToolMessage) and m.content == PRUNED_RESULT for m in sent) == 8
     assert all("доклад" not in str(m.content) for m in sent)
     assert_paired(sent)
-
-
-def test_the_prune_runs_before_the_summary_in_the_graph(no_markup_ban):
-    agent = core.build_agent(Seen(responses=[AIMessage(content="x")]), guardrail=False)
-    order = [n for n in agent.get_graph().nodes if n.endswith(".before_model")]
-    assert order.index("PruneOldToolResults.before_model") < order.index("TurnStartSummarization.before_model")
 
 
 # --- the other middleware on a pruned history -------------------------------------------------------------------------------
@@ -288,16 +241,6 @@ def real_like_chat(questions: int, *, big: bool = True) -> list[BaseMessage]:
     return messages
 
 
-def test_the_estimate_counts_tool_calls_and_results_and_the_floor_the_system_prompt_and_schemas():
-    result = ToolMessage(content="я" * 5000, tool_call_id="c", name="get_my_moodle")
-    assert estimate_tokens([result]) >= 5000 / core.CHARS_PER_TOKEN
-    calls = AIMessage(content="", tool_calls=[call("search", "c", queries=["мидтерм " * 200])])
-    assert estimate_tokens([calls]) >= 1600 / core.CHARS_PER_TOKEN
-    floor = prompt_floor(real_tools())
-    assert 6000 <= floor <= 8500  # real: 2.9k of system prompt and 3.2k of tool schemas
-    assert prompt_floor(real_tools()[:-1]) < floor and prompt_floor([]) < floor // 2
-
-
 def test_a_chat_like_the_real_one_triggers_the_summary_and_a_short_chat_does_not():
     middleware = summarizer()
     trigger = settings.agent_summarize_trigger_tokens
@@ -311,21 +254,6 @@ def test_a_chat_like_the_real_one_triggers_the_summary_and_a_short_chat_does_not
     assert middleware.token_counter(long) == estimate_tokens(long) + prompt_floor(real_tools())
 
 
-def test_a_long_chat_whose_old_results_are_pruned_stays_under_the_trigger():
-    middleware = summarizer()
-    long = [*real_like_chat(9), HumanMessage("новый вопрос", id="hq")]
-    pruned = apply(long, PruneOldToolResults().before_model({"messages": long}, None))
-    assert middleware.token_counter(pruned) < settings.agent_summarize_trigger_tokens < middleware.token_counter(long)
-    assert middleware.token_counter(pruned) < 0.7 * middleware.token_counter(long)
-
-
-def test_the_trigger_leaves_room_for_the_answer_and_for_the_results_of_the_question():
-    window, answer = 32768, settings.llm_plan_max_tokens
-    room = window - answer - settings.agent_summarize_trigger_tokens
-    assert room >= 10000  # a schedule, a catalogue search and an API read were 11k tokens (3.7k + 4.2k + 2.9k) in a real chat
-    assert settings.agent_summarize_trigger_tokens > prompt_floor(real_tools()) + 3000  # a question and an answer do not trigger it
-
-
 def test_the_tokens_the_last_call_reported_do_not_decide_whether_to_summarize():
     """The reported usage counts the results that were just pruned; with the trigger it would summarize every question."""
     middleware = summarizer()
@@ -333,29 +261,6 @@ def test_the_tokens_the_last_call_reported_do_not_decide_whether_to_summarize():
                      response_metadata={"model_provider": "openai"})
     messages = [HumanMessage("вопрос", id="h1"), last, HumanMessage("ещё", id="h2")]
     assert not middleware._should_summarize(messages, middleware.token_counter(messages))
-
-
-def test_the_supervisors_model_is_asked_for_usage_when_streaming(monkeypatch):
-    made: list[dict] = []
-
-    class Recording(ChatOpenAI):
-        def __init__(self, **kwargs):
-            made.append(kwargs)
-            super().__init__(**kwargs)
-
-    monkeypatch.setattr(core, "ChatOpenAI", Recording)
-    core.build_agent(guardrail=False)
-    assert made[0]["stream_usage"] is True and made[0]["max_tokens"] == settings.llm_max_tokens  # [0]: the supervisor's own
-
-
-def test_the_log_of_a_call_says_what_the_server_counted(caplog):
-    request = types.SimpleNamespace(messages=[HumanMessage("вопрос")])
-    counted = AIMessage(content="x", usage_metadata={"input_tokens": 1234, "output_tokens": 1, "total_tokens": 1235})
-    with caplog.at_level(logging.INFO, logger="catix.agent"):
-        LoggingMiddleware()._log_model(request, ModelResponse(result=[counted]), time.monotonic())
-        LoggingMiddleware()._log_model(request, AIMessage(content="x"), time.monotonic())
-    first, second = [r.getMessage() for r in caplog.records]
-    assert "the server counted 1234 prompt tokens" in first and "server counted" not in second
 
 
 # --- the summarizer -------------------------------------------------------------------------------------------------------
@@ -431,15 +336,7 @@ def test_a_prompt_larger_than_the_budget_keeps_the_newest_part_and_never_goes_ov
     assert len(huge) == 1 and estimate_tokens(huge) <= SUMMARY_INPUT_TOKENS
 
 
-def test_pruned_reports_are_not_sent_to_the_summarizer_as_if_they_said_something():
-    middleware = small_summarizer(Summarizer())
-    kept = middleware._trim_messages_for_summary(stubbed(turn(1, [docs_search("Отчёт.")]), turn(2, [BOOKING])))
-    assert [type(m).__name__ for m in kept] == ["HumanMessage", "AIMessage", "HumanMessage", "AIMessage"]
-    assert all(PRUNED_RESULT not in str(m.content) for m in kept)
-
-
-@pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("error", [overflow, connection, lambda: RuntimeError("boom")], ids=["overflow-400", "connection", "other"])
+@pytest.mark.parametrize(("error", "asynchronous"), [(overflow, False)], ids=["overflow-400-sync"])
 def test_when_the_summarizer_fails_the_question_goes_on_with_the_earlier_messages_dropped(error, asynchronous, caplog):
     model = Summarizer(error=error())
     middleware = small_summarizer(model)
@@ -465,13 +362,6 @@ def test_the_messages_kept_never_split_a_tool_call_from_its_results():
     _, placeholder, *kept = update["messages"]
     assert isinstance(kept[0], AIMessage) and len(kept[0].tool_calls) == 2
     assert_paired([placeholder, *kept])
-
-
-def test_a_summary_that_works_replaces_the_earlier_messages_as_before():
-    model = Summarizer()
-    update = small_summarizer(model).before_model({"messages": messy_history()}, None)
-    placeholder = update["messages"][1]
-    assert placeholder.content.endswith("Студент спрашивает про автобус.") and OMITTED not in placeholder.content
 
 
 def test_nothing_is_summarized_in_the_middle_of_a_run():

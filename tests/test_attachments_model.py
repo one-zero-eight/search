@@ -26,7 +26,6 @@ def test_upload_and_reopen_with_real_agent(monkeypatch):
     monkeypatch.setattr(ask.groups, "website_chat_ids", lambda *a: set())
     monkeypatch.setattr(ask.groups, "website_groups", lambda *a: [])
     monkeypatch.setattr(ask.titles, "name", lambda query: "Attachment test")
-    monkeypatch.setattr(settings, "agent_plan_thinking", False)
 
     async def no_offers(answer, origins=None):
         return []

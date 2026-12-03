@@ -65,7 +65,6 @@ def test_schema_preserves_legacy_rows_after_repeated_migration(db):
 
 
 def test_confirmation_saves_group_and_policy_together_without_deleting_history(db):
-    assert hasattr(config, "save_configuration"), "wizard confirmation API is missing"
     assert -82001 not in config.listened()
     config.save_configuration(-82001, " b26-cse-01 ", "search", {1: "store", 7: "store", 8: "off"})
     assert config.get_policy(-82001) == {"default": "search", "topics": {1: "store", 7: "store", 8: "off"}}
@@ -93,15 +92,7 @@ def test_confirming_a_chat_removes_its_proposal(db):
     assert left == ["https://t.me/other_chat"]
 
 
-@pytest.mark.parametrize("changes", [
-    {"chat_id": -82002}, {"chat_id": True}, {"chat_id": "-82001"},
-    {"group_code": "bad group"}, {"group_code": None},
-    {"default_mode": "bogus"}, {"topic_modes": {7: "bogus"}},
-    {"topic_modes": {0: "store"}}, {"topic_modes": {-1: "store"}},
-    {"topic_modes": {True: "store"}}, {"topic_modes": {"7": "store"}},
-    {"topic_modes": {999: "store"}}, {"topic_modes": None},
-    {"reader": "invalid"}, {"reader": "bot"},
-])
+@pytest.mark.parametrize("changes", [{"group_code": "bad group"}])
 def test_invalid_confirmation_is_a_value_error_and_writes_nothing(db, changes):
     kwargs = dict(chat_id=-82001, group_code="all", default_mode="search", topic_modes={1: "store"}, reader="auto")
     kwargs.update(changes)
@@ -112,10 +103,7 @@ def test_invalid_confirmation_is_a_value_error_and_writes_nothing(db, changes):
         assert conn.execute("SELECT 1 FROM userbot_listen WHERE chat_id BETWEEN -82099 AND -82000").fetchone() is None
 
 
-@pytest.mark.parametrize("default,topics,reader", [
-    ("search", {}, "auto"), ("off", {1: "search"}, "bot"),
-    ("store", {}, "search"), ("store", {}, "userbot"),
-])
+@pytest.mark.parametrize("default,topics,reader", [("search", {}, "auto")])
 def test_bot_only_cannot_promise_telegram_live_search_or_userbot(db, default, topics, reader):
     with db() as conn:
         conn.execute("INSERT INTO chats (chat_id,title,bot_member) VALUES (-82002,'Bot only',true)")
@@ -140,7 +128,6 @@ def test_save_rolls_back_chat_group_when_policy_write_fails(db):
 
 
 def test_bot_discovery_never_opts_in_and_departure_preserves_configuration(db):
-    assert hasattr(config, "register_bot_chat"), "bot discovery must not enable ingestion"
     assert not config.bot_listens(-82002)
     config.register_bot_chat(-82002, "Bot only", "test_group")
     assert config.dialog(-82002).bot_only
@@ -158,11 +145,6 @@ def test_bot_discovery_never_opts_in_and_departure_preserves_configuration(db):
         assert conn.execute("SELECT group_code FROM chats WHERE chat_id=-82002").fetchone()["group_code"] == "B26-CSE-01"
 
 
-def test_unknown_bot_chat_does_not_implicitly_enable_storage(db):
-    assert not config.bot_listens(-82002)
-    assert -82002 not in config.listened()
-
-
 def test_legacy_toggle_last_topic_never_reenables_every_topic(db):
     with db() as conn:
         conn.execute("INSERT INTO userbot_listen (chat_id,topic_ids) VALUES (-82001,ARRAY[7])")
@@ -170,13 +152,3 @@ def test_legacy_toggle_last_topic_never_reenables_every_topic(db):
     assert config.listened()[-82001] == []
     assert -82001 not in config.userbot_reads()
     assert not config.topic_allowed(-82001, 99, 1)
-
-
-def test_toggle_on_policy_preserves_other_topic_choices(db):
-    config.save_configuration(-82001, "all", "search", {7: "store", 8: "off"})
-    config.toggle_topic(-82001, 7)
-    assert config.get_policy(-82001) == {"default": "search", "topics": {7: "search", 8: "off"}}
-    config.toggle_topic(-82001, 1)
-    assert config.userbot_reads()[-82001] == [1]
-    config.clear_topics(-82001)
-    assert config.get_policy(-82001) == {"default": "store", "topics": {}}

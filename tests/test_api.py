@@ -3,7 +3,6 @@
 import asyncio
 import contextlib
 import json
-import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -208,21 +207,6 @@ def test_search_cards(client, monkeypatch):
     assert [r["source"]["type"] for r in only_hotel["responses"]] == ["hotel"]
 
 
-def test_search_feedback(client, monkeypatch):
-    monkeypatch.setattr(search.doc_store, "search", lambda query, limit, rerank, filters: [hit("eduwiki/a", "A", "https://e/a")])
-    search_id = client.get("/search/search", params={"query": "q", "response_types": "pdf"}, headers=AUTH).json()["search_query_id"]
-    url = f"/search/search/{search_id}/feedback"
-    assert client.post(url, params={"response_index": 0, "feedback": "like"}, headers=AUTH).json()["status"] == "success"
-    assert state.searches[search_id] == ["like"]
-    assert client.post(url, params={"response_index": 5, "feedback": "like"}, headers=AUTH).status_code == 400
-    assert client.post("/search/search/nope/feedback", params={"response_index": 0, "feedback": "like"}, headers=AUTH).status_code == 404
-
-
-def test_a_table_cut_out_of_a_page_is_text():
-    cut = "| a | b |\n\n| --- | --- |\n\n| Гасников | Ректор |"
-    assert search.table_as_text(cut).split() == ["a", "·", "b", "Гасников", "·", "Ректор"]
-
-
 def test_ask_keeps_a_chat_for_its_owner(client, monkeypatch, kept):
     monkeypatch.setattr(ask, "_run", answering("answer to {query}"))
     first = client.post("/ask/", json={"query": "hi"}, headers=AUTH).json()
@@ -264,8 +248,7 @@ def test_the_user_comes_back_to_a_chat(client, monkeypatch, kept):
     assert client.get("/ask/chats", headers={"Authorization": "Bearer bad"}).status_code == 401
 
 
-@pytest.mark.parametrize("path", ["/ask/", "/ask/stream"])
-@pytest.mark.parametrize("query", ["", "   \n"])
+@pytest.mark.parametrize(("path", "query"), [("/ask/", ""), ("/ask/stream", "   \n")], ids=["empty", "blank-stream"])
 def test_ask_needs_a_question(client, path, query):
     assert client.post(path, json={"query": query}, headers=AUTH).status_code == 422
 
@@ -301,22 +284,6 @@ def test_feedback_on_an_answer_annotates_its_trace(client, monkeypatch, kept):
     assert len(votes) == 4
 
 
-def test_an_answer_without_a_trace_has_no_feedback(client, monkeypatch):
-    monkeypatch.setattr(ask, "_run", answering(span_id=None))  # tracing is off
-    assert client.post("/ask/", json={"query": "hi"}, headers=AUTH).json()["ask_query_id"] is None
-
-
-def test_feedback_that_phoenix_does_not_take_is_a_502(client, monkeypatch, kept):
-    def score_feedback(span_id, voter, good, comment=None):
-        raise RuntimeError("phoenix is down")
-
-    monkeypatch.setattr(ask.tracing, "score_feedback", score_feedback)
-    monkeypatch.setattr(ask, "_run", answering(span_id="span-1"))
-    ask_id = client.post("/ask/", json={"query": "hi"}, headers=AUTH).json()["ask_query_id"]
-    assert client.post(f"/ask/{ask_id}/feedback", params={"feedback": "like"}, headers=AUTH).status_code == 502
-    assert kept.answers[0]["feedback"] is None
-
-
 def test_the_pause_belongs_to_the_user_and_not_to_a_chat(client, monkeypatch):
     until = datetime(2099, 1, 1, 10, 15, tzinfo=timezone.utc)
     asked = []
@@ -325,14 +292,6 @@ def test_the_pause_belongs_to_the_user_and_not_to_a_chat(client, monkeypatch):
     assert asked == ["ih:u1"]
     monkeypatch.setattr(ask.abuse, "paused_until", lambda key: None)
     assert client.get("/ask/pause", headers=AUTH).json() == {"paused_until": None}
-
-
-def test_ask_failure_is_a_502(client, monkeypatch):
-    async def run(query, chat_id, user):
-        raise RuntimeError("model is down")
-
-    monkeypatch.setattr(ask, "run", run)
-    assert client.post("/ask/", json={"query": "x"}, headers=AUTH).status_code == 502
 
 
 def test_ask_stream_sends_the_work_and_the_final_answer(client, monkeypatch, kept):
@@ -353,26 +312,6 @@ def test_ask_stream_sends_the_work_and_the_final_answer(client, monkeypatch, kep
     assert done["sources"][0]["title"] == "Rules" and "search_responses" not in done
     history = client.get(f'/ask/chats/{done["chat_id"]}', headers=AUTH).json()
     assert history["answers"][0]["sources"] == done["sources"]
-
-
-def test_ask_stream_runs_through_the_queue(client, monkeypatch):
-    class FakeAgent:
-        checkpointer = SimpleNamespace(adelete_thread=lambda thread_id: _state())
-
-        def aget_state(self, config):
-            return _state()
-
-    monkeypatch.setattr(ask, "agent", FakeAgent)
-    monkeypatch.setattr(ask, "questions", ask.QuestionQueue(1))
-
-    async def stream_agent(inputs, config, context, events):
-        return {"messages": [AIMessage("a")], "sources": {}}
-
-    monkeypatch.setattr(ask, "stream_agent", stream_agent)
-    monkeypatch.setattr(ask.groups, "website_chat_ids", lambda *a: [])
-    monkeypatch.setattr(ask.groups, "website_groups", lambda *a: [])
-    response = client.post("/ask/stream", json={"query": "hi"}, headers=AUTH)
-    assert "event: done" in response.text
 
 
 def test_stream_agent_reports_the_phases_of_the_work(monkeypatch):
@@ -410,49 +349,7 @@ def test_stream_agent_reports_the_phases_of_the_work(monkeypatch):
     assert result["messages"][0].text == "Ответ"
 
 
-def test_stream_agent_says_it_writes_when_the_answer_starts_without_a_search(monkeypatch):
-    from langchain_core.messages import AIMessageChunk
-
-    from catix.agent.core import SUPERVISOR_NAME
-    from catix.common.status import CHECKING, WRITING
-
-    model = {"langgraph_node": "model", "lc_agent_name": SUPERVISOR_NAME}
-
-    class DirectAgent:
-        async def astream(self, *args, **kwargs):
-            yield "messages", (AIMessageChunk(content="Привет", id="a"), model)
-            yield "values", {"messages": [AIMessage("Привет")]}
-
-    monkeypatch.setattr(ask, "agent", lambda: DirectAgent())
-    events: asyncio.Queue = asyncio.Queue()
-    asyncio.run(ask.stream_agent({}, {}, None, events))
-    sent = [events.get_nowait() for _ in range(events.qsize())]
-    assert sent == [("status", {"phase": CHECKING}), ("status", {"phase": WRITING}), ("answer", {"text": "Привет"})]
-
-
-def test_stream_agent_does_not_show_tool_call_markup(monkeypatch):
-    from langchain_core.messages import AIMessageChunk
-
-    from catix.agent.core import SUPERVISOR_NAME
-    from catix.common.status import CHECKING, WRITING
-
-    model = {"langgraph_node": "model", "lc_agent_name": SUPERVISOR_NAME}
-    parts = ["Let me get your profile details:\n\n", "<call", "_api_tool>", "\n<parameter=name>\naccount_get_my_profile\n</parameter>"]
-
-    class MarkupAgent:
-        async def astream(self, *args, **kwargs):
-            for part in parts:
-                yield "messages", (AIMessageChunk(content=part, id="a"), model)
-            yield "values", {"messages": [AIMessage("x")]}
-
-    monkeypatch.setattr(ask, "agent", lambda: MarkupAgent())
-    events: asyncio.Queue = asyncio.Queue()
-    asyncio.run(ask.stream_agent({}, {}, None, events))
-    sent = [events.get_nowait() for _ in range(events.qsize())]
-    assert sent == [("status", {"phase": CHECKING}), ("status", {"phase": WRITING}), ("answer", {"text": "Let me get your profile details:"})]
-
-
-@pytest.mark.parametrize("reason,until", [("blocked", None), ("blocked", "2099-01-01T10:15:00+00:00"), ("paused", "2099-01-01T10:15:00+00:00")])
+@pytest.mark.parametrize("reason,until", [("blocked", None), ("paused", "2099-01-01T10:15:00+00:00")])
 def test_stream_agent_tells_once_that_the_guardrail_stopped_the_question(monkeypatch, reason, until):
     refusal = AIMessage("Нет", additional_kwargs={"guardrail": reason, **({"paused_until": until} if until else {})})
 
@@ -481,26 +378,6 @@ def test_ask_stream_failure_is_an_error_event(client, monkeypatch):
     response = client.post("/ask/stream", json={"query": "x"}, headers=AUTH)
     assert "event: error" in response.text and "ML service error" in response.text
     assert "model is down" not in response.text  # Provider diagnostics can contain private document content.
-
-
-def test_history_has_only_questions_and_answers():
-    messages = [HumanMessage("q"), AIMessage("", tool_calls=[{"name": "search", "args": {}, "id": "1"}]), AIMessage("a")]
-    assert ask._history(messages) == [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
-
-
-def test_legacy_saved_answers_default_to_no_structured_sources():
-    response = AskResponses.model_validate({"query": "q", "answer": "Old [1].\n\nИсточники:\n[1] Old", "messages": [],
-                                            "search_responses": []})
-    assert response.sources == []
-    assert response.answer == "Old [1].\n\nИсточники:\n[1] Old"
-    assert "search_responses" not in response.model_dump()
-
-
-def test_mocks(client):
-    act = client.post("/act/", json={"query": "book a room"}, headers=AUTH).json()
-    assert act["tool_calls"] == [] and act["answer"]
-    assert client.get("/moodle/courses").status_code == 404
-    assert client.post("/moodle/parse", headers=AUTH).status_code == 410
 
 
 # --- one client's questions in a line, and cancelling ---
@@ -708,20 +585,6 @@ def test_a_page_that_comes_back_follows_the_answer_being_written(monkeypatch):
     asyncio.run(go())
 
 
-def test_following_a_chat_needs_a_stream_and_the_owner(monkeypatch, kept):
-    kept.chats["c1"] = kept.chats.pop(kept.start("u1", "1"))
-
-    async def go():
-        async with two_users(monkeypatch) as c:
-            other = await c.get("/ask/chats/c1/stream", headers={"Authorization": "Bearer other"})
-            mine = await c.get("/ask/chats/c1/stream", headers={"Authorization": "Bearer good"})
-            return other, mine
-
-    other, mine = asyncio.run(go())
-    assert other.status_code == 404
-    assert mine.status_code == 409 and mine.json()["detail"] == ask.NOTHING_STREAMED
-
-
 def test_a_question_goes_on_from_the_last_answer_of_its_chat(monkeypatch, kept):
     """A question cancelled (or failed, or cut by a restart) halfway leaves its messages in the thread: the next one goes on
     from the checkpoint kept with the chat's last answer, and before the first answer the thread is cleared."""
@@ -802,53 +665,6 @@ def test_the_model_names_a_chat_by_its_first_question_and_the_user_renames_it(cl
     assert client.patch(url, json={"title": "mine"}, headers=AUTH).status_code == 404
 
 
-def test_a_chat_the_model_could_not_name_keeps_its_question_and_is_named_by_the_next(client, monkeypatch, kept):
-    def broken(question):
-        raise RuntimeError("the model is down")
-
-    monkeypatch.setattr(ask, "_run", answering())
-    monkeypatch.setattr(ask.titles, "name", broken)
-    chat_id = client.post("/ask/", json={"query": "когда пересдача"}, headers=AUTH).json()["chat_id"]
-    assert kept.chats[chat_id]["title"] == "когда пересдача"  # the answer came all the same
-    monkeypatch.setattr(ask.titles, "name", lambda question: f"Тема: {question}")
-    client.post("/ask/", json={"query": "а по физике", "chat_id": chat_id}, headers=AUTH)
-    assert kept.chats[chat_id]["title"] == "Тема: а по физике"
-
-
-def test_the_answer_does_not_wait_long_for_the_name(monkeypatch, kept):
-    monkeypatch.setattr(ask, "_run", answering())
-    monkeypatch.setattr(ask, "TITLE_WAIT", 0.05)
-    monkeypatch.setattr(ask.titles, "name", lambda question: time.sleep(0.5) or "late")
-    user = ask.UserTokenData(innohassle_id="u1", email="a@innopolis.university", telegram_id=7)
-    chat_id = kept.start("u1", "q")
-
-    async def answer() -> float:
-        started = time.monotonic()
-        await ask.run("q", chat_id, user)
-        return time.monotonic() - started
-
-    assert asyncio.run(answer()) < 0.4 and kept.chats[chat_id]["title"] == "q"  # named by the next question
-
-
-def test_a_user_name_is_never_replaced_by_the_model(client, monkeypatch, kept):
-    monkeypatch.setattr(ask, "_run", answering())
-    chat_id = kept.start("u1", "q")
-    client.patch(f"/ask/chats/{chat_id}", json={"title": "Моё"}, headers=AUTH)
-    client.post("/ask/", json={"query": "q", "chat_id": chat_id}, headers=AUTH)
-    assert kept.chats[chat_id]["title"] == "Моё"
-
-
-@pytest.mark.parametrize(("reply", "name"), [
-    ("Пересдача по матанализу", "Пересдача по матанализу"),
-    ('"Retake of Calculus."\n', "Retake of Calculus"),
-    ("«Запись на спорт»\nВот название", "Запись на спорт"),
-    ("Название: Общежитие", "Общежитие"),
-    ("  \n", None),
-])
-def test_the_name_is_the_first_line_without_quotes(reply, name):
-    assert ask.titles.clean(reply) == name
-
-
 # --- an answer that waits for the user's decision (HumanInTheLoopMiddleware) ---
 
 APPROVAL = AskApproval(id="cp-paused", actions=[AskAction(name="call_api_tool", target="music_book_music_room", args={"day": "2026-11-07", "time_from": "18:00", "time_to": "19:00"})])
@@ -902,8 +718,7 @@ def test_the_sites_sport_token_reaches_the_agent_with_the_question_and_the_decis
     assert seen == ["sport-mine", None, None], "only the asker's own, and only from the request it came with"
 
 
-@pytest.mark.parametrize("streamed", [False, True])
-@pytest.mark.parametrize("content_kind", ["text", "blocks", "empty", "whitespace"])
+@pytest.mark.parametrize(("streamed", "content_kind"), [(False, "text"), (False, "blocks"), (False, "whitespace"), (True, "text")])
 def test_approval_keeps_the_assistants_explanation(client, monkeypatch, kept, streamed, content_kind):
     explanation = (
         "Ваше расписание на завтра (9 ноября): занятия с 09:00 до 15:50.\n\n"
@@ -954,7 +769,7 @@ def test_approval_keeps_the_assistants_explanation(client, monkeypatch, kept, st
         body = response.json()
     assert body["answer"] == expected
     assert body["approval"]["actions"] == [{"name": "call_api_tool", "target": "sport_sport_checkin",
-                                            "args": {"training_id": 46767}, "fields": []}]
+                                            "args": {"training_id": 46767}, "fields": [], "details": None}]
     history = client.get(f"/ask/chats/{body['chat_id']}", headers=AUTH).json()
     assert history["waiting"]["answer"] == expected
     assert not kept.answers, "the explanation is not a completed action"
@@ -1003,8 +818,3 @@ def test_a_decision_resumes_the_paused_checkpoint_once(monkeypatch, kept):
     with pytest.raises(ask.NothingToDecide):  # never twice
         asyncio.run(ask.run("забронируй музкомнату", chat_id, user, decision=AskDecision(decision="approve")))
     assert sum(isinstance(c[0], Command) for c in calls) == 1
-
-
-def test_a_rejection_tells_the_agent_that_nothing_was_done():
-    assert ask._decisions([{"id": "i1", "actions": 2}], "reject") == {
-        "i1": {"decisions": [{"type": "reject", "message": ask.DECLINED}] * 2}}

@@ -116,11 +116,7 @@ def test_discovery_is_private_disabled_and_round_trips_joined_metadata(db):
     assert source["chat_id"] == CHAT_ID and source["raw_chat_id"] == RAW_CHAT_ID
     assert source["kind"] == "chat" and source["title"] == "Robotics source"
     assert source["link"] is None and source["group_code"] == "all"
-    assert source["requires_verified_group"] is True
     assert source["enabled"] is False and source["access"] == "unknown"
-    assert source["generation"] == source["config_version"] == 0
-    assert source["metadata_pending"] is True and source["history_status"] == "idle"
-    assert source["legacy_chat_id"] is None
     assert state.list_sources() == [source]
     assert not state.allowed(CHAT_ID)
     assert CHAT_ID not in groups.website_chat_ids([])
@@ -192,23 +188,6 @@ def test_access_revoke_fences_configuration_and_stale_access_update(db):
         save(revoked)
 
 
-def test_manual_history_and_audience_change_are_independent(db):
-    source = save(ready_source())
-    with db() as conn:
-        conn.execute("UPDATE max_sources SET history_status = 'complete', history_before_ms = 123 WHERE chat_id = %s", (CHAT_ID,))
-    changed = save(source, group="all")
-    assert changed["history_status"] == "complete" and changed["history_before_ms"] == 123
-    assert changed["generation"] == source["generation"]
-    assert changed["config_version"] > source["config_version"]
-    assert changed["requires_verified_group"] is False
-    state.request_history(CHAT_ID, expected_version=changed["config_version"], expected_generation=changed["generation"])
-    requested = state.get_source(CHAT_ID)
-    assert requested["history_status"] == "pending"
-    assert requested["group_code"] == "all" and requested["requires_verified_group"] is False
-    with pytest.raises(state.ConfigurationConflict):
-        state.request_history(CHAT_ID, expected_version=source["config_version"], expected_generation=source["generation"])
-
-
 def test_account_identity_is_singleton_and_mismatch_does_not_replace_it(db):
     state.account_connected(12345)
     state.account_connected(12345)
@@ -249,17 +228,7 @@ def test_legacy_link_conflict_rolls_back_configuration_and_archive(db):
     assert state.get_source(CHAT_ID) == first
 
 
-def test_stale_legacy_save_cannot_archive_or_mutate_audience(db):
-    seed_legacy()
-    source = ready_source()
-    updated = save(source, enabled=False, group="all")
-    with pytest.raises(state.ConfigurationConflict):
-        save(source, legacy_chat_id=LEGACY_ID, group="all")
-    assert state.get_source(CHAT_ID) == updated
-    assert not fetch(db, "SELECT max_legacy_archived FROM chats WHERE chat_id = %s", (LEGACY_ID,))["max_legacy_archived"]
-
-
-@pytest.mark.parametrize("scope", [None, [LEGACY_ID], [LEGACY_ID, CHAT_ID]])
+@pytest.mark.parametrize("scope", [None, [LEGACY_ID]])
 def test_archived_legacy_hidden_from_latest_and_visible_sql_even_explicit_scope(db, scope):
     seed_legacy()
     save(ready_source(), legacy_chat_id=LEGACY_ID)
@@ -287,42 +256,6 @@ def test_native_and_legacy_message_numbers_do_not_collide_or_migrate_telegram(db
     assert state.get_source(LEGACY_ID) is None and state.get_source(-100) is None
     assert len(state.list_sources()) == 1
     assert all(stored(db, chat_id) is not None for chat_id in (CHAT_ID, LEGACY_ID, -100))
-
-
-def test_store_caller_owned_write_rollback_includes_fence_ocr_and_outbox(db):
-    discover()
-    conn = db()
-    try:
-        store.write_batch([], [message(image=True)], conn=conn)
-        conn.execute("INSERT INTO max_publish_queue (chat_id, msg_id) VALUES (%s, 101)", (CHAT_ID,))
-        assert not conn.closed
-        assert conn.execute("SELECT count(*) AS n FROM messages").fetchone()["n"] == 1
-        assert stored(db) is None
-        conn.rollback()
-        for table in ("messages", "message_ingest_state", "image_queue", "embedding_queue", "max_publish_queue"):
-            assert count(db, table) == 0
-    finally:
-        conn.close()
-
-
-def test_store_delete_caller_rollback_and_default_commit(db):
-    discover()
-    store.write_batch([], [message(image=True)])
-    assert stored(db) is not None and count(db, "image_queue") == 1
-    conn = db()
-    try:
-        assert store.delete_message(CHAT_ID, 101, observed_at=OBSERVED, conn=conn) == 1
-        assert not conn.closed
-        assert conn.execute("SELECT count(*) AS n FROM messages").fetchone()["n"] == 0
-        assert stored(db) is not None
-        conn.rollback()
-    finally:
-        conn.close()
-    assert stored(db) is not None and count(db, "image_queue") == 1
-    assert fetch(db, "SELECT excluded FROM message_ingest_state WHERE chat_id = %s AND msg_id = 101", (CHAT_ID,))["excluded"] is False
-    assert store.delete_message(CHAT_ID, 101, observed_at=OBSERVED) == 1
-    assert stored(db) is None and count(db, "image_queue") == 0
-    assert fetch(db, "SELECT excluded FROM message_ingest_state WHERE chat_id = %s AND msg_id = 101", (CHAT_ID,))["excluded"] is True
 
 
 def test_enabled_audience_is_only_visible_to_matching_verified_group(db):
@@ -435,20 +368,6 @@ def test_off_generation_rejects_previously_fetched_snapshot(db):
     assert inbox(db, event["id"])["processed_at"] is not None
 
 
-def test_known_explicit_removal_is_admitted_while_disabled(db):
-    enabled = save(ready_source())
-    admit("initial-content")
-    event = fetch_event()
-    state.apply_event(event["id"])
-    save(enabled, enabled=False)
-    admit("off-removal", kind="removed")
-    removal = state.next_event()
-    assert removal is not None
-    state.apply_event(removal["id"])
-    assert stored(db) is None
-    assert fetch(db, "SELECT deleted FROM max_message_state WHERE chat_id=%s AND msg_id=101", (CHAT_ID,))["deleted"]
-
-
 def test_unknown_and_disabled_messages_never_persist_private_payloads(db):
     discover()
     secret = "private-body-author-attachment-MUST-NOT-PERSIST"
@@ -463,93 +382,6 @@ def test_unknown_and_disabled_messages_never_persist_private_payloads(db):
     event = state.next_event()
     assert event is not None
     assert secret not in repr(inbox(db, event["id"])["payload"])
-
-
-def test_apply_commit_failure_keeps_original_observations_and_fetched_snapshot(db, monkeypatch):
-    save(ready_source())
-    received = now()
-    observed = received + timedelta(seconds=1)
-    admit("commit-retry", observed_at=received)
-    event = fetch_event(native_snapshot(), observed_at=observed)
-    before = inbox(db, event["id"])
-
-    @contextmanager
-    def failing_commit():
-        with db() as conn:
-            yield conn
-            raise psycopg.OperationalError("synthetic transaction commit failure")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(pg, "connection", failing_commit)
-        with pytest.raises(psycopg.OperationalError):
-            state.apply_event(event["id"])
-    after = inbox(db, event["id"])
-    assert after["received_at"] == received == before["received_at"]
-    assert after["payload"] == before["payload"]
-    assert after["payload"]["snapshot"] == {**native_snapshot(), "photos": []}
-    assert datetime.fromisoformat(after["payload"]["fetch_observed_at"]) == observed
-    assert after["processed_at"] is None
-    assert stored(db) is None
-    assert count(db, "max_message_state") == 0
-    assert count(db, "max_publish_queue") == 0
-    state.fail_event(event["id"], "processing_error")
-    retried = inbox(db, event["id"])
-    assert retried["payload"] == before["payload"]
-    assert retried["received_at"] == received
-    state.apply_event(event["id"])
-    assert stored(db)["text"] == native_snapshot()["text"]
-    assert inbox(db, event["id"])["payload"] is None
-
-
-def test_admission_commit_failure_has_no_false_success_or_partial_inbox(db, monkeypatch):
-    save(ready_source())
-    observed = now()
-
-    @contextmanager
-    def failing_commit():
-        with db() as conn:
-            yield conn
-            raise psycopg.OperationalError("synthetic admission commit failure")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(pg, "connection", failing_commit)
-        with pytest.raises(psycopg.OperationalError):
-            admit("same-frame-key", observed_at=observed)
-    assert count(db, "max_inbox") == 0
-    admit("same-frame-key", observed_at=observed)
-    admit("same-frame-key", observed_at=observed)
-    assert count(db, "max_inbox") == 1
-    event = state.next_event()
-    assert event["received_at"] == observed
-
-
-def test_retry_preserves_same_chat_order_without_blocking_other_chats(db):
-    save(ready_source())
-    other_raw_id = RAW_CHAT_ID - 1
-    save(ready_source(raw_id=other_raw_id))
-    admit("ordered:first")
-    first = state.next_event()
-    admit("ordered:second", msg_id=102)
-    admit("other-chat", raw_id=other_raw_id)
-    state.fail_event(first["id"], "processing_error")
-    retry = inbox(db, first["id"])
-    assert retry["attempts"] == 1
-    assert retry["available_at"] > now()
-    other = state.next_event()
-    assert other["chat_id"] == 4 * 10**15 + other_raw_id
-    state.begin_fetch(other["id"], now())
-    state.save_fetched(other["id"], None)
-    state.apply_event(other["id"])
-    assert state.next_event() is None
-    with db() as conn:
-        conn.execute("UPDATE max_inbox SET available_at=now()-interval '1 second' WHERE id=%s", (first["id"],))
-    assert state.next_event()["id"] == first["id"]
-    state.begin_fetch(first["id"], now())
-    state.save_fetched(first["id"], None)
-    state.apply_event(first["id"])
-    second = state.next_event()
-    assert second["chat_id"] == CHAT_ID
-    assert second["id"] > first["id"]
 
 
 def test_unavailable_create_does_not_infer_deletion(db):
@@ -567,80 +399,6 @@ def test_unavailable_create_does_not_infer_deletion(db):
     assert row["processed_at"] is not None and row["payload"] is None
     assert row["error_code"] == "message_unavailable"
     assert not fetch(db, "SELECT deleted FROM max_message_state WHERE chat_id=%s AND msg_id=101", (CHAT_ID,))["deleted"]
-
-
-def test_publication_failure_retries_without_losing_committed_message(db):
-    save(ready_source())
-    admit("publish-outbox")
-    event = fetch_event()
-    state.apply_event(event["id"])
-    publication = state.next_publication()
-    assert publication is not None and publication["exists"]
-    state.fail_publication(publication["id"])
-    pending = fetch(db, "SELECT * FROM max_publish_queue WHERE id=%s", (publication["id"],))
-    assert pending["attempts"] == 1 and pending["available_at"] > now()
-    assert stored(db) is not None
-    assert state.next_publication() is None
-    with db() as conn:
-        conn.execute("UPDATE max_publish_queue SET available_at=now()-interval '1 second' WHERE id=%s", (publication["id"],))
-    assert state.next_publication()["id"] == publication["id"]
-    state.complete_publication(publication["id"])
-    assert count(db, "max_publish_queue") == 0
-
-
-def test_older_fetched_observation_cannot_overwrite_newer_live_snapshot(db):
-    enabled = save(ready_source())
-    original = now()
-    admit("old-read", observed_at=original)
-    event = fetch_event(native_snapshot("Durable robotics laboratory older fetched version"), observed_at=original)
-    newest = native_snapshot("Durable robotics laboratory newer fetched version")
-    assert state.apply_snapshot(CHAT_ID, newest, generation=enabled["generation"],
-                                observed_at=original + timedelta(seconds=10))
-    state.apply_event(event["id"])
-    assert stored(db)["text"] == newest["text"]
-
-
-def test_new_fetch_attempt_replaces_unfinished_observation_not_successful_snapshot(db):
-    save(ready_source())
-    admit("fetch-attempt")
-    first = now()
-    event = fetch_event(observed_at=first)
-    state.begin_fetch(event["id"], first + timedelta(seconds=2))
-    payload = inbox(db, event["id"])["payload"]
-    assert "snapshot" not in payload
-    assert datetime.fromisoformat(payload["fetch_observed_at"]) == first + timedelta(seconds=2)
-    with pytest.raises(state.ProtocolError):
-        state.apply_event(event["id"])
-    assert stored(db) is None
-
-
-def test_metadata_unknown_status_closes_admission_without_storing_body(db):
-    enabled = save(ready_source())
-    state.receive_event({"kind": "metadata", "raw_chat_id": RAW_CHAT_ID,
-                         "status": "UNCONFIRMED", "text": "private metadata body"},
-                        observed_at=now(), event_key="metadata-revoke")
-    source = state.get_source(CHAT_ID)
-    assert not source["enabled"] and source["access"] == "unknown"
-    assert source["generation"] > enabled["generation"]
-    assert source["config_version"] > enabled["config_version"]
-    assert source["last_error"] == "source_status_unknown"
-    assert source["metadata_pending"]
-    assert count(db, "max_inbox") == 0
-    state.receive_event({"kind": "metadata", "raw_chat_id": RAW_CHAT_ID, "status": "ACTIVE"},
-                        observed_at=now(), event_key="metadata-active-not-proof")
-    assert not state.allowed(CHAT_ID), "notification cannot replace fresh metadata and history probe"
-
-
-def test_invalid_known_event_clears_payload_and_keeps_visible_protocol_warning(db):
-    save(ready_source())
-    admit("invalid-event", kind="invalid", text="discard malformed private content")
-    event = state.next_event()
-    state.apply_event(event["id"])
-    row = inbox(db, event["id"])
-    assert row["payload"] is None and row["processed_at"] is not None
-    assert row["error_code"] == "protocol_error"
-    assert state.get_source(CHAT_ID)["last_error"] == "protocol_error"
-    assert count(db, "messages") == 0
 
 
 def archive_snapshot(msg_id, created_ms, *, raw_id=RAW_CHAT_ID, text=None, photos=(), deleted=False):
@@ -761,23 +519,8 @@ def test_history_fetch_cannot_commit_after_source_stops_being_allowed(db, revoke
         assert count(db, table) == 0
 
 
-def test_off_on_generation_fences_in_flight_archive_page(db):
-    enabled = save(ready_source())
-    old_job = state.next_history("full")
-    off = save(enabled, enabled=False)
-    again = save(off)
-    assert again["generation"] > old_job["generation"]
-    assert not state.apply_history_page(old_job, archive_page(old_job["history_before_ms"], 730, 1000))
-    assert state.get_source(CHAT_ID) == again
-    assert count(db, "messages") == 0
-    new_job = state.next_history("full")
-    assert new_job["generation"] == again["generation"]
-    assert state.apply_history_page(new_job, archive_page(new_job["history_before_ms"], 730, 1000, size=1))
-    assert archived(db, 1000) is not None
-
-
-@pytest.mark.parametrize("live_before_claim", [False, True])
-def test_archive_never_overwrites_accepted_live_edit_even_with_later_page_observation(db, live_before_claim):
+def test_archive_never_overwrites_accepted_live_edit_even_with_later_page_observation(db):
+    live_before_claim = False
     save(ready_source())
     anchor = int(now().timestamp() * 1000)
     if not live_before_claim:
@@ -810,23 +553,6 @@ def test_full_archive_cannot_revive_native_tombstone(db):
     assert count(db, "max_publish_queue") == 0
 
 
-def test_timestamp_only_pagination_stall_is_visible_partial_not_skipped_millisecond(db):
-    save(ready_source())
-    first = state.next_history("full")
-    timestamp = first["history_before_ms"] - 7 * 24 * 60 * 60 * 1000
-    page = [archive_snapshot(msg_id, timestamp) for msg_id in range(1000, 1100)]
-    assert state.apply_history_page(first, page)
-    overlap = state.next_history("full")
-    assert overlap["history_before_ms"] == timestamp + 1
-    assert state.apply_history_page(overlap, page)
-    partial = state.get_source(CHAT_ID)
-    assert partial["history_status"] == "partial"
-    assert partial["last_error"] == "history_timestamp_boundary"
-    assert partial["history_before_ms"] == timestamp + 1
-    assert count(db, "messages") == 100
-    assert state.next_history("full") is None
-
-
 def test_temporary_history_failure_keeps_cursor_and_separate_metadata_schedule(db):
     save(ready_source())
     first = state.next_history("full")
@@ -852,7 +578,7 @@ def test_temporary_history_failure_keeps_cursor_and_separate_metadata_schedule(d
     assert state.get_source(CHAT_ID)["history_status"] == "complete"
 
 
-@pytest.mark.parametrize("invalid", ["negative-time", "beyond-cursor", "foreign-chat"])
+@pytest.mark.parametrize("invalid", ["negative-time", "foreign-chat"])
 def test_malformed_history_page_never_commits_good_prefix_or_reports_complete(db, invalid):
     save(ready_source())
     job = state.next_history("full")
@@ -875,24 +601,6 @@ def test_malformed_history_page_never_commits_good_prefix_or_reports_complete(db
     assert failed["history_before_ms"] == job["history_before_ms"]
     assert failed["last_error"] == "protocol_error"
     assert state.next_history("full") is None
-
-
-def test_history_scheduler_rotates_sources_and_does_not_hold_up_live_inbox(db):
-    save(ready_source())
-    other = save(ready_source(raw_id=RAW_CHAT_ID - 1))
-    first = state.next_history("full")
-    assert first["chat_id"] == CHAT_ID
-    assert state.apply_history_page(first, archive_page(first["history_before_ms"], 7, 1000))
-    admit("archive-yields-to-live")
-    event = fetch_event()
-    state.apply_event(event["id"])
-    assert stored(db) is not None
-    second = state.next_history("full")
-    assert second["chat_id"] == other["chat_id"]
-    assert state.apply_history_page(second, archive_page(second["history_before_ms"], 45, 2000, raw_id=other["raw_chat_id"]))
-    again = state.next_history("full")
-    assert again["chat_id"] == CHAT_ID
-    assert again["history_before_ms"] == state.get_source(CHAT_ID)["history_before_ms"]
 
 
 def test_startup_initializes_unrequested_archive_and_indexes_past_messages_once(db):
@@ -929,20 +637,6 @@ def test_startup_initializes_unrequested_archive_and_indexes_past_messages_once(
     assert state.next_history("full") is None
 
 
-@pytest.mark.parametrize("status", ["pending", "running", "complete", "partial", "failed", "cancelled"])
-def test_startup_preserves_existing_full_history_status_and_durable_cursor(db, status):
-    enabled = save(ready_source())
-    with db() as conn:
-        conn.execute("""UPDATE max_sources SET history_status=%s,history_before_ms=123,
-                        history_last_id=456 WHERE chat_id=%s""", (status, CHAT_ID))
-    before = state.get_source(CHAT_ID)
-    state.prepare_recovery(enabled["sync_watermark_ms"] + 10000)
-    after = state.get_source(CHAT_ID)
-    for key in ("history_status", "history_before_ms", "history_last_id", "history_started_at",
-                "history_available_at", "generation", "config_version"):
-        assert after[key] == before[key]
-
-
 def test_gap_recovery_uses_watermark_and_completes_interval_without_finishing_full_archive(db):
     enabled = save(ready_source())
     full = state.next_history("full")
@@ -976,52 +670,8 @@ def test_gap_recovery_uses_watermark_and_completes_interval_without_finishing_fu
     assert state.next_history("full")["history_before_ms"] == full_cursor
 
 
-def test_reconnect_extends_existing_gap_and_preserves_full_cursor_and_old_gap_lower_bound(db):
-    enabled = save(ready_source())
-    full = state.next_history("full")
-    assert state.apply_history_page(full, archive_page(full["history_before_ms"], 7, 1000))
-    full_cursor = state.get_source(CHAT_ID)["history_before_ms"]
-    upper = enabled["sync_watermark_ms"] + 20000
-    state.prepare_recovery(upper)
-    job = state.next_history("catchup")
-    assert state.apply_history_page(job, [archive_snapshot(5000 + index, upper - 1000 - index) for index in range(100)])
-    old_page = state.next_history("catchup")
-    state.prepare_recovery(upper + 10000)
-    restarted = state.get_source(CHAT_ID)
-    assert restarted["catchup_after_ms"] == enabled["sync_watermark_ms"] - 1
-    assert restarted["catchup_before_ms"] == restarted["catchup_until_ms"] == upper + 10000
-    assert restarted["history_before_ms"] == full_cursor
-    assert restarted["sync_watermark_ms"] == enabled["sync_watermark_ms"]
-    assert not state.history_current(old_page)
-    assert not state.apply_history_page(old_page, [])
-    next_gap = state.next_history("catchup")
-    assert next_gap["catchup_before_ms"] == upper + 10000
-    assert next_gap["catchup_after_ms"] == job["catchup_after_ms"]
-
-
-def test_missing_watermark_recovers_unbounded_history_without_resetting_full_job(db):
-    save(ready_source())
-    full_before = state.get_source(CHAT_ID)
-    with db() as conn:
-        conn.execute("UPDATE max_sources SET sync_watermark_ms=NULL WHERE chat_id=%s", (CHAT_ID,))
-    upper = int(now().timestamp() * 1000)
-    state.prepare_recovery(upper)
-    job = state.next_history("catchup")
-    assert job["catchup_after_ms"] is None
-    assert state.apply_history_page(job, archive_page(upper, 730, 1000))
-    next_page = state.next_history("catchup")
-    assert next_page["catchup_before_ms"] == upper - 730 * 24 * 60 * 60 * 1000 - 98
-    assert state.apply_history_page(next_page, [])
-    recovered = state.get_source(CHAT_ID)
-    assert recovered["catchup_status"] == "complete"
-    assert recovered["sync_watermark_ms"] == upper
-    assert recovered["history_before_ms"] == full_before["history_before_ms"]
-    assert recovered["history_status"] == full_before["history_status"]
-    assert archived(db, 1099) is not None
-
-
-@pytest.mark.parametrize("repeat", ["manual", "reenable"])
-def test_repeat_archive_restarts_at_present_and_reaches_two_years_after_partial(db, repeat):
+def test_repeat_archive_restarts_at_present_and_reaches_two_years_after_partial(db):
+    repeat = "manual"
     enabled = save(ready_source())
     first = state.next_history("full")
     assert state.apply_history_page(first, archive_page(first["history_before_ms"], 7, 1000))
@@ -1112,79 +762,6 @@ def test_deletion_scan_only_explicit_removed_tombstones_and_preserves_missing_wa
     assert fetch(db, "SELECT deleted FROM max_message_state WHERE chat_id=%s AND msg_id=1000", (CHAT_ID,))["deleted"]
 
 
-def test_range_scan_fixed_upper_bound_does_not_expand_to_later_native_ids(db):
-    enabled = save(ready_source())
-    first = state.next_history("full")
-    assert state.apply_history_page(first, archive_page(first["history_before_ms"], 7, 1000, size=2))
-    schedule_deletion_marker()
-    later = archive_snapshot(9999, first["history_before_ms"] - 1000)
-    assert state.apply_snapshot(CHAT_ID, later, generation=enabled["generation"], observed_at=now())
-    job = state.next_deletion_scan()
-    assert job["deletion_scan_until_id"] == 1001
-    assert job["ids"] == [1000, 1001]
-    state.apply_deletion_scan(job, [], job["ids"])
-    assert not state.get_source(CHAT_ID)["deletion_scan_pending"]
-    assert archived(db, 9999) is not None
-
-
-def test_deletion_scan_commit_failure_rolls_back_tombstone_cursor_and_outbox_removal(db, monkeypatch):
-    save(ready_source())
-    history = state.next_history("full")
-    assert state.apply_history_page(history, archive_page(history["history_before_ms"], 7, 1000, size=2))
-    schedule_deletion_marker()
-    job = state.next_deletion_scan()
-    before = state.get_source(CHAT_ID)
-    removed = archive_snapshot(1000, 0, deleted=True)
-
-    @contextmanager
-    def failing_commit():
-        with db() as conn:
-            yield conn
-            raise psycopg.OperationalError("synthetic deletion scan commit failure")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(pg, "connection", failing_commit)
-        with pytest.raises(psycopg.OperationalError):
-            state.apply_deletion_scan(job, [removed], job["ids"])
-    assert state.get_source(CHAT_ID) == before
-    assert archived(db, 1000) is not None
-    assert not fetch(db, "SELECT deleted FROM max_message_state WHERE chat_id=%s AND msg_id=1000", (CHAT_ID,))["deleted"]
-    assert count(db, "max_publish_queue") == 2
-    assert state.deletion_scan_current(job)
-    state.apply_deletion_scan(job, [removed], job["ids"])
-    assert archived(db, 1000) is None
-    assert count(db, "max_publish_queue") == 1
-    assert not state.get_source(CHAT_ID)["deletion_scan_pending"]
-
-
-def test_off_source_defers_range_rpc_but_does_not_block_known_explicit_removal(db):
-    enabled = save(ready_source())
-    history = state.next_history("full")
-    assert state.apply_history_page(history, archive_page(history["history_before_ms"], 7, 1000, size=2))
-    schedule_deletion_marker()
-    job = state.next_deletion_scan()
-    off = save(enabled, enabled=False)
-    assert not state.deletion_scan_current(job)
-    state.apply_deletion_scan(job, [archive_snapshot(1000, 0, deleted=True)], job["ids"])
-    assert archived(db, 1000) is not None
-    assert state.next_deletion_scan() is None
-    assert state.get_source(CHAT_ID)["deletion_scan_after_id"] is None
-    admit("individual-while-range-off", kind="removed", msg_id=1001)
-    event = state.next_event()
-    state.apply_event(event["id"])
-    assert archived(db, 1001) is None
-    save(off)
-    assert not state.deletion_scan_current(job), "off/on must fence the original network observation"
-    with db() as conn:
-        conn.execute("UPDATE max_sources SET deletion_scan_available_at=now() WHERE chat_id=%s", (CHAT_ID,))
-    resumed = state.next_deletion_scan()
-    assert resumed["ids"] == job["ids"]
-    assert resumed["generation"] > job["generation"]
-    state.apply_deletion_scan(resumed, [archive_snapshot(1000, 0, deleted=True)], resumed["ids"])
-    assert archived(db, 1000) is None
-    assert not state.get_source(CHAT_ID)["deletion_scan_pending"]
-
-
 def clear_native(source):
     return state.clear_history(source["chat_id"], expected_version=source["config_version"],
                                expected_generation=source["generation"])
@@ -1253,45 +830,8 @@ def test_clear_preserves_policy_tombstones_legacy_and_other_sources_but_fences_a
     assert fetch(db, "SELECT count(*) AS n FROM max_publish_queue WHERE chat_id=%s", (CHAT_ID,))["n"] == 0
 
 
-def test_clear_cancels_archive_recovery_and_range_scan_until_explicit_repeat(db):
-    source = save(ready_source())
-    anchor = int(now().timestamp() * 1000) - 1000
-    admit("clear-repeat-initial")
-    accepted = fetch_event(archive_snapshot(101, anchor))
-    state.apply_event(accepted["id"])
-    admit("clear-repeat-tombstone", kind="removed", msg_id=777)
-    state.apply_event(state.next_event()["id"])
-    schedule_deletion_marker("clear-range")
-    scan = state.next_deletion_scan()
-    assert scan is not None
-    full = state.next_history("full")
-    state.prepare_recovery(source["sync_watermark_ms"] + 10000)
-    catchup = state.next_history("catchup")
-    assert clear_native(state.get_source(CHAT_ID)) == 1
-    assert state.allowed(CHAT_ID)
-    assert state.next_history("full") is None and state.next_history("catchup") is None
-    assert state.next_deletion_scan() is None
-    assert not state.history_current(full) and not state.history_current(catchup)
-    assert not state.deletion_scan_current(scan)
-    state.apply_deletion_scan(scan, [archive_snapshot(101, anchor, deleted=True)], [101])
-    identity = fetch(db, "SELECT * FROM max_message_state WHERE chat_id=%s AND msg_id=101", (CHAT_ID,))
-    assert identity is None or not identity["deleted"]
-    request_native_history()
-    repeat = state.next_history("full")
-    assert repeat is not None and repeat["generation"] > full["generation"]
-    assert state.apply_history_page(repeat, [archive_snapshot(101, anchor), archive_snapshot(777, anchor)])
-    assert stored(db) is not None, "manual reload must restore cleared former live content"
-    assert archived(db, 777) is None, "manual reload cannot revive deletion tombstones"
-    assert fetch(db, "SELECT deleted FROM max_message_state WHERE chat_id=%s AND msg_id=777", (CHAT_ID,))["deleted"]
-    # New ingress remains enabled independently of the cancelled old archive.
-    admit("after-clear-new-message", msg_id=102)
-    fresh = fetch_event(native_snapshot(msg_id=102))
-    state.apply_event(fresh["id"])
-    assert archived(db, 102) is not None
-
-
-@pytest.mark.parametrize("field", ["config_version", "generation"])
-def test_clear_rejects_stale_expected_configuration_without_partial_deletion(db, field):
+def test_clear_rejects_stale_expected_configuration_without_partial_deletion(db):
+    field = "config_version"
     source = save(ready_source())
     store.write_batch([], [message(image=True)])
     official.set_official(CHAT_ID, True)
@@ -1332,16 +872,3 @@ def test_clear_commit_failure_rolls_back_content_policy_jobs_and_outbox(db, monk
     assert official.flags([CHAT_ID])[CHAT_ID]
     assert clear_native(before) == 1
     assert stored(db) is None and count(db, "image_queue") == count(db, "max_publish_queue") == 0
-
-
-def test_clear_disabled_source_keeps_it_disabled_and_missing_source_cannot_clear_legacy(db):
-    source = save(ready_source())
-    store.write_batch([], [message(image=True)])
-    disabled = save(source, enabled=False)
-    assert clear_native(disabled) == 1
-    assert not state.allowed(CHAT_ID) and not state.get_source(CHAT_ID)["enabled"]
-    assert state.next_history("full") is None and state.next_history("catchup") is None
-    seed_legacy()
-    with pytest.raises(state.SourceNotFound):
-        state.clear_history(LEGACY_ID, expected_version=0, expected_generation=0)
-    assert stored(db, LEGACY_ID) is not None

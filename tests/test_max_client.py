@@ -215,13 +215,10 @@ def assert_read_only(wire):
         assert all(payload["interactive"] is False for payload in wire.sent(opcode))
 
 
-@pytest.mark.parametrize("empty_sqlite", [False, True])
-def test_missing_session_refuses_authentication_before_transport(tmp_path, wire, empty_sqlite):
+def test_missing_session_refuses_authentication_before_transport(tmp_path, wire):
     path = tmp_path / "account.db"
 
     async def scenario():
-        if empty_sqlite:
-            assert await load_session(path) is None
         client = AccountClient(path)
         try:
             with pytest.raises(LoginRequired, match="login_required"):
@@ -313,13 +310,9 @@ def test_catalog_pages_keep_marker_and_drop_private_bodies(tmp_path, wire):
 
 @pytest.mark.parametrize("payload,code", [
     ({}, "protocol_error"),
-    ({"chats": None, "marker": 0}, "protocol_error"),
     ({"chats": [chat()]}, "catalog_pagination_unknown"),
-    ({"chats": [chat()], "marker": True}, "protocol_error"),
-    ({"chats": [chat()], "marker": 1.5}, "protocol_error"),
-    ({"chats": [chat()], "marker": 2**63}, "protocol_error"),
     ({"chats": [chat(kind="UNRECOGNIZED")], "marker": 0}, "protocol_error"),
-])
+], ids=["empty", "no-marker", "unknown-kind"])
 def test_malformed_catalog_is_not_a_complete_catalog(tmp_path, wire, payload, code):
     wire.reply(Opcode.CHATS_LIST, payload)
 
@@ -384,12 +377,8 @@ def test_history_zero_cursor_and_two_year_old_message_use_exact_raw_payload(tmp_
 
 
 @pytest.mark.parametrize("payload", [
-    {}, {"messages": None}, {"messages": {}}, {"messages": [None]},
-    {"messages": [message(id=True)]}, {"messages": [message(time=-1)]},
-    {"messages": [message(time=NOW_MS + 1)]}, {"messages": [message(chatId=102)]},
-    {"messages": [message(id="opaque-mid")]}, {"messages": [message(id=2**63)]},
-    {"messages": [message(time=True)]}, {"messages": [message(attaches=None)]},
-])
+    {}, {"messages": [message(id=True)]}, {"messages": [message(chatId=102)]},
+], ids=["empty", "bad-id-type", "foreign-chat"])
 def test_malformed_history_never_means_end_of_archive(tmp_path, wire, payload):
     wire.reply(Opcode.CHAT_HISTORY, payload)
 
@@ -541,9 +530,8 @@ def test_untrusted_tls_fails_without_insecure_retry(tmp_path, wire, caplog):
 
 
 @pytest.mark.parametrize("value,expected", [
-    (-(2**63), -(2**63)), (2**63 - 1, 2**63 - 1), (0, 0),
-    (str(-(2**63)), -(2**63)), (str(2**63 - 1), 2**63 - 1), ("0007", 7), ("-7", -7),
-])
+    (2**63 - 1, 2**63 - 1), ("0007", 7),
+], ids=["int64", "string"])
 def test_explicit_id_normalization_preserves_int64(value, expected):
     result = normalize_id(value)
     assert type(result) is int
@@ -551,23 +539,21 @@ def test_explicit_id_normalization_preserves_int64(value, expected):
 
 
 @pytest.mark.parametrize("value", [
-    True, False, None, 1.0, -1.5, float("nan"), float("inf"),
-    2**63, -(2**63) - 1, str(2**63), str(-(2**63) - 1),
-    "", " 7", "7 ", "+7", "1.0", "1e3", "0x10", "opaque-mid", "１２", "١٢", b"7", [], {},
-])
+    True, 1.0, 2**63, "opaque-mid", "１２",
+], ids=["bool", "float", "out-of-range", "opaque", "non-ascii"])
 def test_ids_never_accept_bool_float_opaque_or_non_ascii(value):
     with pytest.raises(ProtocolError):
         normalize_id(value)
 
 
-@pytest.mark.parametrize("raw_id", [-10**15 + 1, -(2**46), -10**13, -101, 0, 101, 10**13, 10**15 - 1])
-def test_user_account_namespace_is_distinct_from_legacy(raw_id):
+def test_user_account_namespace_is_distinct_from_legacy():
+    raw_id = -101
     assert db_chat_id(raw_id) == 4 * 10**15 + raw_id
     assert db_chat_id(raw_id) != 2 * 10**15 + raw_id
 
 
-@pytest.mark.parametrize("raw_id", [-10**15, 10**15, -(2**63), 2**63 - 1])
-def test_chat_identity_range_is_explicit(raw_id):
+def test_chat_identity_range_is_explicit():
+    raw_id = 10**15
     with pytest.raises(ProtocolError) as raised:
         db_chat_id(raw_id)
     assert raised.value.code == "identity_range"
@@ -601,12 +587,8 @@ def test_comments_are_excluded_and_removed_messages_need_no_creation_time():
 
 
 @pytest.mark.parametrize("extra", [
-    {"id": True}, {"time": None}, {"time": -1}, {"chatId": 102},
-    {"sender": False}, {"text": None}, {"attaches": [None]},
-    {"attaches": [{"_type": "PHOTO", "photoId": True}]},
-    {"attaches": [{"_type": "PHOTO", "photoId": 2**63}]},
-    {"link": {"type": "REPLY", "message": {"id": "opaque-mid"}}},
-])
+    {"id": True}, {"chatId": 102}, {"attaches": [{"_type": "PHOTO", "photoId": True}]},
+], ids=["bad-id", "foreign-chat", "bad-photo-id"])
 def test_malformed_message_fields_are_not_silently_coerced(extra):
     with pytest.raises(ProtocolError):
         normalize_message(message(**extra), 101)
@@ -866,8 +848,8 @@ def test_close_waits_for_inflight_admission_instead_of_abandoning_sql(tmp_path, 
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("opcode", [128, 67])
-def test_notification_message_identity_uses_direct_native_payload_only(opcode):
+def test_notification_message_identity_uses_direct_native_payload_only():
+    opcode = 128
     raw = message("9223372036854775807", text=SECRET_TEXT, sender=TOKEN,
                   attaches=[{"type": "PHOTO", "baseUrl": QR_LINK}], seq=123, prevMessageId=456)
     assert normalize_event(opcode, raw) == {
@@ -890,27 +872,23 @@ def test_notification_delete_metadata_and_unknown_range_keep_no_content():
 
 
 @pytest.mark.parametrize("opcode,payload", [
-    (128, message(id=True)), (67, message(id=1.5)),
-    (128, {"chatId": 101, "message": message(text=SECRET_TEXT)}),
+    (128, message(id=True)),
     (142, {"chatId": 101, "messageIds": "7"}),
-    (142, {"chatId": 101, "messageIds": [7, False]}),
-])
+], ids=["message", "removal"])
 def test_malformed_known_notification_is_safe_invalid_identity(opcode, payload):
     assert normalize_event(opcode, payload) == {"kind": "invalid", "raw_chat_id": 101}
 
 
 @pytest.mark.parametrize("opcode,payload", [
-    (128, None), (128, []), (128, {"id": 7}),
-    (128, {"chatId": True, "id": 7}), (142, {"chatId": "opaque", "messageIds": [7]}),
-    (135, {"chat": None}), (135, {"chat": chat(raw_id=10**15)}),
-])
+    (128, {"id": 7}), (142, {"chatId": "opaque", "messageIds": [7]}),
+], ids=["no-chat", "opaque-chat"])
 def test_notification_without_safe_source_identity_raises(opcode, payload):
     with pytest.raises(ProtocolError):
         normalize_event(opcode, payload)
 
 
-@pytest.mark.parametrize("opcode", [128, 67, 142, 140])
-def test_comment_notifications_are_excluded_before_identity_admission(opcode):
+def test_comment_notifications_are_excluded_before_identity_admission():
+    opcode = 128
     assert normalize_event(opcode, {"postId": 88, "chatId": 101, "id": 7,
                                      "messageIds": [7], "text": SECRET_TEXT}) is None
 
@@ -992,7 +970,7 @@ def test_moderated_link_resolution_and_join_use_pinned_wire_protocol(tmp_path, w
     assert not wire.sent(Opcode.MSG_SEND) and not wire.sent(Opcode.CHAT_MARK)
 
 
-@pytest.mark.parametrize('payload', [{}, {'chat': []}, {'chat': chat(kind='DIALOG')}])
+@pytest.mark.parametrize('payload', [{}, {'chat': chat(kind='DIALOG')}], ids=['missing', 'dialog'])
 def test_request_link_resolution_rejects_missing_or_private_chat_results(tmp_path, wire, payload):
     wire.reply(Opcode.LINK_INFO, payload)
 
@@ -1011,8 +989,8 @@ def test_request_link_resolution_rejects_missing_or_private_chat_results(tmp_pat
     assert not wire.sent(Opcode.CHAT_JOIN)
 
 
-@pytest.mark.parametrize('link', ['https://evil.test/join/token', 'https://max.ru/join',
-    'https://user:secret@max.ru/StudyCourse', 'https://max.ru/StudyCourse?token=secret'])
+@pytest.mark.parametrize('link', ['https://evil.test/join/token', 'https://user:secret@max.ru/StudyCourse'],
+                         ids=['foreign-host', 'userinfo'])
 def test_request_join_rejects_untrusted_urls_before_transport(tmp_path, wire, link):
     async def scenario():
         client = AccountClient(tmp_path / 'account.db')

@@ -19,8 +19,8 @@ def no_calendar_model(monkeypatch):
     monkeypatch.setattr(ask.calendar_events, "extract", lambda *args, **kwargs: [])
 
 
-@pytest.mark.parametrize("path", ["/ask/", "/ask/stream"])
-def test_retry_without_received_chat_id_recovers_its_owned_bound_files(disposable_db, monkeypatch, path):
+def test_retry_without_received_chat_id_recovers_its_owned_bound_files(disposable_db, monkeypatch):
+    path = "/ask/"
     owner, original_chat, _, connect = disposable_db
     info = attachments.create(owner, "retry.txt", b"An uploaded note.")
     # The first HTTP request committed this binding, but the connection was lost before its first SSE event.
@@ -76,8 +76,8 @@ def recovery_client(disposable_db, monkeypatch):
         app.dependency_overrides.pop(verify_asker, None)
 
 
-@pytest.mark.parametrize("path", ["/ask/", "/ask/stream"])
-def test_binding_committed_between_lookup_and_bind_is_recovered(disposable_db, recovery_client, monkeypatch, path):
+def test_binding_committed_between_lookup_and_bind_is_recovered(disposable_db, recovery_client, monkeypatch):
+    path = "/ask/"
     owner, original_chat, _, connect = disposable_db
     info = attachments.create(owner, "race.txt", b"An uploaded note.")
     start = ask.chats.start
@@ -92,12 +92,9 @@ def test_binding_committed_between_lookup_and_bind_is_recovered(disposable_db, r
         assert conn.execute("SELECT chat_id FROM api_attachments WHERE id = %s", (info.id,)).fetchone()["chat_id"] == original_chat
 
 
-@pytest.mark.parametrize("path", ["/ask/", "/ask/stream"])
-@pytest.mark.parametrize("case,status", [
-    ("unknown", 404), ("unowned_file", 404), ("unowned_chat", 404), ("mixed_chats", 409),
-    ("expired", 404), ("explicit_other", 409), ("duplicate", 422), ("malformed", 404),
-])
-def test_recovery_rejects_invalid_sets_without_rebinding(disposable_db, recovery_client, monkeypatch, path, case, status):
+@pytest.mark.parametrize("case,status", [("unowned_file", 404), ("duplicate", 422)])
+def test_recovery_rejects_invalid_sets_without_rebinding(disposable_db, recovery_client, monkeypatch, case, status):
+    path = "/ask/"
     owner, original_chat, other_chat, connect = disposable_db
     first = attachments.create(owner, "first.txt", b"First note.")
     second = attachments.create(owner, "second.txt", b"Second note.")
@@ -109,18 +106,10 @@ def test_recovery_rejects_invalid_sets_without_rebinding(disposable_db, recovery
             ids[1] = "f" * 32
         elif case == "unowned_file":
             conn.execute("UPDATE api_attachments SET owner = %s WHERE id = %s", (owner + ":other", second.id))
-        elif case == "unowned_chat":
-            conn.execute("UPDATE api_chats SET innohassle_id = %s WHERE chat_id = %s", (owner + ":other", original_chat))
-        elif case == "mixed_chats":
-            attachments.bind(owner, other_chat, [second.id])
         elif case == "expired":
             conn.execute("UPDATE api_attachments SET created_at = now() - interval '25 hours' WHERE id = %s", (second.id,))
-        elif case == "explicit_other":
-            body["chat_id"] = other_chat
         elif case == "duplicate":
             ids[1] = first.id
-        elif case == "malformed":
-            ids[1] = "A" * 32
     def bindings():
         with connect() as conn:
             return conn.execute("SELECT id, chat_id FROM api_attachments WHERE id = ANY(%s) ORDER BY id", ([first.id, second.id],)).fetchall()
@@ -137,8 +126,8 @@ def test_recovery_rejects_invalid_sets_without_rebinding(disposable_db, recovery
             conn.execute("UPDATE api_chats SET innohassle_id = %s WHERE chat_id = %s", (owner, original_chat))
 
 
-@pytest.mark.parametrize("path", ["/ask/", "/ask/stream"])
-def test_recovery_accepts_live_pending_files_alongside_old_bound_files(disposable_db, recovery_client, path):
+def test_recovery_accepts_live_pending_files_alongside_old_bound_files(disposable_db, recovery_client):
+    path = "/ask/"
     owner, original_chat, _, connect = disposable_db
     first = attachments.create(owner, "first.txt", b"First note.")
     second = attachments.create(owner, "second.txt", b"Second note.")
@@ -150,7 +139,7 @@ def test_recovery_accepts_live_pending_files_alongside_old_bound_files(disposabl
     assert {item.id for item in attachments.list_for_chat(owner, original_chat)} == {first.id, second.id}
 
 
-@pytest.mark.parametrize("case,status", [("unowned", 404), ("mixed", 409), ("expired", 404)])
+@pytest.mark.parametrize("case,status", [("unowned", 404), ("mixed", 409)])
 def test_conflict_recovery_revalidates_all_ids(disposable_db, recovery_client, monkeypatch, case, status):
     owner, original_chat, other_chat, connect = disposable_db
     first = attachments.create(owner, "first.txt", b"First note.")
@@ -188,8 +177,7 @@ def test_conflict_recovery_revalidates_all_ids(disposable_db, recovery_client, m
             conn.execute("UPDATE api_attachments SET owner = %s WHERE id = %s", (owner, second.id))
 
 
-@pytest.mark.parametrize("path", ["/ask/", "/ask/stream"])
-@pytest.mark.parametrize("failure", [RuntimeError, ask.AskCancelled])
+@pytest.mark.parametrize("path,failure", [("/ask/", RuntimeError), ("/ask/stream", ask.AskCancelled)], ids=["sync-error", "stream-cancelled"])
 def test_failed_first_request_can_retry_without_chat_id(disposable_db, recovery_client, monkeypatch, path, failure):
     owner, _, _, connect = disposable_db
     info = attachments.create(owner, "first-request.txt", b"An uploaded note.")

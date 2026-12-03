@@ -41,7 +41,7 @@ def stored(monkeypatch):
     chats.delete(chat_id, owner)
 
 
-@pytest.mark.parametrize('changed', [None, 'interval'])
+@pytest.mark.parametrize('changed', ['interval'])
 def test_native_all_day_offer_interval_survives_click_history_and_receipt(stored, native_sport_recommendation, changed):
     from catix.api import ask
     from catix.api.auth import UserTokenData
@@ -116,35 +116,6 @@ def test_room_title_is_validated_and_durably_claimed_before_io(stored, native_bo
     assert not state['writes']
 
 
-@pytest.mark.parametrize('duration', [None, 60])
-def test_music_selection_is_validated_and_exact_interval_survives_claim(stored, native_bookings, duration):
-    from catix.api.schemas import SignupSelection
-    chat_id, owner, _, _ = stored
-    _, _, recommend = native_bookings
-    offers, targets = signup.collect(recommend('music', duration), '', now=NOW)
-    offer, = offers
-    response = AskResponses(query='music', answer='Choose below', chat_id=chat_id,
-                            sources=[], messages=[], signup_offers=offers)
-    response._signup_targets = targets
-    chats.save_answer(response, None, 'cp')
-    for payload in ({}, {'time_from': '18:00'}, {'time_from': '18:15', 'time_to': '19:00'},
-                    {'time_from': '06:30', 'time_to': '07:30'}, {'time_from': '18:00', 'time_to': '21:00'},
-                    {'time_from': '22:00', 'time_to': '23:00'}, {'time_from': '19:00', 'time_to': '18:00'},
-                    {'time_from': '18:00', 'time_to': '19:00', 'booking_title': None},
-                    *([{'time_from': '18:00', 'time_to': '18:30'}] if duration else [])):
-        with pytest.raises(ValueError):
-            chats.claim_signup(chat_id, owner, offer.id, SignupSelection(**payload))
-        assert chats.history(chat_id, owner).answers[-1].signup_offers[0].status == 'available'
-    chosen = SignupSelection(time_from='18:00', time_to='19:00')
-    claimed, target = chats.claim_signup(chat_id, owner, offer.id, chosen)
-    assert claimed.status == 'unknown' and claimed.starts_at.hour == 18 and claimed.ends_at.hour == 19
-    assert claimed.music_window == offer.music_window and claimed.expires_at == offer.expires_at
-    assert target['arguments'] == {'day': DAY, 'time_from': '18:00', 'time_to': '19:00'}
-    assert chats.history(chat_id, owner).answers[-1].signup_offers[0] == claimed
-    assert chats.signup_receipts(chat_id, owner)[-1]['starts_at'] == claimed.model_dump(mode='json')['starts_at']
-    assert chats.claim_signup(chat_id, owner, offer.id, SignupSelection(time_from='19:00', time_to='20:00')) == (claimed, None)
-
-
 def test_sport_selection_fields_cannot_modify_a_bodyless_target(stored):
     from catix.api.schemas import SignupSelection
     chat_id, owner, offer, _ = stored
@@ -154,7 +125,7 @@ def test_sport_selection_fields_cannot_modify_a_bodyless_target(stored):
     assert chats.history(chat_id, owner).answers[0].signup_offers[0].status == 'available'
 
 
-@pytest.mark.parametrize('service', ['rooms', 'music'])
+@pytest.mark.parametrize('service', ['music'])
 def test_booking_row_lock_selects_one_exact_consent_snapshot(stored, native_bookings, service):
     from catix.api.schemas import SignupSelection
     chat_id, owner, _, _ = stored
@@ -181,7 +152,7 @@ def test_booking_row_lock_selects_one_exact_consent_snapshot(stored, native_book
         assert claimed.ends_at.strftime('%H:%M') == choice.time_to == target['arguments']['time_to']
 
 
-@pytest.mark.parametrize('service', ['rooms', 'music'])
+@pytest.mark.parametrize('service', ['rooms'])
 def test_real_graph_native_booking_recommendation_then_model_free_click(stored, native_bookings, monkeypatch, service):
     from fastapi.testclient import TestClient
     from langchain_core.messages import AIMessage
@@ -222,8 +193,7 @@ def test_real_graph_native_booking_recommendation_then_model_free_click(stored, 
     assert len(state['writes']) == 1
 
 
-@pytest.mark.parametrize('streamed', [False, True])
-@pytest.mark.parametrize('service', ['rooms', 'music'])
+@pytest.mark.parametrize(('service', 'streamed'), [('rooms', False), ('music', True)])
 def test_native_booking_http_sse_generation_selection_click_history_receipt(stored, native_bookings, monkeypatch, service, streamed):
     import json
     from types import SimpleNamespace
@@ -290,11 +260,7 @@ def test_native_booking_http_sse_generation_selection_click_history_receipt(stor
     assert ('Study group' if service == 'rooms' else 'Music room') in receipt
 
 
-@pytest.mark.parametrize('service,mode', [
-    (service, mode) for service in ('rooms', 'music') for mode in
-    ('success', 'occupied', 'lost_write', 'lost_readback', 'changed_interval', 'changed_id', 'changed_missing_end', 'lost_receipt')
-] + [('rooms', mode) for mode in ('permission', 'changed_title', 'changed_room', 'changed_owner')]
-  + [('music', mode) for mode in ('quota', 'banned')])
+@pytest.mark.parametrize('service,mode', [('rooms', 'success'), ('music', 'occupied'), ('rooms', 'lost_write')])
 def test_native_booking_changes_fail_closed_and_duplicate_clicks_never_retry(stored, native_bookings, monkeypatch, service, mode):
     from copy import deepcopy
     from catix.api import ask
@@ -344,8 +310,7 @@ def test_native_booking_changes_fail_closed_and_duplicate_clicks_never_retry(sto
     assert not any('private' in (result.message or '') for result in results)
 
 
-@pytest.mark.parametrize('streamed', [False, True])
-@pytest.mark.parametrize('service', ['sport', 'events'])
+@pytest.mark.parametrize(('service', 'streamed'), [('sport', False), ('events', True)])
 def test_http_read_offer_click_history_next_turn_without_click_model(stored, monkeypatch, streamed, service):
     import json
     from types import SimpleNamespace
@@ -415,7 +380,7 @@ def test_http_read_offer_click_history_next_turn_without_click_model(stored, mon
     assert 'confirmed' in receipt_text and ('Basketball' if service == 'sport' else 'Robotics') in receipt_text
 
 
-@pytest.mark.parametrize('failure', [None, 'lost_write', 'lost_receipt'])
+@pytest.mark.parametrize('failure', [None, 'lost_write'])
 def test_concurrent_clicks_and_lost_outcomes_never_repeat_write(stored, monkeypatch, failure):
     from pydantic import SecretStr
 

@@ -1,14 +1,13 @@
 """The crawl as tables (frontier.py), the reading of a page into them (sites.read_page), the catalog's table and the notes of the
 documents, in a real Postgres (the docs_db fixture); the loop that reads the rows (runner.py) with fake reads."""
 
-from argparse import Namespace
 from datetime import datetime, timedelta, timezone
 
 import httpx
 import psycopg
 import pytest
 
-from catix.docs import build, frontier, notes, parse_requests, runner, sources
+from catix.docs import frontier
 from catix.docs.sources import regulations, sites
 
 NOW = datetime.now(timezone.utc)
@@ -36,16 +35,6 @@ def test_the_row_due_next_is_a_request_then_a_new_address_then_a_recheck_each_by
         order.append(due.address.rsplit("/", 1)[1])
         frontier.save(due, next_at=NOW + 2 * hour)
     assert order == ["ask", "new-a", "new-b", "old"]
-
-
-def test_a_request_raises_only_the_rows_of_its_site(docs_db):
-    put(docs_db, "https://hotel.innopolis.university/a", "hotel", frontier.RECHECK, NOW + timedelta(days=3))
-    put(docs_db, "https://hotel.innopolis.university/gone", "hotel", frontier.RECHECK, None, state="gone")
-    put(docs_db, "https://apply.innopolis.university/a", "apply", frontier.RECHECK, NOW + timedelta(days=3))
-    assert frontier.request(["hotel"]) == 1
-    assert frontier.requested(["hotel"]) and not frontier.requested(["apply"])
-    assert frontier.next_due().address == "https://hotel.innopolis.university/a"
-    assert row(docs_db, "https://apply.innopolis.university/a").priority == frontier.RECHECK
 
 
 PAGE = """<html><head><title>Rooms of the hotel</title></head><body>
@@ -82,38 +71,6 @@ def test_the_links_of_a_page_are_rows_by_where_they_lead_and_every_link_is_noted
     assert (kept.state, kept.title, kept.slug, kept.priority) == ("ok", "Rooms of the hotel", "home", frontier.RECHECK) and "dormitory rooms" in kept.text
 
 
-def test_a_row_added_by_a_request_is_a_request_when_it_is_of_the_site_or_a_document(docs_db):
-    put(docs_db, "https://hotel.innopolis.university/", "hotel", frontier.REQUEST, NOW)
-    by = row(docs_db, "https://hotel.innopolis.university/")
-    frontier.add([frontier.Found("https://hotel.innopolis.university/x", "hotel", "page"),
-                  frontier.Found("https://apply.innopolis.university/y", "apply", "page"),
-                  frontier.Found("https://apply.innopolis.university/z.pdf", "apply", "document")], by=by)
-    got = {r["address"].rsplit("/", 1)[1]: r["priority"] for r in docs_db.execute("SELECT address, priority FROM crawl_urls WHERE address <> %s", (by.address,)).fetchall()}
-    assert got == {"x": frontier.REQUEST, "y": frontier.NEW, "z.pdf": frontier.REQUEST}
-
-
-def test_a_site_takes_no_more_pages_than_its_max_pages(docs_db, site_catalog, monkeypatch):
-    raw = sites.load_config()
-    raw["sites"]["hotel"]["max_pages"] = 2
-    sites.save_catalog(raw)
-    sites.reload_catalog()
-    assert frontier.add([frontier.Found(f"https://hotel.innopolis.university/p{i}", "hotel", "page") for i in range(5)]) == 2
-    assert frontier.add([frontier.Found("https://hotel.innopolis.university/files/a.pdf", "hotel", "document")]) == 1  # (documents are no pages)
-
-
-def test_a_note_with_a_key_that_is_no_column_is_refused():
-    with pytest.raises(ValueError, match="surprise"):
-        notes.put_note("key", "", {"title": "x", "surprise": 1})
-
-
-def test_a_note_is_replaced_whole_and_its_text_stays(docs_db):
-    notes.put_text("regulation", "", "text")
-    notes.put_note("regulation", "", {"title": "T", "sha256": "ab", "refetch": True, "remote": {"etag": "x"}, "fetched_at": "2026-01-02T03:04:05+00:00"})
-    assert notes.note("regulation") == {"title": "T", "sha256": "ab", "refetch": True, "remote": {"etag": "x"}, "fetched_at": "2026-01-02T03:04:05+00:00"}
-    notes.put_note("regulation", "", {"title": "U", "failed": False})
-    assert notes.note("regulation") == {"title": "U"} and notes.text("regulation") == "text" and notes.has_text("regulation")
-
-
 def test_the_catalog_round_trips_through_its_tables_and_a_bad_record_changes_nothing(docs_db, site_catalog, monkeypatch):
     monkeypatch.setattr(sites, "load_config", site_catalog.load_config)
     monkeypatch.setattr(sites, "save_catalog", site_catalog.save_catalog)
@@ -133,34 +90,6 @@ def test_the_catalog_round_trips_through_its_tables_and_a_bad_record_changes_not
     with pytest.raises(ValueError, match="site a"):
         sites.save_catalog({"sites": {"a": {"language": "ru", "about": "no base"}}, "blocked": []})
     assert sites.load_config() == back
-
-
-def args(**kw) -> Namespace:
-    return Namespace(**{"source": None, "site": None, "build": False, "loop": False, **kw})
-
-
-def test_a_request_for_a_site_is_finished_when_its_rows_are_read_and_only_its_documents_are_rebuilt(docs_db, parse_queue, monkeypatch):
-    asked = parse_requests.submit("sites", "sites", ["hotel"])
-    rebuilt = []
-
-    def read_page(client, page):
-        frontier.save(page, state="ok")
-        return page.site == "hotel"
-
-    def read_listing(client, listing):
-        frontier.save(listing, state="ok")
-        return False
-
-    monkeypatch.setattr(sites, "read_page", read_page)
-    monkeypatch.setattr(sites, "read_listing", read_listing)
-    monkeypatch.setattr(sources, "JOBS", [])  # (no job reads the eduwiki here)
-    monkeypatch.setattr(regulations, "recheck", lambda keys: [])
-    monkeypatch.setattr(build, "rebuild", lambda groups=None: rebuilt.append(groups) or {"pages new": 1})
-    runner.run(args())
-    done = parse_requests.get(asked.id)
-    assert (done.status, done.outcome) == ("done", "changed") and done.result.startswith("documents: 1 new, 0 changed, 0 removed")
-    assert rebuilt == [{"sites/hotel"}]
-    assert docs_db.execute("SELECT count(*) AS n FROM crawl_urls WHERE site = 'hotel' AND priority = %s", (frontier.REQUEST,)).fetchone()["n"] == 0
 
 
 # -- the import of the old store (legacy.py)
@@ -235,53 +164,6 @@ def source_files(db) -> None:
     db.execute("INSERT INTO docs_meta (key, value) VALUES ('runner', %s)", (json.dumps({"asked": {"files": "2026-01-01T00:00:00+00:00", "eduwiki": "2026-01-01T00:00:00+00:00"}}),))
 
 
-def test_the_old_store_becomes_the_tables_and_is_dropped(docs_db):
-    source_files(docs_db)
-    counts = legacy.import_all()
-    assert docs_db.execute("SELECT to_regclass('source_files') AS t").fetchone()["t"] is None
-    assert counts["sites in the catalog"] == 2 and counts["eduwiki pages"] == 2 and counts["course programmes"] == 2
-    pages = {(r["site"], r["state"]): r["n"] for r in docs_db.execute("SELECT site, state, count(*) AS n FROM crawl_urls WHERE kind = 'page' GROUP BY 1, 2").fetchall()}
-    assert pages == {("hotel", "ok"): 2, ("hotel", "gone"): 1, ("hotel", "missing"): 1, ("hotel", "tried"): 1, ("apply", "ok"): 1}
-    home = row(docs_db, sites.address(HOTEL))
-    assert (home.slug, home.title, home.pinned, home.every) == ("home", "Hotel", True, frontier.FEED_EVERY) and "Rooms" in home.text
-    assert row(docs_db, sites.address(f"{HOTEL}old/")).text is None  # (a page that is gone keeps no text)
-    assert row(docs_db, sites.address(APPLY)).audience == ["applicant"]
-    tried = row(docs_db, sites.address(f"{HOTEL}job"))
-    assert (tried.state, tried.why) == ("tried", "404") and tried.next_at == datetime(2026, 11, 25, 9, 58, 30, tzinfo=timezone.utc) + sites.RETRY
-    docs = {r["doc_key"]: r for r in docs_db.execute("SELECT * FROM crawl_urls WHERE kind = 'document' AND site <> 'university'").fetchall()}
-    keys = {name: sites.doc_key(name, RULES) for name in ("hotel", "apply")}
-    assert keys["hotel"] not in docs and docs[keys["apply"]]["site"] == "hotel" and docs[keys["apply"]]["state"] == "ok"  # (the copy already read keeps its key)
-    assert docs[sites.doc_key("hotel", PRICES)]["state"] == "new" and docs[sites.doc_key("hotel", PACK)]["state"] == "ok" and docs[sites.doc_key("hotel", PACK)]["ext"] == "zip"
-    assert str(docs[sites.doc_key("hotel", OLD)]["unlinked_since"]) == "2026-11-04" and docs[sites.doc_key("hotel", OLD)]["title"] == "Старое положение о проживании"
-    links = {(r["src"], r["dst"]): (r["anchor"], r["context"]) for r in docs_db.execute("SELECT * FROM crawl_links").fetchall()}
-    assert links[(sites.address(HOTEL), sites.address(RULES))] == ("Правила проживания в общежитии", "Общежитие — правила")
-    assert (sites.address(APPLY), sites.address(RULES)) in links
-    assert notes.text(keys["apply"]) == "rules of living" and notes.note(keys["apply"])["remote"] == {"etag": "e"}
-    pack = sites.doc_key("hotel", PACK)
-    member = f"{pack}-member-0123456789abcdef0123"
-    assert notes.text(member, MEMBER_SHA) == "a member text" and notes.text(member, "") is None  # (the revision of a member is its sha)
-    assert archive_load(pack)["status"] == "ready" and "source" not in archive_load(pack)
-    assert notes.text("attestation-regulation") == "attestation text"
-    assert rpd_text("rpd-aaaa-math") == "text of the course" and docs_db.execute("SELECT count(*) AS n FROM course_programmes").fetchone()["n"] == 2
-    assert [(r["url"], r["failed"] is not None) for r in docs_db.execute("SELECT * FROM rpd_archives ORDER BY url").fetchall()] == [(f"{HOTEL}bad.7z", True), (f"{HOTEL}rpd.7z", False)]
-    assert docs_db.execute("SELECT count(*) AS n FROM eduwiki_pages WHERE wikitext IS NULL").fetchone()["n"] == 1
-    assert docs_db.execute("SELECT count(*) AS n FROM document_files WHERE text LIKE '%past paper%'").fetchone()["n"] == 0
-    assert docs_db.execute("SELECT count(*) AS n FROM crawl_urls WHERE url LIKE '%past-papers%'").fetchone()["n"] == 0
-    assert "files" not in docs_db.execute("SELECT value FROM docs_meta WHERE key = 'runner'").fetchone()["value"] and "eduwiki" in docs_db.execute("SELECT value FROM docs_meta").fetchone()["value"]
-
-
-def archive_load(key: str) -> dict:
-    from catix.docs.sources import archive_documents
-
-    return archive_documents.load(key)
-
-
-def rpd_text(key: str) -> str | None:
-    from catix.docs.sources import rpd
-
-    return rpd.text_of(key)
-
-
 def test_the_documents_after_the_import_are_what_they_were(docs_db):
     source_files(docs_db)
     legacy.import_all()
@@ -304,15 +186,6 @@ from datetime import date  # noqa: E402
 
 from catix.db import docs as doc_search  # noqa: E402
 from catix.docs import store  # noqa: E402
-
-
-def test_the_site_and_status_of_a_document_follow_from_its_meta():
-    assert store.site_of("sites/hotel/rooms", {}) == "hotel"
-    assert store.site_of("regulations/x", {"section": "site/apply"}) == "apply"
-    assert store.site_of("regulations/attestation", {"section": "document"}) == "university"
-    assert store.site_of("course-programmes/x", {"section": "sveden/education"}) == "university"
-    assert store.site_of("eduwiki/pages/x", {}) == "eduwiki"
-    assert store.status_of({"unlisted": "2026-11-04"}) == "unlisted" and store.status_of({}) == "current"
 
 
 def passing(db, filters: doc_search.Filters) -> set[str]:

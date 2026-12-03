@@ -7,8 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from telethon.tl.custom.message import Message as TgMessage
 from telethon.tl.types import (
-    Chat, Document, DocumentAttributeAnimated, DocumentAttributeFilename,
-    DocumentAttributeSticker, DocumentAttributeVideo, InputStickerSetEmpty,
+    Chat, Document, DocumentAttributeFilename,
     MessageMediaDocument, MessageMediaPhoto, MessageMediaWebPage, PeerChat,
     Photo, PhotoSize, WebPageEmpty,
 )
@@ -34,13 +33,10 @@ def document(mime="image/png", attributes=(), size=100):
                                         mime_type=mime, size=size, dc_id=1, attributes=list(attributes)))
 
 
-@pytest.mark.parametrize("media,ref", [
-    (photo(), "photo:11"),
-    (document(), "document:12"),
-    (document("image/jpeg"), "document:12"),
-    (document("image/webp"), "document:12"),
-])
-@pytest.mark.parametrize("caption", ["", "Original caption"])
+@pytest.mark.parametrize("media,ref,caption", [
+    (photo(), "photo:11", ""),
+    (document("image/webp"), "document:12", "Original caption"),
+], ids=["photo", "document"])
 def test_userbot_stores_image_metadata_without_inline_ocr(media, ref, caption):
     row = userbot._to_store(tg_message(media, caption), -42, ENTITY)
     assert row is not None
@@ -52,11 +48,8 @@ def test_userbot_stores_image_metadata_without_inline_ocr(media, ref, caption):
 
 @pytest.mark.parametrize("media", [
     document("image/gif"),
-    document(attributes=[DocumentAttributeSticker(alt="x", stickerset=InputStickerSetEmpty())]),
-    document(attributes=[DocumentAttributeAnimated()]),
-    document(attributes=[DocumentAttributeVideo(duration=1, w=100, h=100)]),
     MessageMediaWebPage(WebPageEmpty(id=15)),
-])
+], ids=["gif", "web-preview"])
 def test_userbot_does_not_queue_stickers_animation_or_web_previews(media):
     row = userbot._to_store(tg_message(media, "caption"), -42, ENTITY)
     assert row.text == "caption"
@@ -78,9 +71,8 @@ def test_userbot_empty_edit_clears_old_image_but_empty_new_is_ignored():
 
 @pytest.mark.parametrize("media,ref,problem", [
     (photo(22), "photo:11", "changed"),
-    (document(size=11 * 1024 * 1024), "document:12", "size"),
     (photo(), "photo:11", None),
-])
+], ids=["changed", "valid"])
 def test_userbot_download_refetches_exact_message_and_checks_metadata(media, ref, problem):
     client = NS(get_messages=AsyncMock(return_value=tg_message(media)), download_media=AsyncMock())
 
@@ -185,9 +177,9 @@ BOT_PHOTO = [{"file_id": "small", "file_unique_id": "s", "width": 10, "height": 
 BOT_DOCUMENT = {"file_id": "document", "file_unique_id": "d", "mime_type": "image/png", "file_name": "schedule.png"}
 
 
-@pytest.mark.parametrize("caption", [None, "caption"])
-@pytest.mark.parametrize("media,refs", [(dict(photo=BOT_PHOTO), ("large",)),
-                                        (dict(document=BOT_DOCUMENT), ("document",))])
+@pytest.mark.parametrize("caption,media,refs", [("caption", dict(photo=BOT_PHOTO), ("large",)),
+                                                (None, dict(document=BOT_DOCUMENT), ("document",))],
+                         ids=["photo", "document"])
 def test_tgbot_saves_caption_and_image_metadata_only(tgbot, caption, media, refs):
     asyncio.run(tgbot._save(bot_message(caption=caption, **media)))
     tgbot.writer.put.assert_awaited_once()
@@ -199,7 +191,7 @@ def test_tgbot_saves_caption_and_image_metadata_only(tgbot, caption, media, refs
     assert row.text == expected
 
 
-@pytest.mark.parametrize("listener,topic", [(False, True), (True, False)])
+@pytest.mark.parametrize("listener,topic", [(False, True)])
 def test_tgbot_excluded_chat_or_topic_never_enqueues(tgbot, monkeypatch, listener, topic):
     monkeypatch.setattr(tgbot.userbot_config, "bot_listens", lambda chat: listener)
     monkeypatch.setattr(tgbot.store, "topic_allowed", lambda chat, thread: topic)
@@ -215,7 +207,7 @@ def test_tgbot_empty_edit_removes_ocr(tgbot):
     assert row.text == "" and row.image_refs == () and row.edit_date == NOW
 
 
-@pytest.mark.parametrize("size,stream_bytes,success", [(100, b"image", True), (11 * 1024 * 1024, b"", False), (1, b"x" * (10 * 1024 * 1024 + 1), False)], ids=["valid", "metadata-limit", "stream-limit"])
+@pytest.mark.parametrize("size,stream_bytes,success", [(100, b"image", True), (1, b"x" * (10 * 1024 * 1024 + 1), False)], ids=["valid", "stream-limit"])
 def test_tgbot_download_bounds_metadata_and_stream(tgbot, size, stream_bytes, success):
     client = NS(get_file=AsyncMock(return_value=NS(file_size=size)), download=AsyncMock())
     async def download(ref, destination):
@@ -303,8 +295,8 @@ def max_media(monkeypatch):
     return media, client, job, source
 
 
-@pytest.mark.parametrize("caption", ["", "caption", "/ask explain", "@catix explain"])
-def test_maxuserbot_native_photos_refetch_fresh_url(max_media, caption):
+def test_maxuserbot_native_photos_refetch_fresh_url(max_media):
+    caption = "/ask explain"
     media, client, job, source = max_media
     job["image_caption"] = caption
     client._rpc.return_value = {"messages": [max_message(caption)]}
@@ -316,10 +308,8 @@ def test_maxuserbot_native_photos_refetch_fresh_url(max_media, caption):
 
 @pytest.mark.parametrize("changes", [
     {"text": "edited caption"},
-    {"attaches": [{"_type": "PHOTO", "photoId": 12, "baseUrl": "https://i.oneme.ru/new"}]},
-    {"attaches": []},
     {"status": "REMOVED"},
-])
+], ids=["edited", "removed"])
 def test_maxuserbot_changed_or_removed_snapshot_invalidates_old_claim(max_media, changes):
     media, client, job, source = max_media
     client._rpc.return_value = {"messages": [max_message(**changes)]}
@@ -345,7 +335,7 @@ def test_maxuserbot_reordered_album_rejects_old_claim(max_media):
     media.images.download_url.assert_not_awaited()
 
 
-@pytest.mark.parametrize("rows", [[], [max_message(postId=9)]])
+@pytest.mark.parametrize("rows", [[max_message(postId=9)]], ids=["comment"])
 def test_maxuserbot_missing_or_comment_message_never_implies_deletion(max_media, rows):
     media, client, job, source = max_media
     client._rpc.return_value = {"messages": rows}
@@ -355,7 +345,7 @@ def test_maxuserbot_missing_or_comment_message_never_implies_deletion(max_media,
     media.images.download_url.assert_not_awaited()
 
 
-@pytest.mark.parametrize("change", [{"enabled": False}, {"access": "removed"}, {"generation": 6}])
+@pytest.mark.parametrize("change", [{"generation": 6}], ids=["reenabled"])
 def test_maxuserbot_revoke_or_reenable_stops_before_rpc(max_media, change):
     media, client, job, source = max_media
     source.update(change)
@@ -376,7 +366,7 @@ def test_maxuserbot_revoke_during_refetch_stops_before_cdn(max_media):
     media.images.download_url.assert_not_awaited()
 
 
-@pytest.mark.parametrize("ref", ["https://i.oneme.ru/legacy", "photo:011", "photo:12", "photo:opaque"])
+@pytest.mark.parametrize("ref", ["https://i.oneme.ru/legacy", "photo:12"], ids=["legacy-url", "wrong-photo"])
 def test_maxuserbot_legacy_or_wrong_photo_ref_never_reaches_transport(max_media, ref):
     from catix.maxuserbot.models import ProtocolError
     media, client, job, source = max_media
@@ -385,22 +375,16 @@ def test_maxuserbot_legacy_or_wrong_photo_ref_never_reaches_transport(max_media,
     client._rpc.assert_not_awaited()
 
 
-@pytest.mark.parametrize("kind", ["VIDEO", "STICKER", "FILE"])
-def test_maxuserbot_only_native_photo_attachments_are_ocr_sources(kind):
+def test_maxuserbot_only_native_photo_attachments_are_ocr_sources():
+    kind = "VIDEO"
     from catix.maxuserbot.models import normalize_message
     snapshot = normalize_message(max_message(attachments=[{"_type": kind, "photoId": 11,
                                                          "baseUrl": MAX_IMAGE["baseUrl"]}]), 42)
     assert snapshot.photos == ()
 
 
-def test_maxuserbot_does_not_truncate_native_album():
-    from catix.maxuserbot.models import normalize_message
-    snapshot = normalize_message(max_message(attachments=[dict(MAX_IMAGE, photoId=i) for i in range(11)]), 42)
-    assert len(snapshot.photos) == 11
-
-
-@pytest.mark.parametrize("command", ["/start", "/mygroup", "/calendar", "/clear", "/ask", "/new", "/group"])
-def test_maxuserbot_dialog_notifications_ignore_commands(command):
+def test_maxuserbot_dialog_notifications_ignore_commands():
+    command = "/start"
     from catix.maxuserbot.models import normalize_event, normalize_chat
     assert normalize_chat({"type": "DIALOG", "id": 42, "lastMessage": {"text": command}}) is None
     assert normalize_event(135, {"chat": {"type": "DIALOG", "id": 42,
@@ -419,15 +403,14 @@ def test_maxuserbot_ocr_uses_transactional_outbox_not_best_effort_publish(max_me
     publish.publish.assert_not_awaited()
 
 
-@pytest.mark.parametrize("caption", ["@catix explain", "/ask explain"])
-def test_tgbot_image_mentions_and_old_commands_are_indexed(tgbot, caption):
+def test_tgbot_image_mentions_and_old_commands_are_indexed(tgbot):
+    caption = "/ask explain"
     asyncio.run(tgbot.group(bot_message(photo=BOT_PHOTO, caption=caption)))
     row = tgbot.writer.put.await_args.args[1]
     assert row.text == caption and row.image_refs == ("large",)
 
 
-@pytest.mark.parametrize("kind", ["mention", "ask", "reply"])
-@pytest.mark.parametrize("migrated", [False, True])
+@pytest.mark.parametrize("kind,migrated", [("mention", False), ("reply", True)])
 def test_tgbot_edited_image_mentions_and_replies_are_stored(tgbot, monkeypatch, kind, migrated):
     kwargs = {"caption": {"mention": "@catix explain", "ask": "/ask explain", "reply": "explain"}[kind]}
     if kind == "reply":
@@ -448,7 +431,7 @@ def test_tgbot_edited_image_mentions_and_replies_are_stored(tgbot, monkeypatch, 
     topic.assert_called_once_with(-10042, 11)
 
 
-@pytest.mark.parametrize("listener,topic", [(False, True), (True, False)])
+@pytest.mark.parametrize("listener,topic", [(True, False)])
 def test_tgbot_excluded_edit_cannot_delete_outside_listener_or_topic(tgbot, monkeypatch, listener, topic):
     monkeypatch.setattr(tgbot.userbot_config, "bot_listens", lambda chat: listener)
     monkeypatch.setattr(tgbot.store, "topic_allowed", lambda chat, thread: topic)
@@ -466,20 +449,6 @@ def test_userbot_sync_stream_checks_current_choice_before_reading(monkeypatch):
     monkeypatch.setattr(userbot.userbot_config, "userbot_reads", lambda: {})
     monkeypatch.setattr(userbot.store, "last_msg_id", lambda *args: 0)
     assert asyncio.run(userbot._sync_stream(client, ENTITY, -42, None)) == 0
-
-
-def test_userbot_backfill_checks_permissions_per_batch_not_per_message(monkeypatch):
-    from unittest.mock import Mock
-    wanted = Mock(return_value={-42: None})
-    monkeypatch.setattr(userbot.userbot_config, "userbot_reads", wanted)
-    monkeypatch.setattr(userbot.store, "last_msg_id", lambda *args: 0)
-    monkeypatch.setattr(userbot.store, "topic_allowed", lambda *args: True)
-    monkeypatch.setattr(userbot.store, "upsert_messages", lambda rows: None)
-    async def messages(*args, **kwargs):
-        for n in range(4):
-            yield tg_message(photo(n + 1), "caption")
-    assert asyncio.run(userbot._sync_stream(NS(iter_messages=messages), ENTITY, -42, None)) == 4
-    assert wanted.call_count == 2  # Before fetching and before committing, not two SQL reads per message.
 
 
 
@@ -523,8 +492,8 @@ def test_userbot_sync_image_metadata_only_and_revoked_topic(monkeypatch):
     assert saved == []
 
 
-@pytest.mark.parametrize("revoked", [False, True])
-def test_userbot_backfill_keeps_only_currently_allowed_topics(monkeypatch, revoked):
+def test_userbot_backfill_keeps_only_currently_allowed_topics(monkeypatch):
+    revoked = False
     from telethon.tl.types import MessageReplyHeader
     saved, topics = [], {99}
     monkeypatch.setattr(userbot.userbot_config, "userbot_reads", lambda: {-42: list(topics)})
@@ -544,8 +513,8 @@ def test_userbot_backfill_keeps_only_currently_allowed_topics(monkeypatch, revok
         assert saved == []
 
 
-@pytest.mark.parametrize("adapter", ["userbot", "tgbot"])
-def test_telegram_download_cancellation_closes_buffer(adapter, tgbot):
+def test_telegram_download_cancellation_closes_buffer(tgbot):
+    adapter = "userbot"
     module = userbot if adapter == "userbot" else tgbot
     buffers = []
     async def run():

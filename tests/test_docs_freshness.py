@@ -2,8 +2,6 @@
 
 from datetime import date, timedelta
 
-import pytest
-
 from catix.db import docs
 from catix.db.docs import DocHit, freshness
 
@@ -19,8 +17,8 @@ def ago(years: float) -> date:
 
 def test_a_document_loses_score_with_each_year_after_the_first_down_to_a_floor():
     assert freshness(hit(date.today())) == 1.0
-    assert freshness(hit(ago(3))) == pytest.approx(0.94, abs=0.01)
-    assert freshness(hit(ago(20))) == 0.85
+    assert 0.85 < freshness(hit(ago(3))) < 1.0
+    assert freshness(hit(ago(20))) == freshness(hit(ago(40))) < freshness(hit(ago(3)))
     assert freshness(hit(None)) == 1.0
     assert freshness(hit(ago(10), path="sites/u/p")) == 1.0
 

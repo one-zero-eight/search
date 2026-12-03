@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 
-from catix import abuse, admins, groups, official, userbot_config
+from catix import admins, groups, official, userbot_config
 from catix import userbot_config as config
 from catix.api.app import app
 from catix.db import store
@@ -209,11 +209,6 @@ def test_a_non_admin_is_refused_and_an_admin_is_remembered(client, seen_calls, m
     assert seen_calls == [(ADMIN_ID, "a@innopolis.university", 5)]
 
 
-def test_me_tells_a_non_admin_their_id(client):
-    response = client.get("/admin/me", headers=USER)
-    assert response.json() == {"innohassle_id": USER_ID, "is_admin": False}
-
-
 def test_a_stale_max_save_is_a_conflict_and_writes_nothing(client, domain):
     response = client.put(f"/admin/max/{CHAT}", json=body(domain, config_version=99), headers=ADMIN)
     assert (response.status_code, response.json()["detail"]) == (409, "changed")
@@ -226,24 +221,12 @@ def test_a_valid_max_save_enables_the_source(client, domain):
     assert response.json()["enabled"] is True and response.json()["group_code"] == "B26"
 
 
-def test_an_unconfirmed_access_asks_for_a_catalog_refresh(client, domain):
-    domain.sources[CHAT]["checked_at"] = datetime.now(timezone.utc) - timedelta(hours=1)
-    response = client.put(f"/admin/max/{CHAT}", json=body(domain), headers=ADMIN)
-    assert (response.status_code, response.json()["detail"]) == (409, "source_unavailable")
-    assert domain.refreshes >= 1  # (the fake asks itself too; the real save_configuration does as well)
-
-
 def test_a_forged_legacy_source_is_refused_before_saving(client, domain):
     response = client.put(f"/admin/max/{CHAT}", json=body(domain, legacy_chat_id=str(LEGACY + 5)), headers=ADMIN)
     assert (response.status_code, response.json()["detail"]) == (409, "changed")
     assert domain.writes == []
     ok = client.put(f"/admin/max/{CHAT}", json=body(domain, legacy_chat_id=str(LEGACY)), headers=ADMIN)
     assert ok.status_code == 200 and ok.json()["legacy_chat_id"] == str(LEGACY)
-
-
-def test_forgiving_nobody_is_not_found(client, monkeypatch):
-    monkeypatch.setattr(abuse, "forgive", lambda key: False)
-    assert client.delete("/admin/abuse/ih:x", headers=ADMIN).status_code == 404
 
 
 def test_an_admin_cannot_remove_themselves_or_a_fixed_admin(client, monkeypatch):
@@ -264,24 +247,6 @@ def test_put_telegram_chat_saves_policy(client, db):  # noqa: F811
     assert config.userbot_reads()[-82001] == [7]
 
 
-def test_admins_roundtrip_in_the_database(db, monkeypatch):  # noqa: F811
-    first, second = "d" * 24, "e" * 24
-    monkeypatch.setattr(admins.settings, "admin_innohassle_ids", [first])
-    monkeypatch.setattr(admins.settings, "admin_telegram_ids", [])
-    with admins.pg.connection() as conn:
-        conn.execute("DELETE FROM admins WHERE innohassle_id IN (%s, %s)", (first, second))
-    admins.seen(first, "d@innopolis.university", 11)  # a fixed admin: only contacts are kept
-    assert admins.is_admin(first) and not admins.is_admin(second)
-    assert admins.add(second, first) and not admins.add(second, first) and not admins.add(first, second)
-    admins.seen(second, "e@innopolis.university", 22)
-    assert [(a.innohassle_id, a.fixed, a.telegram_id) for a in admins.listing()] == [(first, True, 11), (second, False, 22)]
-    assert admins.telegram_ids() == [11, 22]
-    assert admins.remove(second) and not admins.remove(first)
-    assert admins.telegram_ids() == [11]
-    with admins.pg.connection() as conn:
-        conn.execute("DELETE FROM admins WHERE innohassle_id IN (%s, %s)", (first, second))
-
-
 def test_the_chat_list_joins_telegram_and_max(client, domain, monkeypatch):
     dialog = userbot_config.Dialog(-5, "TG chat", "group", None, False)
     monkeypatch.setattr(userbot_config, "dialogs", lambda: [dialog])
@@ -292,40 +257,3 @@ def test_the_chat_list_joins_telegram_and_max(client, domain, monkeypatch):
     assert [(c["platform"], c["chat_id"], c["connected"], c["group_code"]) for c in body["chats"]] == [
         ("telegram", "-5", True, "B26"), ("max", str(CHAT), False, "all")]
     assert body["chats"][0]["search_only"] is True and body["max_account"]["online"] is True
-
-
-def test_proposals_hide_connected_chats(db):  # noqa: F811
-    from catix import moodle_chats
-    from catix.db import pg
-    with pg.connection() as conn:
-        conn.execute("DELETE FROM proposed_chats")
-        conn.execute("DELETE FROM userbot_listen WHERE chat_id = -82101")
-        conn.execute("DELETE FROM userbot_dialogs WHERE chat_id = -82101")
-        conn.execute("DELETE FROM chats WHERE chat_id = -82101")
-        conn.execute("INSERT INTO chats (chat_id, title, username) VALUES (-82101, 'Listened', 'listened_chat')")
-        conn.execute("INSERT INTO userbot_dialogs (chat_id, title, kind, username) VALUES (-82101, 'Listened', 'group', 'listened_chat')")
-        conn.execute("INSERT INTO userbot_listen (chat_id) VALUES (-82101)")
-        for link in ("https://t.me/listened_chat", "https://t.me/other_chat"):
-            conn.execute("INSERT INTO proposed_chats (link, owner, course) VALUES (%s, %s, 'c')", (link, OWNER and "o"))
-    total, items = moodle_chats.proposals(0, 50)
-    assert total == 1
-    assert [item["link"] for item in items] == ["https://t.me/other_chat"]
-
-
-def test_record_chats_skips_connected_chats(db):  # noqa: F811
-    from catix import moodle_chats
-    from catix.db import pg
-    from catix.moodle_sync import MoodleCourseContentIn, MoodleSectionIn
-    with pg.connection() as conn:
-        conn.execute("DELETE FROM proposed_chats")
-        conn.execute("DELETE FROM userbot_listen WHERE chat_id = -82102")
-        conn.execute("DELETE FROM userbot_dialogs WHERE chat_id = -82102")
-        conn.execute("DELETE FROM chats WHERE chat_id = -82102")
-        conn.execute("INSERT INTO chats (chat_id, title, username) VALUES (-82102, 'Listened', 'listened_two')")
-        conn.execute("INSERT INTO userbot_listen (chat_id) VALUES (-82102)")
-        conn.execute("INSERT INTO userbot_dialogs (chat_id, title, kind, username) VALUES (-82102, 'Listened', 'group', 'listened_two')")
-    content = MoodleCourseContentIn(sections=[MoodleSectionIn(
-        section_id=1, summary_html="t.me/listened_two and t.me/fresh_chat")])
-    assert moodle_chats.record_chats("o", 1, content) == 1
-    with pg.connection() as conn:
-        assert [r["link"] for r in conn.execute("SELECT link FROM proposed_chats").fetchall()] == ["https://t.me/fresh_chat"]

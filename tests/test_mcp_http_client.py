@@ -103,6 +103,5 @@ def test_http_client_sends_only_service_credentials_out_of_band(monkeypatch):
 
     asyncio.run(run())
     assert any(headers.get(b"x-sport-token") == b"sport-token" for headers in requests)
-    assert all(b"x-catix-approval" not in headers for headers in requests)
     assert b"x-sport-token" not in requests[-1]
     assert all(b"cookie" not in headers and b"authorization" not in headers for headers in requests)

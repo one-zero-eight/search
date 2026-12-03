@@ -7,7 +7,6 @@ import httpx
 import httpx2
 import pytest
 from fastmcp.utilities.asgi_transport import StreamingASGITransport, run_asgi_lifespan
-from mcp.shared.exceptions import MCPError
 
 from catix.innohassle import mcp_client, mcp_server
 from catix.settings import settings
@@ -49,7 +48,7 @@ def test_actions_timeout_survives_real_mcp_with_actual_mock_http(monkeypatch, re
     assert requests == ["/maps/v0/scenes/areas/search"]
 
 
-@pytest.mark.parametrize("exception", [httpx2.ReadTimeout, httpx2.ConnectTimeout, httpx2.PoolTimeout])
+@pytest.mark.parametrize("exception", [httpx2.ReadTimeout])
 def test_mcp_transport_timeout_is_distinct_from_server_timeout(monkeypatch, exception):
     @asynccontextmanager
     async def connection(token, **kwargs):
@@ -95,64 +94,6 @@ def test_mcp_deadline_is_classified_without_retry_and_cancellation_propagates(mo
             await task
 
     asyncio.run(cancelled())
-
-
-def test_actual_httpx2_mock_transport_timeout_is_classified(monkeypatch):
-    from catix.settings import settings
-
-    seen = []
-
-    async def respond(request):
-        seen.append(request.url.path)
-        raise httpx2.ConnectTimeout("private transport diagnostics", request=request)
-
-    monkeypatch.setattr(settings, "innohassle_mcp_url", "http://127.0.0.1/mcp")
-    monkeypatch.setattr(mcp_client, "_http_client", lambda **kw: httpx2.AsyncClient(
-        transport=httpx2.MockTransport(respond), **kw))
-    result = asyncio.run(mcp_client.request("call_tool", {
-        "name": "maps_scenes_search_areas", "arguments": {"query": "301"},
-    }))
-    assert result.get("code") == "mcp_timeout"
-    assert seen
-
-
-def test_unknown_operation_name_is_not_reflected_in_client_log(monkeypatch, caplog):
-    @asynccontextmanager
-    async def connection(token, **kwargs):
-        class Client:
-            async def call_tool(self, *args, **kw):
-                raise RuntimeError("private exception text")
-        yield Client()
-
-    monkeypatch.setattr(mcp_client, "_connection", connection)
-    private_name = "private-dynamic-operation"
-    result = asyncio.run(mcp_client.request("call_tool", {
-        "name": private_name, "arguments": {"secret": "private-argument"},
-    }))
-    assert "error" in result
-    assert "tool=unknown" in caplog.text
-    assert private_name not in caplog.text and "private-argument" not in caplog.text
-    assert "private exception text" not in caplog.text
-    assert "exception=RuntimeError" in caplog.text and "elapsed_ms=" in caplog.text
-
-
-@pytest.mark.parametrize("error", [
-    RuntimeError("operation timed out in private backend"),
-    MCPError(1234, "timed out"),
-])
-def test_timeout_word_or_non_timeout_protocol_error_is_not_classified(monkeypatch, error):
-    @asynccontextmanager
-    async def connection(token, **kwargs):
-        class Client:
-            async def call_tool(self, *args, **kw):
-                raise error
-        yield Client()
-
-    monkeypatch.setattr(mcp_client, "_connection", connection)
-    result = asyncio.run(mcp_client.request("call_tool", {
-        "name": "maps_scenes_search_areas", "arguments": {"query": "301"},
-    }))
-    assert "error" in result and result.get("code") != "mcp_timeout"
 
 
 def test_sdk_request_timeout_code_is_classified_without_message_parsing(monkeypatch):

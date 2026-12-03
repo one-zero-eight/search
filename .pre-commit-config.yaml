@@ -34,3 +34,15 @@ repos:
       - id: trailing-whitespace
       - id: end-of-file-fixer
       - id: check-added-large-files
+
+  # Offline tests (no model server): commit-time only, so CI's manual stage and pre-push skip them.
+  # Model tests need the local model server: LLM_ROUTE unset, run by hand (see AGENTS.md).
+  - repo: local
+    hooks:
+      - id: pytest-offline
+        name: "pytest: offline tests"
+        entry: env LLM_ROUTE=http://127.0.0.1:9/v1 .venv/bin/python -m pytest -q -p no:cacheprovider -n auto -m "not model and not redteam"
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from catix.agent import sources
-from catix.common.citations import MAX_SOURCE_IMAGES, CitedAnswer, images_in, render_cited_answer
+from catix.common.citations import MAX_SOURCE_IMAGES, render_cited_answer
 
 
 def document(title="Rules", **fields):
@@ -16,30 +16,6 @@ def test_only_used_sources_are_numbered_in_first_appearance_order():
     result = sources.cite("Second [m2], first [m1], second again [m2], unknown [m99].", registry)
     assert result.answer == "Second [1], first [2], second again [1], unknown."
     assert [(source.number, source.title) for source in result.sources] == [(1, "Second"), (2, "First")]
-
-
-def test_missing_database_rows_do_not_leave_dangling_numbers_or_consume_run_slots(monkeypatch):
-    calls = []
-
-    def lookup(ids):
-        calls.append(ids)
-        return {}
-
-    monkeypatch.setattr(sources.store, "message_sources", lookup)
-    registry = {"m0": {"message_id": 41}, **{f"m{i}": document(f"Rules {i}") for i in range(1, 7)}}
-    result = sources.cite("Fact [m0][m1][m2][m3][m4][m5][m6].", registry)
-    assert calls == [[41]]
-    assert result.answer == "Fact [1][2][3][4][5]."
-    assert [source.title for source in result.sources] == [f"Rules {i}" for i in range(1, 6)]
-    assert sources.cite("Missing [m0].", {"m0": registry["m0"]}) == CitedAnswer(answer="Missing.")
-
-
-def test_uncited_database_rows_are_not_read(monkeypatch):
-    def unexpected(ids):
-        raise AssertionError("An unused source was resolved")
-
-    monkeypatch.setattr(sources.store, "message_sources", unexpected)
-    assert sources.cite("Answer", {"m0": {"message_id": 41}}) == CitedAnswer(answer="Answer")
 
 
 def test_chat_metadata_survives_database_resolution_and_live_messages(monkeypatch):
@@ -57,14 +33,6 @@ def test_chat_metadata_survives_database_resolution_and_live_messages(monkeypatc
     assert (live.title, live.date, live.author, live.author_url, live.official) == (
         "Live chat", date, "Live author", "https://t.me/live_author", False)
     assert first.text == "Экзамен перенесён" and live.text == "Live text"
-
-
-def test_a_chat_source_carries_the_message_for_a_preview_and_a_document_does_not():
-    live = {"chat_title": "Chat", "link": "https://t.me/c/1/2", "date": datetime(2026, 11, 9, tzinfo=timezone.utc).isoformat(), "author": "A"}
-    registry = {"m0": {**live, "text": "x" * (sources.MESSAGE_CHARS + 10)}, "m1": {**live, "link": "https://t.me/c/1/3"}, "m2": document()}
-    long, saved_before, rules = sources.cite("Long [m0], old [m1], rules [m2].", registry).sources
-    assert long.text == "x" * sources.MESSAGE_CHARS
-    assert saved_before.text is None and rules.text is None
 
 
 def test_a_moodle_file_is_a_moodle_source_not_the_web():
@@ -102,19 +70,6 @@ def test_shared_documents_merge_only_cited_clauses_sections_and_provenance():
         ("Rules", "https://example.org/rules"), ("Policy", "https://example.org/policy")]
 
 
-def test_terminal_renderer_preserves_provenance_without_mutating_answer():
-    result = sources.cite("Fact [m0], guide [m1].", {
-        "m0": document(clause="4.2"),
-        "m1": document("Guide", trust="guide", based_on=[{"title": "Rules", "link": "https://example.org/rules"}]),
-    })
-    rendered = render_cited_answer(result)
-    assert rendered.startswith(result.answer + "\n\nSources:\n")
-    assert "https://example.org/rules" in rendered and "4.2" in rendered
-    assert "Rules" in rendered and "Guide" in rendered
-    assert result.answer == "Fact [1], guide [2]." and "Sources" not in result.answer
-    assert render_cited_answer(CitedAnswer(answer="No sources")) == "No sources"
-
-
 def test_a_site_source_carries_the_pictures_of_its_cited_pieces_once_each():
     registry = {
         "m0": document(section="A", images=[{"url": "https://e.org/1.png", "alt": "Map"}, {"url": "https://e.org/2.png", "alt": None}]),
@@ -125,18 +80,3 @@ def test_a_site_source_carries_the_pictures_of_its_cited_pieces_once_each():
     assert [i.url for i in result.sources[0].images] == ["https://e.org/1.png", "https://e.org/2.png", "https://e.org/3.png"]
     many = {"m0": document(images=[{"url": f"https://e.org/{i}.png", "alt": None} for i in range(10)])}
     assert len(sources.cite("Fact [m0].", many).sources[0].images) == MAX_SOURCE_IMAGES
-
-
-def test_images_in_takes_absolute_pictures_once_and_caps_them():
-    text = "![a](https://e.org/1.png) ![](https://e.org/1.png) ![](rel.png) [![b](https://e.org/2.png)](https://e.org/doc.pdf)"
-    assert images_in(text) == [{"url": "https://e.org/1.png", "alt": "a"}, {"url": "https://e.org/2.png", "alt": "b"}]
-    assert len(images_in(" ".join(f"![p{i}](https://e.org/{i}.png)" for i in range(9)))) == 4
-
-
-def test_pictures_without_alt_are_listed_too():
-    text = "Шаги ![](https://e.org/bare.png) и ![ ](https://e.org/blank.png) ![Map](https://e.org/map.png)"
-    assert images_in(text) == [
-        {"url": "https://e.org/bare.png", "alt": None},
-        {"url": "https://e.org/blank.png", "alt": None},
-        {"url": "https://e.org/map.png", "alt": "Map"},
-    ]

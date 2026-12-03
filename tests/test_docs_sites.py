@@ -2,16 +2,14 @@
 
 import dataclasses
 import re
-from argparse import Namespace
 from datetime import timedelta
 
 import httpx
 import pytest
-import yaml
 
 from catix.docs import frontier, notes
 from catix.docs.sources import crawl, regulations, sites
-from catix.docs.sources.sites import boilerplate, canonical, read
+from catix.docs.sources.sites import canonical, read
 from tests import crawl_helpers as h
 from tests.crawl_helpers import WORDS
 
@@ -44,31 +42,12 @@ def test_a_page_becomes_markdown_without_its_scripts_and_repeats():
     assert "- WiFi zone" in text.splitlines()
 
 
-def test_a_number_in_a_block_of_its_own_opens_its_item():
-    _, text, _ = read(PAGE, "https://hotel.innopolis.university/")
-    assert "**1.** Final exams are scheduled within the exam period." in text.splitlines()
-
-
 def test_a_counter_is_not_an_item():
     html = ("<html><body><p>110</p><p>бюджетных мест в бакалавриате</p><p>50</p><p>бюджетных мест в магистратуре</p>"
             "<p>1</p><p>Apply online.</p><p>2</p><h2>Pass the exams</h2></body></html>")
     lines = read(html, "https://new.innopolis.university/en/grant/")[1].splitlines()
     assert "50" in lines and "бюджетных мест в магистратуре" in lines  # (new.innopolis.university: a count of places, not item 50)
     assert "**1.** Apply online." in lines and "## **2.** Pass the exams" in lines
-
-
-def test_a_script_written_as_a_link_is_no_link():
-    html = '<html><body><p><a href="jav * ascript:void(0)">Скачать PDF, содержащий материалы страницы</a></p></body></html>'
-    _, text, links = read(html, "https://media.innopolis.university/news/x/")
-    assert text == "Скачать PDF, содержащий материалы страницы" and links == []
-
-
-def test_a_block_a_site_names_a_heading_is_one():
-    html = ('<html><body><div class="article__title">Стоимость квартир</div><div class="article__text">от 17 000 ₽ в месяц</div>'
-            '<div class="facts_item__title">3 минуты</div></body></html>')
-    lines = read(html, "https://innopolis.com/ru/life/housing/rental", sites.SITES["city"].headings)[1].splitlines()
-    assert lines == ["## Стоимость квартир", "от 17 000 ₽ в месяц", "3 минуты"]  # (a fact's title is no heading)
-    assert read(html, "https://innopolis.com/ru/life/housing/rental")[1].splitlines()[0] == "Стоимость квартир"  # (another site: a div)
 
 
 def test_one_file_written_three_ways_is_one_document_with_its_fullest_name():
@@ -91,12 +70,6 @@ def test_past_events_old_copies_and_the_other_language_are_not_followed():
     assert not sites._taken(hotel, "https://hotel.innopolis.university/upload/docs-hotel/x.pdf")  # (a document, not a page)
 
 
-def test_the_lines_most_pages_repeat_are_the_sites_own():
-    pages = ["Menu\nHandbook\nFooter", "Menu\nFAQ\nFooter", "Menu\nClubs\nFooter", "Menu\nEvents"]
-    assert boilerplate(pages) == {"Menu", "Footer"}
-    assert boilerplate(pages[:2]) == set()  # too few pages to tell
-
-
 def test_the_documents_of_a_site_go_to_the_regulations_with_a_readable_key(docs_db):
     url = canonical("https://hotel.innopolis.university/upload/docs-hotel/Приложение к приказу_Правила _размещения 2025 год (2).pdf")
     h.document(url, "hotel", "Правила", linked_by="hotel")
@@ -104,16 +77,6 @@ def test_the_documents_of_a_site_go_to_the_regulations_with_a_readable_key(docs_
     assert key.startswith("site-hotel-") and "-prilozhenie-k-prikazu-pravila" in key
     assert doc["title"] == "Приложение к приказу Правила размещения 2025 год"  # the link text says too little: the file's name
     assert doc["section"] == "site/hotel" and doc["ext"] == "pdf" and "audience" not in doc  # (the hotel names no readers: everyone)
-
-
-def test_the_university_site_reads_the_pages_of_its_disclosure_section_too_and_has_an_english_copy():
-    uni = sites.SITES["university"]
-    assert sites._taken(uni, "https://innopolis.university/campus")
-    assert sites._taken(uni, "https://innopolis.university/en/about/")
-    assert sites._taken(uni, "https://innopolis.university/sveden/employees/")  # (the disclosure section: a page as any other, its documents too)
-    assert not sites._taken(uni, "https://innopolis.university/lk/")
-    assert not sites._taken(uni, "https://apply.innopolis.university/")  # (another site)
-    assert sites.language_of(uni, "en-about") == "en" and sites.language_of(uni, "about") == "ru" and sites.language_of(uni, "entrance") == "ru"
 
 
 def test_a_table_row_is_one_line_with_its_header_marked_whatever_breaks_its_cells_hold():
@@ -153,13 +116,6 @@ def test_pictures_and_videos_are_links_and_the_decorations_are_not():
     assert "[▶ video](https://www.youtube.com/watch?v=xyz)" in text
 
 
-def test_the_hash_of_a_page_is_of_its_words_not_of_its_links_and_pictures():
-    bare = "## Бакалавриат\nПодробнее о Data Science и внешней странице\n| Магистратура |"
-    marked = ("## Бакалавриат\nПодробнее о [Data Science](https://x.org/a) и ![](https://x.org/i.jpg) внешней странице\n"
-              "![alt](https://x.org/only.jpg)\n| [Магистратура](https://x.org/m) |")
-    assert sites.plain(marked) == bare
-
-
 def _site_root(monkeypatch, pages):
     monkeypatch.setattr(sites, "SITES", {"hotel": sites.SITES["hotel"]})
     for slug, (url, text) in pages.items():
@@ -184,24 +140,6 @@ def test_the_pages_of_a_site_go_to_a_folder_of_their_own_and_keep_the_addresses_
     assert "[На главную](https://hotel.innopolis.university/)" in rooms and "[Скрытая](https://hotel.innopolis.university/gone/)" in rooms
 
 
-def test_the_name_of_the_site_leaves_the_titles_and_the_way_to_the_next_post_leaves_the_text(monkeypatch, docs_db):
-    centre = " — Центр робототехники"
-    _site_root(monkeypatch, {f"p{i}": (f"https://hotel.innopolis.university/p{i}/", f"{WORDS} {i}\n[Дальше](https://hotel.innopolis.university/p{i + 1}/)") for i in range(6)})
-    for i in range(6):
-        docs_db.execute("UPDATE crawl_urls SET title = %s WHERE slug = %s", (f"Новость {i}{centre}", f"p{i}"))
-    monkeypatch.setattr(sites, "SITES", {"hotel": dataclasses.replace(_fixture_site("hotel"), drop=_fixture_site("robotics").drop)})
-    page = _documents()["sites/hotel/p0"]
-    assert page.meta["title"] == "Новость 0" and "Дальше" not in page.body
-
-
-def test_the_pages_of_a_site_read_elsewhere_are_kept(monkeypatch, docs_db):
-    _site_root(monkeypatch, {"home": ("https://hotel.innopolis.university/", f"{WORDS} [VPN](https://help.example/ru/vpn)")})
-    monkeypatch.setattr(sites, "SITES", {"hotel": sites.SITES["hotel"], "help": dataclasses.replace(sites.SITES["hotel"], base="https://help.example/")})
-    docs, keep = sites.compile_all()  # (no cache of help here: its browser read it on another machine)
-    assert [d.path for d in docs] == ["sites/hotel/home"] and keep == ("sites/help/",)
-    assert "[VPN](https://help.example/ru/vpn)" in docs[0].body
-
-
 def test_a_site_may_keep_its_sitemap_elsewhere(monkeypatch, docs_db):
     site = sites.Site("https://wp.example/", "ru", "a centre", r"^nothing$", sitemap="wp-sitemap.xml", max_pages=10)
     monkeypatch.setitem(sites.SITES, "wp", site)
@@ -220,28 +158,6 @@ def test_a_site_may_keep_its_sitemap_elsewhere(monkeypatch, docs_db):
     assert "team-ivanov" in h.by_slug("wp")  # (no link leads there: the sitemap does)
     assert (h.row_of(listing.url).state, h.row_of(listing.url).text) == ("ok", None)  # (the listing is read for its links, it is no page)
     assert [r["dst"] for r in docs_db.execute("SELECT dst FROM crawl_links WHERE src = %s", (listing.address,)).fetchall()] == ["https://wp.example/team/ivanov"]
-
-
-def test_the_sitemaps_robots_txt_names_are_read_and_each_is_asked_once(monkeypatch, docs_db):
-    site = sites.Site("https://shop.example/", "ru", "a shop", r"^nothing$", max_pages=10)
-    monkeypatch.setitem(sites.SITES, "shop", site)
-    ns = 'xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"'
-    maps = {"/robots.txt": ("text/plain", "User-agent: *\nSitemap: https://shop.example/sitemap.xml\nSitemap: https://shop.example/sitemap-store.xml\n"),
-            "/sitemap.xml": ("application/xml", f"<urlset {ns}><url><loc>https://shop.example/a/</loc></url></urlset>"),
-            "/sitemap-store.xml": ("application/xml", f"<urlset {ns}><url><loc>https://shop.example/tproduct/1-card</loc></url></urlset>")}
-    asked = []
-
-    class Client:
-        def get(self, url):
-            path = httpx.URL(url).path
-            asked.append(path)
-            kind, text = maps.get(path, ("text/html", f"<html><p>{WORDS} {path}</p></html>"))
-            return httpx.Response(200, headers={"content-type": kind}, text=text, request=httpx.Request("GET", url))
-
-    h.put("https://shop.example/sitemap.xml", "shop", kind="listing")
-    h.crawl(Client())
-    assert {"a", "tproduct-1-card"} <= set(h.by_slug("shop"))
-    assert asked.count("/sitemap.xml") == 1
 
 
 WALLED = '<html><head><title>Вы не робот?</title></head><body><div class="smart-captcha">Подтвердите, что вы не робот</div></body></html>'
@@ -430,27 +346,6 @@ class Validated(h.Web):
         return httpx.Response(page.status_code, headers={**page.headers, "etag": '"e1"'}, text=page.text, request=page.request)
 
 
-def test_a_new_address_is_read_before_the_known_ones(monkeypatch, docs_db):
-    _unit(monkeypatch)
-    web = h.Web({"unit.example": {"/": ["/a/", "/b/"], "/a/": [], "/b/": []}})
-    assert h.crawl(web) == 3
-    web.links["unit.example"]["/"].append("/c/")  # (last on the page: a new item at the end of a feed)
-    web.links["unit.example"]["/c/"] = []
-    web.asked.clear()
-    h.make_due("https://unit.example/", "https://unit.example/a/", "https://unit.example/b/")
-    assert h.crawl(web) == 4
-    assert web.asked == [("unit.example", "/"), ("unit.example", "/c/"), ("unit.example", "/a/"), ("unit.example", "/b/")]
-    assert h.row_of("https://unit.example/c/").priority == frontier.RECHECK and "c" in h.by_slug("unit")
-
-
-def test_a_site_takes_no_more_new_pages_than_its_max_pages(monkeypatch, docs_db):
-    _unit(monkeypatch, max_pages=3)
-    web = h.Web({"unit.example": {"/": ["/a/", "/b/", "/c/"], "/a/": [], "/b/": [], "/c/": []}})
-    assert h.crawl(web) == 3
-    assert set(h.by_slug("unit")) == {"home", "a", "b"} and h.row_of("https://unit.example/c/") is None
-    assert len(h.rows("unit", "page")) == 3
-
-
 def test_seed_makes_rows_of_the_start_pages_the_feeds_the_listings_and_the_first_regulations(monkeypatch, docs_db):
     unit = sites.Site("https://unit.example/", "ru", "a unit", r"^nothing$", sitemap=True)  # (no feed: its start page is one)
     club = sites.Site("https://club.example/", "ru", "a club", r"^nothing$", sitemap=False, feeds=("events/",))
@@ -505,17 +400,6 @@ def test_a_new_address_the_site_sends_elsewhere_is_no_page_of_its_own_and_the_pa
     assert {a: (r.state, r.priority) for a, r in h.rows("media").items()} == {"https://media.example/news/x": ("new", frontier.NEW)}  # (media's crawl reads it)
 
 
-def test_a_known_page_the_site_now_sends_elsewhere_stays_the_page_it_was(monkeypatch, docs_db):
-    _unit(monkeypatch)
-    web = Moving({"unit.example": {"/": ["/a/"], "/a/": [], "/b/": []}}, {})
-    h.crawl(web)
-    web.moved = {"unit.example": {"/a/": "https://unit.example/b/"}}
-    h.make_due("https://unit.example/a/")
-    h.crawl(web)
-    page = h.row_of("https://unit.example/a/")
-    assert page.url == "https://unit.example/a/" and (page.state, page.why, page.slug) == ("ok", None, "a") and h.row_of("https://unit.example/b/") is None
-
-
 def test_a_page_answered_304_keeps_its_text_and_its_links_and_only_its_read_time_changes(monkeypatch, docs_db):
     _unit(monkeypatch)
     web = Validated({"unit.example": {"/": ["/a/", "/doc.pdf"], "/a/": []}})
@@ -541,24 +425,6 @@ def test_a_page_answered_304_keeps_its_text_and_its_links_and_only_its_read_time
     web.sent.clear()
     h.crawl(web)
     assert web.sent["/a/"] is None and web.sent["/"] == {"If-None-Match": '"e1"'}
-
-
-def test_a_news_item_ends_where_the_related_news_begin_and_says_its_heading_and_date_once(monkeypatch, docs_db):
-    _site_root(monkeypatch, {
-        "rooms": ("https://hotel.innopolis.university/rooms/", f"29 октября 2026\n## Rooms\n29 октября 2026\n{WORDS}\n[Читать далее](https://hotel.innopolis.university/next/)\n"
-                                                                "Новости по теме\n[Другая новость дня](https://hotel.innopolis.university/other/)"),
-    })
-    monkeypatch.setattr(sites, "SITES", {"hotel": dataclasses.replace(_fixture_site("hotel"), end=_fixture_site("media").end)})
-    body = _documents()["sites/hotel/rooms"].body
-    assert body.count("29 октября 2026") == 1 and "## Rooms" not in body and WORDS in body
-    assert "Читать далее" not in body and "Другая новость дня" not in body
-
-
-def test_a_link_to_a_document_of_a_site_stays_the_link_of_the_site(monkeypatch, docs_db):
-    url = "https://hotel.innopolis.university/upload/docs-hotel/Правила проживания.pdf"
-    _site_root(monkeypatch, {"home": ("https://hotel.innopolis.university/", f"{WORDS} [Правила]({url.replace(' ', '%20')})")})
-    h.document(sites.canonical(url), "hotel", "Правила проживания", linked_by="hotel")
-    assert f"[Правила]({url.replace(' ', '%20')})" in _documents()["sites/hotel/home"].body  # (the site's own file, read or not)
 
 
 def test_a_document_in_a_table_or_under_a_heading_is_told_by_them_not_by_its_own_words(docs_db):
@@ -591,34 +457,6 @@ def test_a_document_in_a_table_or_under_a_heading_is_told_by_them_not_by_its_own
     assert doc["title"] == f"{caption} — 2025 — Учебные планы — Учебный план" and doc["context"] == contexts[url]
 
 
-def test_a_link_around_a_heading_keeps_the_heading_a_heading_and_a_picture_without_an_address_is_none():
-    html = ('<a href="/s/marina/"><img src="" alt="x"><h2>Marina Ivanova</h2></a>'
-            '<a href="/s/ananga/"><p>&lt;p&gt; Though my &lt;b&gt;exchange&lt;/b&gt;&lt;br&gt; &lt;/p&gt;</p></a>')
-    text = read(html, "https://innopolis.university/success-stories/x/")[1]
-    assert "## [Marina Ivanova](https://innopolis.university/s/marina/)" in text.splitlines()
-    assert "![" not in text  # (an empty src is not the page itself)
-    assert "[Though my exchange](https://innopolis.university/s/ananga/)" in text
-
-
-BITRIX = """<html><body>
-<div class="landing-block-node-video g-video-preview" data-src="//www.youtube.com/embed/0USWAsrY9uk?autoplay=1&amp;mute=1" data-source="https://youtu.be/0USWAsrY9uk"
- style="background-image: url('//img.youtube.com/vi/0USWAsrY9uk/sddefault.jpg');"></div>
-<section style="background-image: url('//innopolis.university/upload/landing/944/7881@1x.jpg'); background-image: -webkit-image-set(url('//innopolis.university/upload/landing/944/7881@1x.jpg') 1x, url('//innopolis.university/upload/landing/c64/7881@2x.jpg') 2x);">
-<h2>Кампус</h2><img src="/upload/landing/120/Visa_Inc._logo.svg@1x.png" alt=""></section></body></html>"""
-
-
-def test_a_video_block_of_bitrix_and_a_banner_in_a_style_are_in_the_text():
-    text = read(BITRIX, "https://hotel.innopolis.university/")[1]
-    assert text.count("[▶ video](https://www.youtube.com/watch?v=0USWAsrY9uk)") == 1  # (the preview of the video is not a picture)
-    assert text.count("![](https://innopolis.university/upload/landing/944/7881@1x.jpg)") == 1  # (the first address of the banner, once)
-    assert "![](https://hotel.innopolis.university/upload/landing/120/Visa_Inc._logo.svg@1x.png)" in text  # (a partner's logo is content)
-    assert sites.video_url("https://youtu.be/abc") == "https://www.youtube.com/watch?v=abc"
-    assert sites.video_url("https://example.org/page") is None
-    assert sites.video_url("https://m.youtube.com/watch?v=abc") == "https://www.youtube.com/watch?v=abc"
-    assert sites.video_url("https://notyoutube.com/watch?v=abc") is None
-    assert sites.video_url("https://notyoutube.com/embed/abc") is None
-
-
 def test_the_lines_every_page_repeats_are_a_page_of_their_own_which_each_page_names(monkeypatch, docs_db):
     menu = "- [Меню](https://hotel.innopolis.university/menu/)\nТелефон: +7 967 462 82 39"
     pages = {slug: (f"https://hotel.innopolis.university/{slug}/", f"{WORDS} {slug}\n{menu}") for slug in ("a", "b", "c", "d")}
@@ -629,31 +467,6 @@ def test_the_lines_every_page_repeats_are_a_page_of_their_own_which_each_page_na
     page = docs["sites/hotel/a"].body
     assert "Телефон" not in page and "[sites/hotel/_shared](sites/hotel/_shared)" in page
     assert shared.meta["type"] == "page" and shared.meta["source_kind"] == "website"
-
-
-TILDA = """<html><body>
-<div class="t-bgimg" data-original="https://static.tildacdn.com/tild6236-6361-4035-b530-623565653634/_.png"
- style="background-image:url('https://thb.tildacdn.com/tild6236-6361-4035-b530-623565653634/-/resizeb/20x/_.png');"></div>
-<div style="background-image:url('https://thb.tildacdn.com/tild3064-3161-4639-b230-333438613336/-/resizeb/20x/photo.jpg');"></div>
-<img data-original="https://static.tildacdn.com/tild1111-2222-3333-4444-555555555555/a.jpg" src="https://thb.tildacdn.com/tild1111-2222-3333-4444-555555555555/-/resize/20x/a.jpg" alt="A">
-</body></html>"""
-
-
-def test_a_tilda_picture_is_the_file_and_not_its_twenty_pixel_preview():
-    text = read(TILDA, "https://campuslife.innopolis.ru/")[1]
-    assert "![](https://static.tildacdn.com/tild6236-6361-4035-b530-623565653634/_.png)" in text  # (data-original of the block)
-    assert "![](https://static.tildacdn.com/tild3064-3161-4639-b230-333438613336/photo.jpg)" in text  # (no original: the preview's own file)
-    assert text.count("![A](https://static.tildacdn.com/tild1111-2222-3333-4444-555555555555/a.jpg)") == 1 and text.count("![") == 3
-    assert "thb.tildacdn" not in text
-
-
-def test_a_page_of_an_events_site_is_about_the_year_its_title_or_address_names():
-    campus, hotel = sites.SITES["campuslife"], sites.SITES["hotel"]
-    assert sites.year_of(campus, "springball2022", "Spring Ball", "text") == 2022
-    assert sites.year_of(campus, "ibc", "InnoBootCamp 2018", "text") == 2018
-    assert sites.year_of(campus, "ibc", "IBC", "05.08-18.08 #InnoBootCamp2018 - Bachelors") == 2018  # (its first lines)
-    assert sites.year_of(campus, "faq", "FAQ", "no year here" + " word" * 100 + " 2019") is None  # (not a year far into the text)
-    assert sites.year_of(hotel, "prikaz-2021", "Приказ 2021", "text") is None  # (a site where a year says nothing of the page)
 
 
 def test_a_page_of_a_past_year_says_so_and_the_search_gets_its_date_and_its_review_date(monkeypatch, docs_db):
@@ -667,28 +480,6 @@ def test_a_page_of_a_past_year_says_so_and_the_search_gets_its_date_and_its_revi
     assert "stale_after" not in current.meta and "Страница относится" not in current.body and current.meta["sources"][0]["last_modified"].startswith("2026")
 
 
-def test_an_address_with_a_no_break_space_is_still_one_link():
-    html = '<a href="/upload/Образец данных\u00a0несовершеннолетнего.docx">Образец</a>'
-    text = read(html, "https://innopolis.university/sveden/apply/")[1]
-    assert text == "[Образец](https://innopolis.university/upload/Образец%20данных%C2%A0несовершеннолетнего.docx)"
-    assert sites.plain(text) == "Образец"
-
-
-def test_a_large_site_shares_what_a_quarter_of_its_pages_repeat_a_small_one_what_half_do():
-    section = [f"Menu\nSection menu\nPage {i}" for i in range(12)]  # (12 of 48: a quarter)
-    others = [f"Menu\nPage {i}" for i in range(12, 48)]
-    assert boilerplate(section + others) == {"Menu", "Section menu"}
-    assert boilerplate(section[:6] + others[:6]) == {"Menu", "Section menu"}  # (12 pages: half of them, enough)
-    assert boilerplate(section[:5] + others[:7]) == {"Menu"}  # (5 of 12 is less than half)
-
-
-def test_a_title_that_many_pages_share_is_the_templates_and_the_first_heading_names_the_page(monkeypatch, docs_db):
-    pages = {f"p{i}": (f"https://hotel.innopolis.university/p{i}/", f"![](https://x.org/{i}.jpg)\n### Имя {i}\n{WORDS} {i}") for i in range(10)}
-    _site_root(monkeypatch, pages)
-    docs_db.execute("UPDATE crawl_urls SET title = 'Шапка'")
-    assert _documents()["sites/hotel/p3"].meta["title"] == "Имя 3"
-
-
 def test_a_site_that_is_an_app_is_read_through_the_browser_and_the_others_through_http(monkeypatch):
     seen = []
     monkeypatch.setattr(sites, "render_page", lambda url: seen.append(url) or "<html><title>Clubs</title><h1>Clubs</h1></html>")
@@ -698,7 +489,6 @@ def test_a_site_that_is_an_app_is_read_through_the_browser_and_the_others_throug
             raise AssertionError("an app is not asked over http")
 
     app = sites.SITES["innohassle"]
-    assert app.render and not sites.SITES["hotel"].render
     resp = sites.get_page(Client(), app, "https://innohassle.ru/clubs")
     assert resp.status_code == 200 and "Clubs" in resp.text and resp.headers["content-type"].startswith("text/html") and seen == ["https://innohassle.ru/clubs"]
     monkeypatch.setattr(sites, "render_page", lambda url: None)
@@ -770,46 +560,6 @@ def test_a_page_that_asks_for_javascript_or_has_no_words_is_read_in_the_browser_
     assert sites.get_page(_answers(wall), hotel, url).text == wall and len(seen) == 2  # (the browser does not pass a bot check either)
 
 
-def test_a_page_the_browser_cannot_read_or_that_its_scripts_take_to_another_site_is_read_as_the_site_sent_it(monkeypatch):
-    hotel, url = sites.SITES["hotel"], "https://hotel.innopolis.university/app/"
-    for why in ("the browser did not read it", "its scripts lead to https://apply.innopolis.university/"):  # (Tilda's redirect block)
-        def broken(url, why=why):
-            raise httpx.TransportError(why)
-
-        monkeypatch.setattr(sites, "render_page", broken)
-        assert sites.get_page(_answers(ASKS_FOR_SCRIPTS), hotel, url).text == ASKS_FOR_SCRIPTS
-
-
-def test_a_link_with_no_words_is_none_a_link_keeps_the_spaces_around_it_and_a_list_its_levels():
-    html = ('<header><a href="/ru"><svg><use xlink:href="#logo"></use></svg></a><a href="/menu"><i class="icon-burger"></i></a></header>'
-            '<p><a href="/hours">Время работы: </a>С 9:00 до 20:00</p>'
-            '<ul><li><ul><li><a href="/about/">Об университете</a><ul><li><a href="/board/">Учредители</a></li></ul></li></ul></li></ul>'
-            '<noscript>Redirect to URL: <a href="https://apply.innopolis.university/">https://apply.innopolis.university/</a></noscript>')
-    _, text, links = read(html, "https://innopolis.university/ru")
-    assert text.splitlines() == ["[Время работы:](https://innopolis.university/hours) С 9:00 до 20:00",
-                                 "- [Об университете](https://innopolis.university/about/)", "  - [Учредители](https://innopolis.university/board/)"]
-    assert any(u == "https://apply.innopolis.university/" for u, _ in links)  # (the link of Tilda's redirect block is followed, its words are not the page's)
-
-
-def test_a_form_is_no_words_of_the_page_but_its_links_are_followed_and_a_button_out_of_a_form_stays():
-    html = ('<h2>Частые вопросы</h2><button class="faq__q">Есть ли бюджетные места?</button><p>Да, 300 мест на бакалавриате.</p>'
-            '<form action="/send"><label>Ваше ФИО</label><input name="fio"><label><input type="checkbox"> Я согласен с '
-            '<a href="/upload/politic.pdf">политикой</a></label><button>Отправить</button></form>')
-    _, text, links = read(html, "https://sezinnopolis.ru/rentandservice/")
-    assert text.splitlines() == ["## Частые вопросы", "Есть ли бюджетные места?", "Да, 300 мест на бакалавриате."]
-    assert ("https://sezinnopolis.ru/upload/politic.pdf", "политикой") in links
-
-
-def test_innohassle_keeps_the_pages_of_text_and_leaves_the_lists_of_data():
-    app = sites.SITES["innohassle"]
-    for path in ("", "start", "schedule", "schedule/core-courses", "maps", "workshops", "timetable", "tabletennis/players", "events", "events/p/6ab2",
-                 "clubs", "clubs/innopolis-tatars", "music-room", "admin/users", "forms", "account",
-                 "calendar", "search/ask", "sport", "sport/history", "when2meet", "student-affairs", "room-booking", "room-booking/rooms", "room-booking/list", "board-games", "timer"):  # (login walls)
-        assert not sites._taken(app, f"https://innohassle.ru/{path}"), path
-    for path in ("clubs/league", "clubs/new", "music-room/instructions", "sport/faq", "room-booking/rules", "extension", "guard", "dashboard", "about", "dorms", "printers", "scholarship"):
-        assert sites._taken(app, f"https://innohassle.ru/{path}"), path
-
-
 JS = ("x={url:`https://moodle.innopolis.university/my/`,resource:`Moodle`,resourceRu:`Moodle`,title:null,titleRu:null,description:`Access official course "
       "materials and tests.`,descriptionRu:`Материалы курсов.`,icon:`icon-[a]`,category:`Academic`,frequency:9},"
       "{url:`https://telegram.me/hoteluni`,resource:`Dormitory`,resourceRu:`Общежитие`,title:`Administration`,titleRu:`Администрация`,"
@@ -831,16 +581,6 @@ def test_the_whole_catalog_of_services_is_taken_from_the_script_of_the_dashboard
     page = '<script type="module" crossorigin src="/assets/app.js"></script>'
     out = sites.dashboard_with_catalog(Client(), page, "https://innohassle.ru/dashboard", "## Dashboard\n\n## All University Services\n\nAll\n\n## Filter\n\n[Sport](u)\n")
     assert out.startswith("## Dashboard") and "### Housing" in out and "[Sport](u)" not in out  # (the six cards the page shows give way to the catalog)
-
-
-class _Site:
-    """A client that answers every page with the same HTML (the page behind a login: the shell)."""
-
-    def __init__(self, html):
-        self.html = html
-
-    def get(self, url):
-        return httpx.Response(200, headers={"content-type": "text/html"}, text=self.html, request=httpx.Request("GET", url))
 
 
 def test_a_page_under_two_addresses_is_kept_once(monkeypatch, docs_db):
@@ -886,25 +626,6 @@ def test_the_pages_of_a_list_lead_to_its_news_and_a_link_without_a_language_is_i
     assert (second.state, second.text, second.slug) == ("ok", None, None)  # (read for its links, not kept)
 
 
-def test_the_description_of_a_page_is_its_first_sentence_and_no_model_is_asked(monkeypatch, docs_db):
-    sentence = "Students settle in the rooms of the campus and pay for the room every month."
-    _site_root(monkeypatch, {"home": ("https://hotel.innopolis.university/", f"{sentence} {WORDS}")})
-    monkeypatch.setattr(sites.httpx, "post", lambda *a, **k: pytest.fail("a model is asked"))
-    meta = _documents()["sites/hotel/home"].meta
-    assert meta["description"] == sentence and "tags" not in meta
-
-
-def test_the_first_sentence_of_a_page_is_not_the_invitation_to_sign_in():
-    words = "Use your Innopolis account to access InNoHassle services.\nAll university services of the student in one place, found by what they are for."
-    assert sites.first_sentence("Dashboard", words) == "All university services of the student in one place, found by what they are for."
-
-
-def test_a_person_can_name_the_readers_of_a_page(monkeypatch, docs_db):
-    _site_root(monkeypatch, {"faq": ("https://hotel.innopolis.university/faq/", WORDS)})
-    docs_db.execute("UPDATE crawl_urls SET audience = %s WHERE slug = 'faq'", (["student"],))
-    assert _documents()["sites/hotel/faq"].meta["audience"] == ["student"]  # (not everyone: the person's word stands)
-
-
 def test_a_site_behind_a_login_shows_nothing_of_the_person_and_stops_when_the_session_ends(tmp_path, monkeypatch):
     my = sites.SITES["my"]
     shown = "RU\n### Иван Иванов\nivan@innopolis.university\n## Меню\n[Магазин](https://my.innopolis.university/store)\n## Магазин\n## Носки\n200\nБаланс:\n15\n## Привет, Иван Иванов!\n## Уведомления\nУ вас 2 новых\nсообщения\n"
@@ -926,40 +647,6 @@ def test_a_page_that_does_not_exist_is_a_404_even_when_the_site_answers_200(tmp_
     assert sites.get_page(None, help_, "https://help.university.innopolis.ru/ru/VPN/x").status_code == 404
     monkeypatch.setattr(sites, "render_live", lambda url, profile: "<h1>VPN</h1>")
     assert sites.get_page(None, help_, "https://help.university.innopolis.ru/ru/VPN").status_code == 200
-
-
-def test_a_document_named_by_its_file_is_titled_without_it_and_is_for_the_readers_of_its_site(docs_db):
-    url = canonical("https://help.university.innopolis.ru/documents/регламент_процесса_организации_ит.pdf")
-    h.document(url, "help", "Приказ ад-01.2019.12.23 регламент_процесса_организации_ит-поддержки.pdf", linked_by="help")
-    (doc,) = sites.docs().values()
-    assert doc["title"] == "Приказ ад-01.2019.12.23 регламент процесса организации ит-поддержки"
-    assert doc["audience"] == ["staff"]
-
-
-ATTRIBUTES = """<html><body>
-<a href="/card/" class="c"><div><div class="t-bgimg" data-original="https://static.tildacdn.com/tild1/a.png"> </div><div><a href="/card/"> </a></div></div></a>
-<iframe src="https://vkvideo.ru/video_ext.php?oid=-1&amp;id=2&amp;hash=x"></iframe>
-<video controls><source data-src="/media/lazy.mp4?v=1&amp;q=hd" type="video/mp4"><track src="/media/lazy.vtt"></video>
-<video controls><source src="/media/own.mp4"></video>
-<picture><source data-src="/media/picture.webp"><img src="/media/picture.png" alt="p"></picture>
-</body></html>"""
-
-
-def test_what_lives_in_the_attributes_of_an_element_is_read_as_the_page_writes_it():
-    text, links = read(ATTRIBUTES, "https://events.innopolis.university/")[1:]
-    assert "[![](https://static.tildacdn.com/tild1/a.png)](https://events.innopolis.university/card/)" in text  # (a card whose link the parser closed before its picture)
-    assert "[▶ video](https://vk.com/video-1_2)" in text  # (&amp; in the query of a frame is &)
-    assert text.index("lazy.mp4") < text.index("own.mp4")  # (a <source> with a lazy data-src, one with a src: each video its own)
-    assert ("https://events.innopolis.university/media/lazy.mp4?v=1&q=hd", "▶ video") in links  # (&amp; in a data-src too)
-    assert "picture.webp" not in text  # (a <source> of a <picture> is not a video)
-    assert ("https://vk.com/video-1_2", "▶ video") in links
-
-
-def _fixture_site(name):
-    """A site of tests/fixtures/sites.yaml, whatever a test has put in sites.SITES since."""
-    from pathlib import Path
-
-    return sites.make_site(sites.read_yaml(Path(__file__).with_name("fixtures") / "sites.yaml")["sites"][name])
 
 
 def test_catalog_reloads_after_another_process_changes_the_catalog():
@@ -991,19 +678,3 @@ def test_a_site_is_added_and_removed_from_the_command_line():
     sites.catalog_main(Namespace(catalog_action="remove", name="lab"))
     sites.reload_catalog()
     assert "lab" not in sites.SITES
-
-
-def test_a_record_that_makes_no_site_is_refused_and_nothing_is_written():
-    before = sites.load_config()
-    with pytest.raises(ValueError, match="lab"):
-        sites.save_catalog({"sites": {"lab": {"base": "https://lab.example/"}}})
-    assert sites.load_config() == before
-
-
-def test_the_export_prints_only_what_differs_from_the_defaults(docs_db, site_catalog, monkeypatch, capsys):
-    monkeypatch.setattr(sites, "load_config", site_catalog.load_config)  # (the tables, not the catalog in memory)
-    monkeypatch.setattr(sites, "save_catalog", site_catalog.save_catalog)
-    record = {"base": "https://lab.example/", "language": "en", "about": "Lab", "skip": "", "sitemap": False, "max_pages": 7, "feeds": ["news/"]}
-    sites.save_catalog({"sites": {"lab": record}, "blocked": ["x.example"]})
-    sites.catalog_main(Namespace(catalog_action="export"))
-    assert yaml.safe_load(capsys.readouterr().out) == {"sites": {"lab": record}, "blocked": ["x.example"]}

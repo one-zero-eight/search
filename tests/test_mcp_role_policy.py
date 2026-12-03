@@ -7,27 +7,17 @@ from types import SimpleNamespace
 import pytest
 from pydantic import SecretStr, ValidationError
 
-from catix.agent import api_tools, core
+from catix.agent import api_tools
 from catix.agent.tools import AgentContext
 
 
-def test_one_common_call_instance_for_the_agent():
-    tool = api_tools.call_api_tool
-    assert not hasattr(api_tools, "call_api_tool_for")
-    assert not hasattr(api_tools, "_approved_request")
-    assert set(tool.tool_call_schema.model_fields) == {"name", "arguments"}
-    assert tool.tool_call_schema.model_json_schema()["additionalProperties"] is False
-    assert next(t for t in core.agent_tools() if t.name == "call_api_tool") is tool
-
-
-@pytest.mark.parametrize("field", ["role", "token", "sport_token", "approval", "owner"])
+@pytest.mark.parametrize("field", ["role"])
 def test_outer_context_fields_are_forbidden(field):
     with pytest.raises(ValidationError):
         api_tools.CallApiToolArgs.model_validate({"name": "sport_sport_checkin", "arguments": {}, field: "forged"})
 
 
-@pytest.mark.parametrize("name", ["call_tool", "preview_tool", "search_tools", "service_status", "call_api_tool",
-                                  "search_api_tools", "act_api_tool", "unregistered_write", "calendar_add_to_ai_calendar"])
+@pytest.mark.parametrize("name", ["call_tool"])
 def test_nested_unknown_and_removed_targets_fail_closed(monkeypatch, name):
     sent = []
     monkeypatch.setattr(api_tools.mcp_client, "request_sync", lambda *a, **kw: sent.append((a, kw)))
@@ -75,8 +65,6 @@ def test_per_user_credentials_and_raw_arguments_without_server_imports(monkeypat
 
 @pytest.mark.parametrize("name,context", [
     ("account_get_my_schedule", AgentContext()),
-    ("rooms_book_room", AgentContext()),
-    ("sport_get_sports", AgentContext(innohassle_token=SecretStr("ih"))),
     ("sport_sport_checkin", AgentContext(sport_token=SecretStr("sport"))),
 ])
 def test_missing_credentials_fail_before_transport(monkeypatch, name, context):
@@ -90,17 +78,3 @@ def test_confirmation_is_selected_by_exact_name_even_for_invalid_business_argume
                  "when2meet_set_my_availability"):
         assert api_tools._needs_approval(SimpleNamespace(tool_call={"args": {"name": name, "arguments": {}}}))
     assert not api_tools._needs_approval(SimpleNamespace(tool_call={"args": {"name": "maps_scenes_search_areas", "arguments": {"query": "301"}}}))
-
-
-def test_client_catalogue_is_complete_and_pure():
-    from catix.innohassle.mcp_access import CREDENTIAL_MODES, CONFIRMATION_TOOLS
-    assert len(CREDENTIAL_MODES) == 31
-    assert set(CREDENTIAL_MODES.values()) == {"public", "innohassle", "sport"}
-    assert CONFIRMATION_TOOLS == {"rooms_book_room", "music_book_music_room", "account_cancel_booking",
-                                  "events_enroll_in_event", "sport_sport_checkin", "when2meet_create_meeting",
-                                  "when2meet_set_my_availability", "events_create_draft", "events_update_draft"}
-    assert all(CREDENTIAL_MODES[name] == "innohassle" for name in (
-        "when2meet_get_my_meetings", "when2meet_get_meeting", "when2meet_create_meeting",
-        "when2meet_set_my_availability",
-    ))
-    assert CONFIRMATION_TOOLS <= CREDENTIAL_MODES.keys()

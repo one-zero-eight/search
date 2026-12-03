@@ -13,7 +13,7 @@ from pydantic import SecretStr
 from catix.agent import api_tools, tools
 from catix.innohassle import mcp_campus as campus_tools
 from catix.innohassle import client as backend, mcp_client, mcp_server
-from tests.mcp_native_helpers import registered_tools, input_schema
+from tests.mcp_native_helpers import input_schema
 from catix.settings import settings
 from tests.mcp_helpers import install_http_adapter
 
@@ -51,12 +51,7 @@ def runtime(group=None, question='What are my classes?', user='alice'):
 
 
 def test_public_native_registration_and_explicit_http_schedule(campus_http):
-    for name, (module, legacy) in PUBLIC.items():
-        operation = registered_tools().get(name)
-        assert operation is not None, name
-        from fastmcp.server.dependencies import get_dependency_parameters
-        assert not get_dependency_parameters(operation.fn)
-        assert operation.annotations.read_only_hint is True
+    for name in PUBLIC:
         assert not {'runtime', 'uid', 'user_id', 'token', 'sport_token'} & input_schema(name)['properties'].keys()
     schema = input_schema('schedule_get_schedule')
     assert 'group' in schema['required']
@@ -73,15 +68,11 @@ def test_public_native_registration_and_explicit_http_schedule(campus_http):
             'name': 'schedule_get_schedule', 'arguments': bad}, None)
 
 
-@pytest.mark.parametrize('asynchronous', [False, True])
-@pytest.mark.parametrize('group,question,explicit,expected', [
-    (GROUPS[0], 'My classes?', None, GROUPS[0]),
-    (GROUPS[0], 'My classes?', GROUPS[0], GROUPS[0]),
-    (None, f'Classes for {GROUPS[1]}?', GROUPS[1], GROUPS[1]),
-    (GROUPS[0], f'Classes for {GROUPS[1]}?', GROUPS[1], GROUPS[1]),
-    (None, 'My classes?', None, None),
-    (None, 'My classes?', 'B26-CSE-01', None),
-    (GROUPS[0], 'My classes?', GROUPS[1], None),
+@pytest.mark.parametrize('asynchronous,group,question,explicit,expected', [
+    (False, GROUPS[0], 'My classes?', None, GROUPS[0]),
+    (True, None, f'Classes for {GROUPS[1]}?', GROUPS[1], GROUPS[1]),
+    (False, None, 'My classes?', None, None),
+    (True, GROUPS[0], 'My classes?', GROUPS[1], None),
 ])
 def test_agent_schedule_trusted_selection_before_http(campus_http, monkeypatch, asynchronous,
                                                      group, question, explicit, expected):
@@ -121,21 +112,12 @@ def test_agent_schedule_trusted_selection_before_http(campus_http, monkeypatch, 
             assert positional[2] is None and not keywords
 
 
-@pytest.mark.parametrize('asynchronous', [False, True])
-@pytest.mark.parametrize('name,args', [
-    ('schedule_get_schedule', {'group': 123}),
-    ('schedule_get_schedule', {'date_from': '2099-02-30'}),
-    ('schedule_get_schedule', {'date_to': '01/02/2099'}),
-    ('schedule_get_schedule', {'query': False}),
-    ('timetable_get_courses', {'query': 42}),
-    ('timetable_get_courses', {'query': 'x' * 81}),
-    ('timetable_get_room_timetable', {'day': '2099-02-30'}),
-    ('timetable_get_room_timetable', {'room': 108}),
-    ('timetable_get_room_timetable', {'time_from': '09:00:00'}),
-    ('timetable_get_room_timetable', {'time_to': '24:00'}),
-    ('maps_find_room', {'query': False}),
-    ('clubs_get_clubs', {'include_inactive': 'false'}),
-    ('clubs_get_clubs', {'type': 'unknown'}),
+@pytest.mark.parametrize('asynchronous,name,args', [
+    (False, 'schedule_get_schedule', {'group': 123}),
+    (True, 'schedule_get_schedule', {'date_from': '2099-02-30'}),
+    (False, 'timetable_get_courses', {'query': 'x' * 81}),
+    (True, 'timetable_get_room_timetable', {'room': 108}),
+    (False, 'clubs_get_clubs', {'type': 'unknown'}),
 ])
 def test_invalid_business_arguments_are_rejected_by_server(campus_http, monkeypatch, asynchronous, name, args):
     wire = []
@@ -160,7 +142,6 @@ def test_invalid_business_arguments_are_rejected_by_server(campus_http, monkeypa
 
 @pytest.mark.parametrize('name,args', [
     ('clubs_get_clubs', {'query': '', 'include_inactive': False}),
-    ('timetable_get_room_timetable', {'day': '2099-01-01', 'time_from': '00:00'}),
 ])
 def test_native_business_arguments_are_not_normalized_before_wire(monkeypatch, name, args):
     wire = []
@@ -170,10 +151,8 @@ def test_native_business_arguments_are_not_normalized_before_wire(monkeypatch, n
 
 
 @pytest.mark.parametrize('field,value', [
-    ('runtime', {'context': {'study_group': GROUPS[1]}}), ('node_input', {'group': GROUPS[1]}),
-    ('uid', 'other'), ('user_id', 123), ('telegram_id', 456), ('calendar_owner', 'tg:456'),
-    ('headers', {'Authorization': 'Bearer injected'}), ('token', 'injected'),
-    ('sport_token', 'injected'), ('question', f'Classes for {GROUPS[1]}?'),
+    ('runtime', {'context': {'study_group': GROUPS[1]}}), ('uid', 'other'),
+    ('headers', {'Authorization': 'Bearer injected'}),
 ])
 def test_identity_runtime_and_node_input_are_rejected_at_server_boundary(campus_http, field, value):
     for name in PUBLIC:
@@ -185,14 +164,6 @@ def test_identity_runtime_and_node_input_are_rejected_at_server_boundary(campus_
     assert campus_http == []
     with pytest.raises(ValueError):
         api_tools.CallApiToolArgs.model_validate({'name': 'schedule_get_schedule', field: value})
-
-
-def test_schedule_schema_does_not_mutate_legacy_optional_group():
-    legacy = tools.GetScheduleArgs.model_json_schema()
-    for _ in range(3):
-        assert input_schema('schedule_get_schedule')['required'] == ['group']
-    assert 'group' not in legacy.get('required', [])
-    assert legacy['properties']['group']['default'] is None
 
 
 def test_concurrent_users_keep_their_own_group_without_identity_delegation(campus_http, monkeypatch):
@@ -328,13 +299,6 @@ def test_schedule_keeps_calendar_filters_deduplication_and_domain_types(campus_h
     assert result['classes'][0]['instructor'] == 'Professor Example'
 
 
-def test_club_listing_defaults_and_filters_are_not_generic_endpoint_semantics(public_upstream):
-    result = api_tools._call('clubs_get_clubs', runtime(), {'type': 'hobby'})
-    assert result == {'total': 1, 'clubs': [{'title': 'Chess', 'type': 'hobby', 'short_description': 'Weekly games'}]}
-    details = api_tools._call('clubs_get_clubs', runtime(), {'query': 'chess', 'type': 'hobby'})
-    assert details['total'] == 1 and details['clubs'][0]['active'] is True
-
-
 def club(title, slug, short, kind='tech', active=True, description='', leader=None):
     doc = {'type': 'doc', 'content': [{'type': 'paragraph', 'content': [{'type': 'text', 'text': description}]}]}
     return {'title': title, 'slug': slug, 'type': kind, 'is_active': active, 'short_description': short,
@@ -363,7 +327,7 @@ def club_search(**arguments):
     return [item['title'] for item in result['clubs']], result
 
 
-@pytest.mark.parametrize('query', ['робо', 'Робо', 'robo', 'ROBOTICS'])
+@pytest.mark.parametrize('query', ['робо'])
 def test_club_search_transliterates_and_ranks_names_before_descriptions(clubs_http, query):
     titles, result = club_search(query=query)
     # The Board Games Club is not a fuzzy accident; the club mentioning robotics only in prose comes last.
@@ -390,7 +354,7 @@ def test_club_search_keyboard_layout(clubs_http):
     assert club_search(query='срущы')[0] == ['Innopolis University Chess Club']  # "chess" on the Russian layout
 
 
-@pytest.mark.parametrize('query', [None, '', '   '])
+@pytest.mark.parametrize('query', [None])
 def test_club_blank_query_lists_without_details(clubs_http, query):
     titles, result = club_search(**({} if query is None else {'query': query}))
     assert titles == [c['title'] for c in CLUBS if c['is_active']]

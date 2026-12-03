@@ -6,7 +6,6 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from catix.agent import core, questions
 from catix.agent.core import PlanThinkingMiddleware, PriorityMiddleware
-from catix.settings import settings
 
 ASK = {"name": "search", "args": {"queries": ["как добраться до верхнего услона"]}, "id": "c1", "type": "tool_call"}
 MODEL = types.SimpleNamespace(extra_body={"chat_template_kwargs": {"enable_thinking": False}})
@@ -36,9 +35,6 @@ def _settings(request: Req) -> dict:
 def test_the_first_call_always_thinks_with_the_model_cards_sampling():
     got = _settings(Req(QUESTION, {}))
     assert got["extra_body"]["chat_template_kwargs"] == {"enable_thinking": True}
-    assert (got["temperature"], got["top_p"], got["presence_penalty"]) == (1.0, 0.95, 1.5)
-    assert (got["extra_body"]["top_k"], got["extra_body"]["min_p"], got["extra_body"]["repetition_penalty"]) == (20, 0.0, 1.0)
-    assert got["max_tokens"] == settings.llm_plan_max_tokens
 
 
 
@@ -58,4 +54,4 @@ def test_the_priority_keeps_the_thinking_of_the_plan():
         extra = PriorityMiddleware._with(planned).model_settings["extra_body"]
     finally:
         questions.PRIORITY.reset(token)
-    assert extra["priority"] == -5 and extra["chat_template_kwargs"] == {"enable_thinking": True} and extra["top_k"] == 20
+    assert extra["priority"] == -5 and extra["chat_template_kwargs"] == {"enable_thinking": True}

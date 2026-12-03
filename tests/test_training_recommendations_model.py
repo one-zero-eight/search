@@ -8,7 +8,8 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
-from catix.agent import calendar_tools, core
+from catix.agent import core
+from catix.innohassle import agenda
 from catix.settings import settings
 from catix.agent.tools import AgentContext
 
@@ -32,11 +33,8 @@ TRAININGS = [
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("question", [
-    "What trainings can I sign up for tomorrow?",
-    "Предложи мне тренировки на завтра.",
-])
-def test_generic_sport_requests_do_not_filter_trainings_by_personal_calendar(monkeypatch, question):
+def test_generic_sport_requests_do_not_filter_trainings_by_personal_calendar(monkeypatch):
+    question = "Предложи мне тренировки на завтра."
     import asyncio
     from fastmcp import Client
     from catix.agent import api_tools
@@ -71,14 +69,14 @@ def test_generic_sport_requests_do_not_filter_trainings_by_personal_calendar(mon
 
     monkeypatch.setattr(api_tools.mcp_client, "request_sync", request)
     monkeypatch.setattr(api_tools.mcp_client, "request", arequest)
-    monkeypatch.setattr(calendar_tools, "events_between", lambda *a: pytest.fail("Generic Sport must not read AI Calendar"))
+    monkeypatch.setattr(agenda, "events_between", lambda *a: pytest.fail("Generic Sport must not read AI Calendar"))
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
     model = ChatOpenAI(base_url=str(settings.llm_route), api_key="not-needed", model=settings.llm_model,
                        max_tokens=2000, temperature=0, timeout=60, max_retries=0,
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})
     graph = core.build_agent(model, guardrail=False)
-    config = {"configurable": {"thread_id": "generic-sport-" + str(question.isascii())}}
+    config = {"configurable": {"thread_id": "generic-sport"}}
     result = graph.invoke({"messages": [HumanMessage(question)]}, config, context=CONTEXT)
     calls = [call for message in result["messages"] if isinstance(message, AIMessage) for call in message.tool_calls]
     assert calls and all(call["name"] in {"search_api_tools", "call_api_tool"} for call in calls)

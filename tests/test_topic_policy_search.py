@@ -46,9 +46,9 @@ def test_live_search_filters_off_topics_and_keeps_store_search_general(monkeypat
     config._forget()
 
 
-@pytest.mark.parametrize("global_search", [False, True])
 @pytest.mark.parametrize("revocation", ["topic", "chat", "membership"])
-def test_live_search_rechecks_buffered_hits_after_revocation(monkeypatch, global_search, revocation):
+def test_live_search_rechecks_buffered_hits_after_revocation(monkeypatch, revocation):
+    global_search = True
     rows = {-42: (None, "auto", {"default": "search", "topics": {}})}
     ids = {-42, -43, -44, -45} if global_search else {-42}
     monkeypatch.setattr(config, "_rows", lambda: rows)

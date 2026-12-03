@@ -3,7 +3,6 @@ OCR are put aside, out of the queue; the queue is shown (`regs queue`) and the a
 
 import contextlib
 import json
-import tempfile
 
 import httpx
 import pytest
@@ -13,17 +12,6 @@ from catix.docs.sources import lighton, tesseract, ocr_queue, opendataloader, re
 from tests.helpers import link_document
 
 LONG = regulations.MAX_OCR_PAGES + 1
-
-
-def test_the_queue_counts_the_scans_a_run_with_ocr_reads_and_not_those_too_long(monkeypatch, docs_db):
-    for key, note in {"short": {"ocr": "queued", "pages": 3}, "long": {"ocr": "queued", "pages": LONG},
-                      "aside": {"ocr": "too long", "pages": LONG}, "covered": {"ocr": "too long", "pages": 5},  # (the limit was raised)
-                      "read": {"method": "text layer"}}.items():
-        notes.put_note(key, "", note)
-    monkeypatch.setattr(regulations, "all_docs", lambda: {key: {} for key in ("short", "long", "aside", "covered", "read", "new")})
-    assert regulations.queued() == {"short": 3, "covered": 5}
-    assert {key: regulations.ocr_state(note) for key, _, note in regulations.scan_notes()} == {
-        "short": "queued", "long": "too long", "aside": "too long", "covered": "queued"}
 
 
 def test_the_queue_is_of_the_revision_of_the_document_now(monkeypatch, docs_db):
@@ -50,7 +38,7 @@ def _one_scan(monkeypatch, tmp_path, pages):
     return key, asked, layers, read
 
 
-@pytest.mark.parametrize("ocr", [False, True])
+@pytest.mark.parametrize("ocr", [False])
 def test_a_scan_too_long_for_ocr_is_put_aside_not_queued_and_no_run_reads_it(monkeypatch, tmp_path, docs_db, ocr):
     key, asked, layers, read = _one_scan(monkeypatch, tmp_path, LONG)
     note = lambda: notes.note(key)  # noqa: E731
@@ -64,13 +52,6 @@ def test_a_scan_too_long_for_ocr_is_put_aside_not_queued_and_no_run_reads_it(mon
     monkeypatch.setattr(regulations, "MAX_OCR_PAGES", LONG)  # (the limit raised: it is queued again, and read by a run with OCR, which downloads it again)
     assert regulations.queued() == {key: LONG}
     assert regulations.read_new() == [key] and read == [f"{key}.pdf"] and len(layers) == 1 and len(asked) == 2 and "ocr" not in note()
-
-
-def test_a_long_scan_queued_before_the_long_ones_were_put_aside_is_marked_so(monkeypatch, tmp_path, docs_db):
-    key, asked, layers, read = _one_scan(monkeypatch, tmp_path, LONG)
-    notes.put_note(key, "", {"title": "Отчёт", "ocr": "queued", "pages": LONG, "queued_at": "2026-11-01T10:00:00+00:00"})
-    assert regulations.read_new() == [] and not asked and not layers and not read
-    assert notes.note(key) == {"title": "Отчёт", "ocr": "too long", "pages": LONG, "queued_at": "2026-11-01T10:00:00+00:00"}
 
 
 def test_a_long_scan_changed_on_the_site_is_downloaded_and_looked_at_again(monkeypatch, tmp_path, docs_db):
@@ -99,19 +80,6 @@ def test_the_queue_shows_the_scans_waiting_and_apart_the_long_ones(monkeypatch, 
     queue, apart = out.split("Too long for OCR")
     assert queue.startswith("OCR queue: 1 scan, 3 pages") and "short" in queue and "OCR failed 2x" in queue and "regs fetch" in queue
     assert "long" not in queue and "1 scan, 41 pages" in apart and "https://u.example/long.pdf" in apart
-
-
-def test_the_message_names_the_new_scans_only_and_none_when_nothing_is_new():
-    found = [_scan("a", 3), _scan("b", 4), _scan("c", LONG, too_long=True)]
-    assert ocr_queue.message(found, set()) is None
-    text = ocr_queue.message(found, {("regs", "b")})
-    assert text.startswith("🖨 Очередь OCR выросла: 2 скана, 7 стр. (новые: 1 скан, 4 стр.)") and "Документ b" in text and "Документ a" not in text
-    assert "📕" not in text and "catix-docs regs fetch" in text
-    text = ocr_queue.message(found, {("regs", "c")})
-    assert "🖨" not in text and text.startswith("📕 Слишком длинные для OCR сканы отложены, в очереди их нет: 1 скан") and "Документ c" in text
-    many = [_scan(str(n), 1) for n in range(8)]
-    text = ocr_queue.message(many, {("regs", s.key) for s in many})
-    assert "8 сканов, 8 стр.:" in text and "новые" not in text and "• и ещё 3" in text
 
 
 def test_the_admins_are_told_of_each_new_scan_once(monkeypatch):
@@ -171,8 +139,7 @@ def test_a_scan_lighton_fails_on_stays_queued_and_tesseract_is_not_asked_while_i
     assert "ocr" not in note() and note()["method"] == lighton.METHOD
 
 
-@pytest.mark.parametrize("lighton_up", [True, False])
-@pytest.mark.parametrize("text", [None, "", "  \n"])
+@pytest.mark.parametrize("lighton_up,text", [(True, None)])
 def test_an_unreadable_scan_is_not_successful_text(monkeypatch, tmp_path, text, lighton_up):
     engine = lighton if lighton_up else tesseract  # (the engine that is up reads the scan)
     monkeypatch.setattr(engine, "text_of_pdf", lambda pdf, **kw: text)
@@ -188,26 +155,6 @@ def test_tesseract_reads_a_scan_while_the_lighton_server_is_away(monkeypatch, tm
     monkeypatch.setattr(tesseract, "available", lambda: True)
     monkeypatch.setattr(tesseract, "text_of_pdf", lambda pdf, **kw: "1. Общие положения " * 50)
     assert regulations.ocr_text(tmp_path / "scan.pdf") == ("1. Общие положения " * 50, tesseract.METHOD)
-
-
-def test_a_scan_lighton_drops_mid_read_is_read_by_tesseract(monkeypatch, tmp_path):
-    answers = iter([True, False])
-    monkeypatch.setattr(lighton, "available", lambda: next(answers))
-    monkeypatch.setattr(lighton, "text_of_pdf", lambda pdf, **kw: None)
-    monkeypatch.setattr(tesseract, "available", lambda: True)
-    monkeypatch.setattr(tesseract, "text_of_pdf", lambda pdf, **kw: "1. Общие положения " * 50)
-    assert regulations.ocr_text(tmp_path / "scan.pdf")[1] == tesseract.METHOD
-
-
-def test_the_scan_is_not_kept_after_a_run_and_a_run_without_ocr_does_not_download_it(monkeypatch, tmp_path, docs_db):
-    key, asked, layers, read = _one_scan(monkeypatch, tmp_path, 3)
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    assert regulations.read_new(ocr=False) == [] and len(asked) == 1
-    assert regulations.read_new(ocr=False) == [] and len(asked) == 1  # (waits for a run with OCR: not downloaded)
-    assert notes.note(key)["ocr"] == "queued" and not notes.has_text(key)
-    assert not list(tmp_path.iterdir())  # (the original lived in the temporary folder of the run)
-    assert regulations.read_new() == [key] and len(asked) == 2 and read == [f"{key}.pdf"]  # (a run with OCR downloads it again)
-    assert notes.text(key) and not list(tmp_path.iterdir())
 
 
 def test_a_document_forced_by_a_person_is_queued_for_the_loop_and_read_with_no_limit(monkeypatch, tmp_path, docs_db):

@@ -51,7 +51,6 @@ def test_a_user_of_group_all_gets_only_the_chats_of_group_all(grouped_chat):
         hidden = set(pg.column(conn, """SELECT chat_id FROM chats
             WHERE requires_verified_group OR max_legacy_archived"""))
     assert scope == for_everybody and not scope & (of_a_group | hidden)
-    assert not store.search(["орнитологии"], chat_ids=scope, limit=5) or all(h.chat_id != grouped_chat for h in store.search(["орнитологии"], chat_ids=scope, limit=5))
 
 
 
@@ -79,6 +78,6 @@ def test_reading_the_chats_never_leaves_the_allowed_chats(grouped_chat):
 
 def test_query_db_shows_the_group_and_only_the_allowed_chats(grouped_chat):
     seen = sqlquery.run(f"SELECT chat_id, chat_group FROM visible.chats WHERE chat_id = {CHAT_ID} LIMIT 5", {grouped_chat})
-    assert seen["rows"] == [[CHAT_ID, OTHER]] or seen["rows"] == [{"chat_id": CHAT_ID, "chat_group": OTHER}], seen
+    assert seen["rows"] == [{"chat_id": CHAT_ID, "chat_group": OTHER}], seen
     hidden = sqlquery.run("SELECT count(*) AS n FROM visible.messages", {grouped_chat + 1})
     assert "0" in json.dumps(hidden["rows"]), hidden

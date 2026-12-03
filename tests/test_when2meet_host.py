@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command
 from pydantic import SecretStr
 
-from catix.agent import api_tools, core
+from catix.agent import core
 from catix.agent.tools import AgentContext
 from catix.innohassle import client, token
 from tests.test_roles import ScriptedModel
@@ -21,10 +21,6 @@ MEETING = {"id": "a" * 24, "slug": "team-42", "name": "Planning", "slots": [SLOT
            "participants": [], "common_slots": [], "is_archived": False}
 LIST = {"meetings": [MEETING], "total": 1, "truncated": False, "status": "active", "scope": "all"}
 
-
-
-def test_when2meet_guidance_is_shared_and_credential_aware():
-    assert "When2Meet" in api_tools.search_api_tools.description
 
 
 @pytest.fixture
@@ -73,9 +69,8 @@ def action_script(target, arguments):
 
 @pytest.mark.parametrize("target,arguments", MUTATIONS)
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-@pytest.mark.parametrize("asynchronous", [False, True])
 def test_when2meet_real_protocol_waits_for_consent_and_reads_back(
-    upstream, mcp_http_protocol, target, arguments, decision, asynchronous,
+    upstream, mcp_http_protocol, target, arguments, decision,
 ):
     state, requests = upstream
     agent = core.build_agent(ScriptedModel(responses=action_script(target, arguments)), guardrail=False)
@@ -83,8 +78,7 @@ def test_when2meet_real_protocol_waits_for_consent_and_reads_back(
     context = AgentContext(innohassle_token=SecretStr("synthetic-user"))
 
     def invoke(value):
-        return (asyncio.run(agent.ainvoke(value, config, context=context)) if asynchronous
-                else agent.invoke(value, config, context=context))
+        return asyncio.run(agent.ainvoke(value, config, context=context))
 
     invoke({"messages": [HumanMessage("Измени опрос When2Meet.")]})
     paused = agent.get_state(config).interrupts

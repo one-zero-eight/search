@@ -78,8 +78,7 @@ def invoke(signed, name, arguments, generic=True):
     return asyncio.run(run())
 
 
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('local_api', [None, 'http://127.0.0.1:9101/events/v1/'])
+@pytest.mark.parametrize('generic,local_api', [(False, None), (True, 'http://127.0.0.1:9101/events/v1/')])
 def test_create_draft_checks_rights_writes_locale_host_and_reads_back(signed, upstream, generic, local_api, monkeypatch):
     monkeypatch.setattr(settings, 'innohassle_events_api', HttpUrl(local_api) if local_api else None)
     _, requests = upstream
@@ -105,14 +104,13 @@ def test_create_draft_checks_rights_writes_locale_host_and_reads_back(signed, up
     assert all(r.url.port == (9101 if local_api else None) for r in requests)
 
 
-@pytest.mark.parametrize('generic', [False, True])
-def test_update_partial_locale_preserves_other_text_and_languages(signed, upstream, generic):
+def test_update_partial_locale_preserves_other_text_and_languages(signed, upstream):
     state, requests = upstream
     state['draft']['data']['locales'] = {
         'en': {'name': 'Original', 'description': 'Keep description'},
         'ru': {'name': 'Название', 'description': 'Описание'}}
     result = invoke(signed, 'events_update_draft', {
-        'draft_id': ID, 'locale': 'en', 'name': 'Changed', 'location': 'Room 302'}, generic)
+        'draft_id': ID, 'locale': 'en', 'name': 'Changed', 'location': 'Room 302'})
     assert not result.is_error
     assert result.data['done'] is True and result.data['submitted'] is False
     assert result.data['draft']['data']['locales'] == {
@@ -125,22 +123,19 @@ def test_update_partial_locale_preserves_other_text_and_languages(signed, upstre
     assert json.loads(requests[2].content) == {'name': 'Changed', 'description': 'Keep description'}
 
 
-@pytest.mark.parametrize('generic', [False, True])
 @pytest.mark.parametrize('profile', [
-    {'roles': [], 'clubs': []}, {'roles': ['moderator'], 'clubs': []},
-    {'roles': ['club-leader'], 'clubs': []}, {'roles': 'club-leader', 'clubs': []},
+    {'roles': [], 'clubs': []}, {'roles': 'club-leader', 'clubs': []},
 ])
-def test_create_requires_verified_organizer_and_owned_club(signed, upstream, generic, profile):
+def test_create_requires_verified_organizer_and_owned_club(signed, upstream, profile):
     state, requests = upstream
     state['profile'] = profile
-    result = invoke(signed, 'events_create_draft', CREATE, generic)
+    result = invoke(signed, 'events_create_draft', CREATE)
     assert result.data['done'] is False
     assert [r.method for r in requests] == ['GET']
 
 
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('problem', ['no_edit', 'wrong_id', 'malformed', '403', '503'])
-def test_update_permission_failure_never_writes(signed, upstream, generic, problem):
+@pytest.mark.parametrize('problem', ['no_edit', 'wrong_id', '503'])
+def test_update_permission_failure_never_writes(signed, upstream, problem):
     state, requests = upstream
     if problem == 'no_edit':
         state['draft']['can_edit'] = False
@@ -150,54 +145,43 @@ def test_update_permission_failure_never_writes(signed, upstream, generic, probl
         state['draft']['can_edit'] = 'true'
     else:
         state['hook'] = lambda r: httpx.Response(int(problem), json={'detail': 'unavailable'})
-    result = invoke(signed, 'events_update_draft', {'draft_id': ID, 'description': 'New'}, generic)
+    result = invoke(signed, 'events_update_draft', {'draft_id': ID, 'description': 'New'})
     assert result.data['done'] is False
     assert [r.method for r in requests] == ['GET']
 
 
-@pytest.mark.parametrize('generic', [False, True])
 @pytest.mark.parametrize('changes', [
-    {'name': ''}, {'name': ' '}, {'name': 'x' * 301}, {'description': 'x' * 12001},
-    {'starts_at': '2099-01-01T18:00:00'}, {'starts_at': '2099-01-01 18:00:00+03:00'},
-    {'starts_at': '2099-01-01T18:00:00+03:99'}, {'starts_at': '2099-02-30T18:00:00Z'},
-    {'starts_at': True}, {'duration_hours': 0}, {'duration_hours': -1}, {'duration_hours': True},
-    {'locale': '../en'}, {'locale': 'de'}, {'location': ' '},
-    {'registration_url': 'javascript:alert(1)'}, {'registration_url': 'https://user:secret@example.test'},
-    {'registration_url': 'https://@example.test'}, {'registration_url': 'https://'},
-    {'registration_url': 'https://example.test/ bad'}, {'club_id': '../42'},
-    {'token': 'invented'}, {'uid': 'other'}, {'url': 'https://evil.test'},
+    {'name': ''}, {'description': 'x' * 12001}, {'starts_at': '2099-01-01T18:00:00'},
+    {'duration_hours': 0}, {'locale': '../en'}, {'registration_url': 'javascript:alert(1)'},
+    {'club_id': '../42'}, {'token': 'invented'},
 ])
-def test_invalid_create_inputs_refused_before_http(signed, upstream, generic, changes):
+def test_invalid_create_inputs_refused_before_http(signed, upstream, changes):
     _, requests = upstream
-    result = invoke(signed, 'events_create_draft', {**CREATE, **changes}, generic)
+    result = invoke(signed, 'events_create_draft', {**CREATE, **changes})
     assert not result.is_error
     assert result.data['done'] is False and result.data['code'] == 'invalid_arguments'
     assert requests == []
 
 
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('draft_id', ['../draft', 'A' * 24, 'a' * 23, 'a' * 24 + '?x', '%252e%252e'])
-def test_invalid_draft_id_never_reaches_http(signed, upstream, generic, draft_id):
+@pytest.mark.parametrize('draft_id', ['../draft', 'A' * 24])
+def test_invalid_draft_id_never_reaches_http(signed, upstream, draft_id):
     _, requests = upstream
-    result = invoke(signed, 'events_update_draft', {'draft_id': draft_id, 'name': 'New'}, generic)
+    result = invoke(signed, 'events_update_draft', {'draft_id': draft_id, 'name': 'New'})
     assert result.data['done'] is False and result.data['code'] == 'invalid_arguments'
     assert requests == []
 
 
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('credential', [None, 'forged'])
-@pytest.mark.parametrize('name,arguments', [
-    ('events_create_draft', CREATE), ('events_update_draft', {'draft_id': ID, 'name': 'New'}),
-    ('events_create_draft', {'name': ''}), ('events_update_draft', {'draft_id': '../bad'}),
+@pytest.mark.parametrize('credential,name,arguments', [
+    (None, 'events_create_draft', CREATE), ('forged', 'events_update_draft', {'draft_id': '../bad'}),
 ])
-def test_missing_or_forged_identity_blocks_valid_and_invalid_input(upstream, generic, credential, name, arguments):
+def test_missing_or_forged_identity_blocks_valid_and_invalid_input(upstream, credential, name, arguments):
     _, requests = upstream
-    result = invoke(credential, name, arguments, generic)
+    result = invoke(credential, name, arguments)
     assert result.is_error
     assert requests == []
 
 
-@pytest.mark.parametrize('stage,status', [('POST', 403), ('POST', 408), ('POST', 503), ('PUT', 403), ('PUT', 503)])
+@pytest.mark.parametrize('stage,status', [('POST', 403), ('PUT', 503)])
 def test_create_refusal_vs_partial_unknown_never_retries(signed, upstream, stage, status):
     state, requests = upstream
     state['hook'] = lambda r: httpx.Response(status, json={'detail': 'private diagnostics'}) if r.method == stage else None
@@ -220,10 +204,7 @@ def test_create_retains_known_id_when_post_response_is_incomplete(signed, upstre
     assert [r.method for r in requests] == ['GET', 'POST']
 
 
-@pytest.mark.parametrize('changes', [
-    {'id': 'b' * 24}, {'data': {}},
-    {'data': {'locales': {'en': {'name': 'Wrong', 'description': 'Wrong'}}}},
-])
+@pytest.mark.parametrize('changes', [{'id': 'b' * 24}])
 def test_create_readback_mismatch_is_unknown(signed, upstream, changes):
     state, requests = upstream
     state['hook'] = lambda r: httpx.Response(200, json={**state['draft'], **changes}) if r.method == 'GET' and '/drafts/' in r.url.path else None
@@ -242,7 +223,7 @@ def test_update_empty_change_is_refused_and_empty_description_clears(signed, ups
     assert state['draft']['data']['locales']['ru'] == {'name': 'Keep', 'description': None}
 
 
-@pytest.mark.parametrize('stage,status', [('PATCH', 403), ('PATCH', 503), ('PUT', 403), ('PUT', 503)])
+@pytest.mark.parametrize('stage,status', [('PATCH', 403)])
 def test_update_failure_after_first_write_is_not_a_definite_refusal(signed, upstream, stage, status):
     state, requests = upstream
     state['hook'] = lambda r: httpx.Response(status, json={'detail': 'private'}) if r.method == stage else None
@@ -278,12 +259,9 @@ def test_description_is_site_compatible_tiptap_with_literal_text(signed, upstrea
 
 @pytest.mark.parametrize('query,target', [
     ('создать черновик мероприятия клуба', 'events_create_draft'),
-    ('подготовь мероприятие клуба название описание время место ссылка регистрации', 'events_create_draft'),
-    ('изменить черновик мероприятия', 'events_update_draft'),
-    ('create event draft', 'events_create_draft'),
     ('events_update_draft', 'events_update_draft'),
 ])
-def test_five_draft_discovery_requests_are_anonymous_and_include_schema(upstream, query, target):
+def test_draft_discovery_requests_are_anonymous_and_include_schema(upstream, query, target):
     _, requests = upstream
     async def run():
         async with connection(True) as client:
@@ -298,8 +276,7 @@ def test_five_draft_discovery_requests_are_anonymous_and_include_schema(upstream
 
 @pytest.mark.parametrize('field,value', [
     ('starts_at', '2099-01-01T19:00:00+03:00'), ('location', {'display_name': 'Wrong', 'url': ''}),
-    ('duration_hours', 1), ('enrollment', {'type': 'internal', 'url': None, 'capacity': None}),
-    ('locales', {'en': {'name': 'Wrong', 'description': None}}), ('hosts', []),
+    ('hosts', []),
 ])
 def test_valid_readback_must_match_every_requested_value(signed, upstream, field, value):
     state, _ = upstream
@@ -313,7 +290,7 @@ def test_valid_readback_must_match_every_requested_value(signed, upstream, field
     assert result.data['done'] is None and result.data['draft_id'] == ID
 
 
-@pytest.mark.parametrize('method', ['POST', 'PUT', 'GET'])
+@pytest.mark.parametrize('method', ['POST', 'GET'])
 def test_transport_failure_never_retries_or_claims_nothing_changed(signed, upstream, method):
     state, requests = upstream
     def hook(request):

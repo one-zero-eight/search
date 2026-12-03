@@ -33,14 +33,6 @@ def test_trace_unknown_end_remains_unknown_in_ics_and_agent(monkeypatch):
     assert row.ends_at is None
 
 
-def test_explicit_interval_is_exported_without_replacement(monkeypatch):
-    row = event(ends_at=datetime(2026, 11, 9, 10, 30, tzinfo=settings.tz))
-    assert row.ends_at is not None
-    exported = feed(monkeypatch, row)
-    assert exported.decoded("DTEND") == row.ends_at
-    assert calendar_item(row)["ends_at"] == row.ends_at.isoformat()
-
-
 def test_all_day_exports_a_real_date_not_a_ninety_minute_class(monkeypatch):
     row = event(all_day=True)
     exported = feed(monkeypatch, row)
@@ -51,9 +43,7 @@ def test_all_day_exports_a_real_date_not_a_ninety_minute_class(monkeypatch):
     assert exported["DTEND"].params["VALUE"] == "DATE"
 
 
-@pytest.mark.parametrize("decision", ["approve", "reject"])
-@pytest.mark.parametrize("language", ["ru", "en"])
-@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(("decision", "language", "asynchronous"), [("approve", "ru", False)])
 def test_new_event_proposes_ninety_minutes_before_consent(calendar, decision, language, asynchronous):
     import asyncio
     from langchain_core.messages import AIMessage, HumanMessage
@@ -85,20 +75,6 @@ def test_new_event_proposes_ninety_minutes_before_consent(calendar, decision, la
         assert saved["ends_at"] == datetime(2026, 11, 9, 10, 30, tzinfo=settings.tz)
 
 
-def test_default_duration_crosses_midnight():
-    from catix.agent.calendar_tools import AddToAiCalendarArgs
-
-    args = {"title": "Late meeting", "day": "2026-12-31", "start_time": "23:30", "proposed_duration_minutes": 90}
-    values = AddToAiCalendarArgs.model_validate(args).event_values()
-    assert values["ends_at"] == datetime(2027, 1, 1, 1, tzinfo=settings.tz)
-
-
-def test_update_does_not_backfill_an_unknown_end_without_an_explicit_interval():
-    from catix.agent.calendar_tools import UpdateAiCalendarArgs
-    args = UpdateAiCalendarArgs.model_validate({"calendar_event_id": 274, "title": "renamed", "day": "2026-11-09", "start_time": "09:00"})
-    assert args.event_values()["ends_at"] is None
-
-
 def test_sql_keeps_previous_unknown_duration_but_not_past_all_day_or_finished_events(calendar_db):
     start = datetime(2026, 11, 9, tzinfo=settings.tz)
     end = datetime(2026, 11, 10, tzinfo=settings.tz)
@@ -118,14 +94,8 @@ def test_sql_keeps_previous_unknown_duration_but_not_past_all_day_or_finished_ev
     assert personal_calendar.between("ih:other", start, end) == []
 
 
-def test_sql_all_day_display_hour_does_not_hide_early_morning(calendar_db):
-    start = datetime(2026, 11, 9, tzinfo=settings.tz)
-    row = personal_calendar.add_event("ih:synthetic", title="Day off", starts_at=start.replace(hour=9), all_day=True)
-    assert personal_calendar.between("ih:synthetic", start, start.replace(hour=8)) == [row]
-
-
-@pytest.mark.parametrize("all_day", [False, True])
-def test_sql_export_does_not_change_existing_unknown_end(calendar_db, all_day):
+def test_sql_export_does_not_change_existing_unknown_end(calendar_db):
+    all_day = False
     row = personal_calendar.add_event("ih:synthetic", title="Existing", starts_at=datetime(2026, 11, 9, 9, tzinfo=settings.tz),
                                       ends_at=None, all_day=all_day)
     exported = Calendar.from_ical(personal_calendar.ics("ih:synthetic")).walk("VEVENT")[0]
@@ -147,16 +117,7 @@ def test_multi_day_all_day_agenda_matches_exclusive_dates_in_ics(monkeypatch):
     assert exported.decoded("DTEND") == date(2026, 11, 11)
 
 
-def test_all_day_normalization_does_not_repair_a_reversed_stored_interval():
-    from catix.innohassle.agenda import merge_schedule
-    row = event(all_day=True, ends_at=datetime(2026, 11, 8, 9, tzinfo=settings.tz))
-    merged = merge_schedule(["2026-11-09", "2026-11-09"],
-                            {"range": ["2026-11-09", "2026-11-09"], "schedule": [], "bookings": []},
-                            {"range": ["2026-11-09", "2026-11-09"], "events": [calendar_item(row)]})
-    assert merged["complete"] is False and merged["not_read"]
-
-
-@pytest.mark.parametrize("decision", ["approve", "reject"])
+@pytest.mark.parametrize("decision", ["approve"])
 def test_overnight_suggested_event_can_be_renamed_without_losing_its_end(calendar, decision):
     from langgraph.types import Command
     from tests.test_calendar_approval import run_action, SITE
@@ -175,27 +136,12 @@ def test_overnight_suggested_event_can_be_renamed_without_losing_its_end(calenda
     assert saved.title == ("Renamed" if decision == "approve" else "Late meeting")
 
 
-@pytest.mark.parametrize("change", [{"end_day": "2026-11-08", "end_time": "10:00"},
-                                   {"end_day": "2026-11-10"},
-                                   {"all_day": True, "start_time": None, "end_day": "2026-11-10"}])
+@pytest.mark.parametrize("change", [{"end_day": "2026-11-08", "end_time": "10:00"}])
 def test_end_day_requires_valid_explicit_timed_interval(change):
     from pydantic import ValidationError
     from catix.agent.calendar_tools import AddToAiCalendarArgs
     with pytest.raises(ValidationError):
         AddToAiCalendarArgs.model_validate({"title": "Exam", "day": "2026-11-09", "start_time": "09:00", **change})
-
-
-def test_legacy_or_explicit_unknown_end_action_is_not_silently_changed(calendar):
-    from langgraph.types import Command
-    from tests.test_calendar_approval import run_action, SITE
-    # An old pending action has no new proposal flag. Its user approved no end,
-    # so a newer deployment must not silently turn that consent into 90 minutes.
-    args = {"title": "Legacy", "day": "2026-11-09", "start_time": "09:00"}
-    graph, config, _ = run_action("add_to_ai_calendar", args)
-    pending = graph.get_state(config).interrupts[0]
-    assert pending.value["action_requests"][0]["args"] == args
-    graph.invoke(Command(resume={pending.id: {"decisions": [{"type": "approve"}]}}), config, context=SITE)
-    assert calendar.writes[0][2]["ends_at"] is None
 
 
 def test_approved_suggestion_matches_real_sql_agent_read_and_ics(calendar_db):

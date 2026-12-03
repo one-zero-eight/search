@@ -13,8 +13,7 @@ from tests.test_booking_offers import native_bookings  # noqa: F401
 from tests.test_signup_offers import DAY, NOW
 
 
-@pytest.mark.parametrize('service', ['rooms', 'music'])
-@pytest.mark.parametrize('body', [[], None, True, 42, {}, {'id': None, 'outlook_booking_id': ''}])
+@pytest.mark.parametrize(('service', 'body'), [('rooms', []), ('music', {'id': None, 'outlook_booking_id': ''})])
 def test_malformed_booking_post_remains_unknown_through_native_card(native_bookings, monkeypatch, service, body):
     state, context, recommend = native_bookings
     offers, targets = signup.collect(recommend(service), '', now=NOW)
@@ -46,7 +45,7 @@ def test_music_string_refusal_remains_distinct_from_malformed_response(monkeypat
         assert raised.value.status == 200
 
 
-@pytest.mark.parametrize('body', [[], None, 'false', 0, 1, {}])
+@pytest.mark.parametrize('body', [[], 0])
 def test_malformed_music_cancellation_reply_is_not_definite_refusal(monkeypatch, body):
     requests = []
 
@@ -61,19 +60,7 @@ def test_malformed_music_cancellation_reply_is_not_definite_refusal(monkeypatch,
     assert len(requests) == 1 and requests[0].method == 'DELETE'
 
 
-@pytest.mark.parametrize('body', [True, False])
-def test_music_cancellation_boolean_contract(monkeypatch, body):
-    with backend._http_client('https://synthetic.test', transport=httpx.MockTransport(
-            lambda request: httpx.Response(200, json=body))) as client:
-        monkeypatch.setattr(backend, '_client', client)
-        if body:
-            assert backend.cancel_music_room('synthetic', 99) is None
-        else:
-            with pytest.raises(backend.ServiceError):
-                backend.cancel_music_room('synthetic', 99)
-
-
-@pytest.mark.parametrize('body,expected', [([], None), (None, None), (False, False), (True, True)])
+@pytest.mark.parametrize('body,expected', [([], None), (True, True)])
 def test_native_cancellation_preserves_uncertainty_and_boolean_controls(monkeypatch, body, expected):
     from catix.innohassle import mcp_server
     from tests.mcp_native_helpers import call

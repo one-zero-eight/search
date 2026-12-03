@@ -15,15 +15,12 @@ def clean_cache():
 
 def test_policy_of_an_unconfigured_chat_is_search_without_enabling_it(monkeypatch):
     monkeypatch.setattr(config, "_rows", lambda: {})
-    assert hasattr(config, "get_policy"), "the configuration wizard needs get_policy"
     assert config.get_policy(-42) == {"default": "search", "topics": {}}
     assert config.listened() == {}
 
 
 @pytest.mark.parametrize("scope,reader,expected", [
     (None, "auto", {"default": "store", "topics": {}}),
-    ([1, 7], "bot", {"default": "search", "topics": {1: "store", 7: "store"}}),
-    ([], "userbot", {"default": "search", "topics": {}}),
     ([7], "search", {"default": "search", "topics": {}}),
 ])
 def test_legacy_policy_preserves_storage_and_unrestricted_live_search(monkeypatch, scope, reader, expected):

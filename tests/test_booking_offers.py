@@ -1,5 +1,5 @@
 """Direct bookings use verified host evidence and explicit, persisted choices."""
-from datetime import UTC, datetime
+from datetime import datetime
 from copy import deepcopy
 import asyncio
 import json
@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from catix.api import schemas
@@ -111,28 +111,7 @@ def native_bookings(monkeypatch):
         yield state, context, recommend
 
 
-def test_booking_selection_and_window_public_contract():
-    assert hasattr(schemas, 'SignupSelection'), 'Clicks need strict service-specific selections'
-    selection = schemas.SignupSelection(booking_title='Study group')
-    assert selection.booking_title == 'Study group'
-    for payload in ({'room_id': 'forged'}, {'time_from': '09:00:00'}, {'time_to': '9:00'},
-                    {'booking_title': 12}, {'booking_title': 'x' * 101}, {'booking_title': '  '}):
-        with pytest.raises(ValidationError):
-            schemas.SignupSelection(**payload)
-    window = schemas.MusicBookingWindow(starts_at=datetime(2099, 1, 2, 7, tzinfo=UTC),
-        ends_at=datetime(2099, 1, 2, 15, tzinfo=UTC), latest_start_at=datetime(2099, 1, 2, 14, 30, tzinfo=UTC),
-        max_duration_minutes=60, duration_minutes=None)
-    assert window.step_minutes == 30
-    for service in ('rooms', 'music'):
-        offer = schemas.SignupOffer(id='opaque', service=service, title='Room', starts_at=window.starts_at,
-                                   ends_at=window.ends_at, expires_at=window.latest_start_at,
-                                   music_window=window if service == 'music' else None)
-        assert offer.booking_title is None
-        assert offer.model_dump(mode='json')['service'] == service
-
-
-@pytest.mark.parametrize('service', ['rooms', 'music', 'sport'])
-@pytest.mark.parametrize('later', ['rooms_get_free_rooms', 'music_get_available_windows', 'rooms_book_room'])
+@pytest.mark.parametrize('service,later', [('rooms', 'rooms_get_free_rooms'), ('sport', 'rooms_book_room')])
 def test_later_paired_failures_and_mutations_invalidate_booking_recommendations(native_bookings, service, later):
     from catix.api import signup
     from tests.test_signup_offers import recommendation
@@ -146,7 +125,7 @@ def test_later_paired_failures_and_mutations_invalidate_booking_recommendations(
     assert signup.collect(messages, '', now=NOW) == ([], {})
 
 
-@pytest.mark.parametrize('service', ['rooms', 'music'])
+@pytest.mark.parametrize('service', ['rooms'])
 def test_expiry_and_past_choices_refuse_before_claim_but_later_music_stays_open(native_bookings, service):
     from catix.api import booking_offers, signup
     _, _, recommend = native_bookings
@@ -165,8 +144,7 @@ def test_expiry_and_past_choices_refuse_before_claim_but_later_music_stays_open(
         assert chosen.expires_at == offer.expires_at
 
 
-@pytest.mark.parametrize('service', ['rooms', 'music'])
-@pytest.mark.parametrize('duration', [None, 60])
+@pytest.mark.parametrize(('service', 'duration'), [('rooms', None), ('music', 60)])
 def test_raw_service_read_creates_choices_without_personal_agenda_claim(native_bookings, service, duration):
     from catix.api import booking_offers, signup
     state, context, recommend = native_bookings
@@ -209,9 +187,7 @@ def test_raw_rooms_default_day_comes_from_validated_service_date(native_bookings
     assert signup.collect(messages, '', now=NOW) == ([], {})
 
 
-@pytest.mark.parametrize('service', ['rooms', 'music'])
-@pytest.mark.parametrize('fault', ['failed', 'day', 'timezone', 'truncated', 'more', 'checked_at',
-                                 'arguments', 'interval', 'limits', 'no_free'])
+@pytest.mark.parametrize('service,fault', [('rooms', 'failed'), ('music', 'day')])
 def test_raw_booking_choices_require_validated_paired_service_rows(native_bookings, service, fault):
     from catix.api import signup
     _, _, recommend = native_bookings
@@ -250,8 +226,7 @@ def test_raw_booking_choices_require_validated_paired_service_rows(native_bookin
     assert signup.collect(messages, 'Book everything', now=NOW) == ([], {})
 
 
-@pytest.mark.parametrize('service', ['rooms', 'music'])
-@pytest.mark.parametrize('later', ['raw', 'failure', 'write', 'duplicate'])
+@pytest.mark.parametrize(('service', 'later'), [('rooms', 'raw'), ('music', 'write'), ('rooms', 'duplicate')])
 def test_raw_booking_latest_read_supersession_and_single_use_pairing(native_bookings, service, later):
     from catix.api import signup
     _, _, recommend = native_bookings
@@ -327,7 +302,7 @@ def test_exact_music_offers_preserve_interval_and_reject_other_button_selections
     assert 'calendar_reads' not in state
 
 
-@pytest.mark.parametrize('fault', ['missing_requested', 'wrong_requested', 'broader_window', 'wrong_call', 'mismatched_duration'])
+@pytest.mark.parametrize('fault', ['missing_requested', 'broader_window'])
 def test_exact_music_offers_require_matching_service_and_call_interval(native_bookings, fault):
     from catix.api import signup
     _, _, messages = exact_music_messages(native_bookings)

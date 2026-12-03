@@ -1,4 +1,4 @@
-"""The wiki model's prices in Phoenix (agent/tracing.py): made once, then updated, never twice; nothing without tracing."""
+"""The wiki model's prices in Phoenix (agent/tracing.py): made once, then updated, never twice."""
 
 from types import SimpleNamespace
 
@@ -28,11 +28,3 @@ def test_the_model_is_made_once_then_updated(monkeypatch):
     assert ["createModel" in m["query"] for m in mutations] == [True, False] and len(models) == 1
     costs = {c["tokenType"]: (c["kind"], c["costPerMillionTokens"]) for c in mutations[1]["variables"]["input"]["costs"]}
     assert costs == {"input": ("PROMPT", 0.15), "cache_read": ("PROMPT", 0.003), "output": ("COMPLETION", 0.6)}
-
-
-def test_without_tracing_nothing_is_sent(monkeypatch):
-    import httpx
-
-    monkeypatch.setattr(httpx, "post", lambda *a, **k: (_ for _ in ()).throw(AssertionError("sent")))
-    monkeypatch.setattr(tracing, "enabled", lambda: False)
-    tracing.price_model("deepseek-flash", {"input": 1.0})

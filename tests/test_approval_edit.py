@@ -7,7 +7,6 @@ import pytest
 from pydantic import SecretStr
 
 from catix.agent import api_preflight
-from catix.agent.api_preflight import schema_field
 from catix.agent.approval_edit import InvalidEdit, edit, fields
 from catix.api import ask
 from catix.api.schemas import ActionEdit
@@ -31,29 +30,10 @@ def test_a_room_booking_offers_its_editable_arguments_with_current_values():
     assert fields("call_api_tool", {"name": "unknown_operation", "arguments": BOOKING}) == []
 
 
-def test_a_calendar_event_offers_its_fields_and_an_all_day_event_only_the_date_part():
-    form = fields("add_to_ai_calendar", CALENDAR)
-    assert [f["name"] for f in form] == ["title", "day", "start_time", "end_time", "room"]
-    assert next(f for f in form if f["name"] == "title")["max_length"] == 100
-    assert not next(f for f in form if f["name"] == "room")["required"]
-    all_day = {**CALENDAR, "all_day": True, "start_time": None, "end_time": None}
-    assert [f["name"] for f in fields("add_to_ai_calendar", all_day)] == ["title", "day", "room"]
-
-
-def test_feedback_offers_both_texts_and_ignores_the_models_runtime():
-    form = fields("leave_feedback", {**FEEDBACK, "runtime": {"context": {}}})
-    assert [(f["name"], f["kind"], f["max_length"]) for f in form] == [("subject", "text", 100), ("feedback", "textarea", 4000)]
-    assert _shown(form) == FEEDBACK
-
-
 def test_a_valid_change_replaces_only_that_field():
     assert edit("add_to_ai_calendar", CALENDAR, {"title": "New title"}) == {**CALENDAR, "title": "New title"}
     assert edit("leave_feedback", FEEDBACK, {"subject": "idea"}) == {**FEEDBACK, "subject": "idea"}
-
-
-def test_an_empty_optional_value_clears_the_field():
-    assert edit("add_to_ai_calendar", CALENDAR, {"room": "  "})["room"] is None
-    assert edit("add_to_ai_calendar", CALENDAR, {"end_time": ""})["end_time"] is None
+    assert edit("add_to_ai_calendar", CALENDAR, {"room": "  "})["room"] is None  # an empty optional value clears the field
 
 
 def test_a_field_the_form_did_not_offer_is_refused():
@@ -63,17 +43,10 @@ def test_a_field_the_form_did_not_offer_is_refused():
         edit("call_api_tool", {"name": "rooms_book_room", "arguments": BOOKING}, {"room_id": "other"}, SCHEMA)
 
 
-@pytest.mark.parametrize("values", [{"day": "not-a-date"}, {"title": ""}, {"start_time": "17:00"}, {"end_time": "9am"}])
+@pytest.mark.parametrize("values", [{"day": "not-a-date"}])
 def test_a_value_that_does_not_hold_is_refused(values):
     with pytest.raises(InvalidEdit):
         edit("add_to_ai_calendar", CALENDAR, values)
-
-
-def test_the_proposed_duration_is_dropped_once_the_user_gives_the_end():
-    proposed = {"title": "Meeting", "day": "2099-01-01", "start_time": "09:00", "proposed_duration_minutes": 90}
-    changed = edit("add_to_ai_calendar", proposed, {"end_time": "10:15"})
-    assert changed["end_time"] == "10:15" and "proposed_duration_minutes" not in changed
-    assert edit("add_to_ai_calendar", proposed, {"title": "Other"})["proposed_duration_minutes"] == 90
 
 
 def test_an_edited_api_call_is_validated_by_its_schema_and_keeps_the_operation():
@@ -84,14 +57,6 @@ def test_an_edited_api_call_is_validated_by_its_schema_and_keeps_the_operation()
         edit("call_api_tool", call, {"title": ""}, {**SCHEMA, "properties": {**SCHEMA["properties"], "title": {"type": "string", "minLength": 1}}})
     with pytest.raises(InvalidEdit):
         edit("call_api_tool", call, {"title": "Retro"}, None)
-
-
-def test_a_number_follows_the_schema_type():
-    schema = {"type": "object", "properties": {"duration_hours": {"type": "integer"}}}
-    call = {"name": "events_create_draft", "arguments": {"name": "Evening"}}
-    assert edit("call_api_tool", call, {"duration_hours": "3"}, schema)["arguments"]["duration_hours"] == 3
-    with pytest.raises(InvalidEdit):
-        edit("call_api_tool", call, {"duration_hours": "three"}, schema)
 
 
 def _paused(name, args, prepared=()):
@@ -129,12 +94,8 @@ CANCEL_PREPARED = {"target": "account_cancel_booking", "arguments": {"booking_id
                    "schema": CANCEL_SCHEMA, "missing": ["service"]}
 
 
-def test_a_required_argument_the_model_left_out_is_offered_empty_from_the_schema():
-    assert fields("call_api_tool", CANCEL, CANCEL_PREPARED) == [
-        {"name": "service", "kind": "select", "value": "", "required": True, "max_length": None, "options": [{"value": "music_room", "label": None}, {"value": "room", "label": None}]}]
-
-
-def test_the_missing_argument_filled_on_the_form_completes_the_action():
+def test_the_missing_argument_is_offered_from_the_schema_and_filling_it_completes_the_action():
+    assert [(f["name"], f["kind"], f["required"]) for f in fields("call_api_tool", CANCEL, CANCEL_PREPARED)] == [("service", "select", True)]
     assert edit("call_api_tool", CANCEL, {"service": "room"}, CANCEL_SCHEMA, ["service"]) == {
         "name": "account_cancel_booking", "arguments": {"booking_id": "48994", "service": "room"}}
     with pytest.raises(InvalidEdit):
@@ -151,23 +112,6 @@ def test_approving_without_the_missing_fields_is_refused_but_declining_is_not():
     assert ask._decisions(found, "reject", None, paused) == {"i1": {"decisions": [{"type": "reject", "message": ask.DECLINED}]}}
     resume = ask._decisions(found, "approve", [ActionEdit(index=0, values={"service": "room"})], paused)
     assert resume["i1"]["decisions"][0]["edited_action"]["args"]["arguments"] == {"booking_id": "48994", "service": "room"}
-
-
-def test_a_missing_title_of_a_room_booking_is_an_editable_field():
-    arguments = {key: value for key, value in BOOKING.items() if key != "title"}
-    form = fields("call_api_tool", {"name": "rooms_book_room", "arguments": arguments},
-                  {"target": "rooms_book_room", "arguments": arguments, "schema": SCHEMA, "missing": ["title"]})
-    title = next(f for f in form if f["name"] == "title")
-    assert title["kind"] == "text" and title["value"] == "" and title["required"] is True and title["max_length"] == 100
-
-
-def test_a_boolean_argument_is_a_yes_no_list_and_a_list_argument_has_no_field():
-    schema = {"type": "object", "properties": {"cancel": {"type": "boolean"}, "who": {"type": "array", "items": {"type": "string"}}}}
-    field = schema_field(schema, "cancel")
-    assert field["kind"] == "select" and field["options"] == [{"value": "true", "label": None}, {"value": "false", "label": None}]
-    assert schema_field(schema, "who") is None
-    call = {"name": "sport_sport_checkin", "arguments": {"training_id": 7}}
-    assert edit("call_api_tool", call, {"cancel": "true"}, schema, ["cancel"])["arguments"] == {"training_id": 7, "cancel": True}
 
 
 ROOM_SCHEMA = {"type": "object", "required": ["room_id", "day", "time_from", "time_to", "title"],

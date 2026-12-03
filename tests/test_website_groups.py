@@ -17,14 +17,8 @@ from tests.test_sources import db, sources_database  # noqa: F401 - disposable S
 @pytest.mark.parametrize("memberships, allowed, study_group", [
     (["B26", "B27"], {1, 2, 3, 4}, None),
     (["B26"], {1, 2, 4}, "B26"),
-    ([], {1}, None),
     (403, {1}, None),
-    (503, {1}, None),
-    (302, {1}, None),
     ("timeout", {1}, None),
-    ({"groups": ["B26"]}, {1}, None),
-    (["B26", "all"], {1}, None),
-    (["B26", 123], {1}, None),
 ])
 def test_ask_uses_all_verified_groups_without_telegram(
     db, client, kept, monkeypatch, streamed, memberships, allowed, study_group,

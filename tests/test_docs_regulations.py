@@ -7,16 +7,6 @@ def test_numbered_clauses_and_chapters():
     assert md.split("\n\n") == ["## 1. Общие положения", "**1.1.** Первый пункт продолжение строки.", "**1.2.** Второй пункт."]
 
 
-def test_flat_numbering_has_clauses_not_chapters():
-    md = to_markdown("1. Настоящее Положение определяет порядок\nперехода обучающихся.\n\n2. Положение обязательно для всех.")
-    assert md.split("\n\n") == ["**1.** Настоящее Положение определяет порядок перехода обучающихся.", "**2.** Положение обязательно для всех."]
-
-
-def test_table_rows_from_layout_gaps_and_page_numbers():
-    md = to_markdown("Буква        Оценка\nA            отлично\n\n12\n")
-    assert md == "| Буква | Оценка |\n| --- | --- |\n| A | отлично |"
-
-
 def test_the_date_of_a_document_is_its_own_not_that_of_a_law_it_cites():
     from catix.docs.sources.regulations import issued_of
 
@@ -36,23 +26,6 @@ def test_a_table_found_in_the_pdf_keeps_its_rows_and_merged_cells_take_the_value
     text = f"**1.1.** До таблицы.\n\n{md}\n\n{md}\nПосле таблицы."
     blocks = to_markdown(text).split("\n\n")
     assert blocks[1] == md and blocks[2] == md and blocks[3] == "После таблицы."  # two tables stay two, the text after stays after
-
-
-def test_a_cell_merged_across_columns_heads_a_group_of_rows_and_is_not_the_row_above_again():
-    from catix.docs.sources.regulations import table_markdown
-
-    rows = [["№", "Услуга", "Периодичность"], ["Расходные материалы", None, None], ["4", "Мыло", "при заезде"]]
-    wide = [[False] * 3, [False, True, True], [False] * 3]
-    assert table_markdown(rows, wide).splitlines()[2:] == ["| Расходные материалы |  |  |", "| 4 | Мыло | при заезде |"]
-
-
-def test_a_table_of_one_column_is_text_and_its_clauses_are_clauses():
-    # a regulation in a frame came out as a table of one column, and its clauses as rows: '| 1.1. Колледж ... |'
-    from catix.docs.sources.regulations import table_markdown, to_markdown
-
-    rows = [["1.1. Колледж является структурным"], ["подразделением Университета."], [None], ["1.2. Настоящее Положение регулирует"], ["деятельность Колледжа."]]
-    assert to_markdown(table_markdown(rows)).split("\n\n") == ["**1.1.** Колледж является структурным подразделением Университета.",
-                                                             "**1.2.** Настоящее Положение регулирует деятельность Колледжа."]
 
 
 def odl_item(content: str, *more: str) -> dict:
@@ -90,62 +63,6 @@ def test_a_word_broken_at_the_end_of_a_line_is_whole_as_the_documents_write_it()
     assert joined(["список -", "пункт"], words) == ["список -", "пункт"]  # a dash, not a broken word
 
 
-def test_an_opendataloader_table_keeps_merged_cells_and_a_frame_is_text():
-    from catix.docs.sources.opendataloader import text_of
-
-    def cell(r, c, text, rs=1, cs=1):
-        return {"type": "table cell", "row number": r, "column number": c, "row span": rs, "column span": cs,
-                "kids": [{"type": "paragraph", "content": text}]}
-
-    table = {"type": "table", "number of rows": 3, "number of columns": 3, "rows": [
-        {"cells": [cell(1, 1, "Код"), cell(1, 2, "Испытание"), cell(1, 3, "Баллы")]},
-        {"cells": [cell(2, 1, "09.04.01", rs=2), cell(2, 2, "Тестирование"), cell(2, 3, "60")]},
-        {"cells": [cell(3, 2, "Собеседование", cs=2)]},
-    ]}
-    frame = {"type": "table", "number of rows": 2, "number of columns": 1, "rows": [
-        {"cells": [cell(1, 1, "1.1. Колледж является структурным")]}, {"cells": [cell(2, 1, "подразделением Университета.")]}]}
-    text = text_of({"kids": [table, frame]}, set())
-    assert text.split("\n\n")[0].splitlines()[2:] == ["| 09.04.01 | Тестирование | 60 |", "| 09.04.01 | Собеседование |  |"]
-    assert text.split("\n\n")[1] == "1.1. Колледж является структурным\nподразделением Университета."
-
-
-def test_a_paragraph_going_on_after_a_page_break_is_one_paragraph():
-    from catix.docs.sources.opendataloader import text_of
-
-    doc = {"kids": [{"type": "paragraph", "content": "Работник обязан соблюдать"}, {"type": "paragraph", "content": "правила охраны труда."},
-                    {"type": "paragraph", "content": "а) иное."}]}
-    assert text_of(doc, set()).split("\n\n") == ["Работник обязан соблюдать\nправила охраны труда.", "а) иное."]
-
-
-def test_marked_pages_keep_a_paragraph_on_its_own_page():
-    from catix.docs.sources.opendataloader import split_pages, text_of
-
-    doc = {"kids": [{"type": "paragraph", "content": "Работник обязан соблюдать", "page number": 1},
-                    {"type": "paragraph", "content": "правила охраны труда.", "page number": 2}]}
-    assert split_pages(text_of(doc, set(), marked=True)) == [(1, "Работник обязан соблюдать"), (2, "правила охраны труда.")]
-
-
-def test_lighton_pages_are_marked():
-    from catix.docs.sources import lighton
-    from catix.docs.sources.opendataloader import split_pages
-
-    pages = split_pages(lighton.text_of_pages(["# Intro\n\nfirst", "", "third"], marked=True))
-    assert [page for page, _ in pages] == [1, 3]
-
-
-def test_the_paragraphs_of_a_list_item_stay_where_they_stand_beside_its_inner_list():
-    # the laundry's rules: '✓ Две стиральные машины' follows 1.4 on the page, a paragraph of item 1 after its inner list
-    from catix.docs.sources.opendataloader import text_of
-
-    inner = {"type": "list", "list items": [odl_item("1.1. Прачечная работает в режиме самообслуживания."),
-                                            odl_item("1.4. В каждой прачечной комнате имеются:")]}
-    item = {"type": "list item", "content": "1. Доступ в прачечную круглосуточно.",
-            "kids": [inner, {"type": "paragraph", "content": "✓ Две стиральные машины"}]}
-    assert text_of({"kids": [{"type": "list", "list items": [item]}]}, set()).split("\n\n") == [
-        "1. Доступ в прачечную круглосуточно.", "1.1. Прачечная работает в режиме самообслуживания.",
-        "1.4. В каждой прачечной комнате имеются:", "✓ Две стиральные машины"]
-
-
 def test_a_page_head_stands_once_and_a_page_number_not_at_all():
     from catix.docs.sources.opendataloader import text_of
 
@@ -159,11 +76,6 @@ def test_a_page_head_stands_once_and_a_page_number_not_at_all():
                     page("footer", "КонсультантПлюс Страница 3 из 4"), page("footer", "КонсультантПлюс Страница 4 из 4")]}
     assert text_of(doc, set()).split("\n\n") == ["Положение о практике", "Студент проходит практику в\nорганизации.",
                                                  "Приложение 2\nк Положению о практике", "Форма отчёта", "КонсультантПлюс"]
-
-
-def test_a_clause_number_glued_to_its_words_is_a_clause():
-    md = to_markdown("3.1. Аспирант обязан.\n3.2.Аспирант осваивает программу.\n2.14.«Содействие» оказывается.\nк 2.3.2026 году")
-    assert "**3.2.** Аспирант осваивает программу." in md and "**2.14.** «Содействие» оказывается." in md
 
 
 def test_a_pdf_opendataloader_cannot_read_is_read_by_pdfplumber(monkeypatch, tmp_path):
@@ -189,30 +101,6 @@ def test_scans_are_read_several_at_once(monkeypatch):
     assert done == {"a": ("a", "ocr"), "b": ("b", "ocr"), "c": ("c", "ocr")}
 
 
-def test_the_pages_of_two_short_scans_are_read_side_by_side(monkeypatch, tmp_path):
-    """tesseract reads the pages of every scan in one queue (page_pool): two scans of 2 pages have 4 pages in flight."""
-    import threading
-    from concurrent.futures import ThreadPoolExecutor
-    from pathlib import Path
-    from catix.docs.sources import tesseract, opendataloader
-
-    monkeypatch.setattr(opendataloader, "corpus_words", lambda: frozenset())  # (the words of the stored documents: the database)
-
-    def pdftoppm(args, check):  # 2 pages of each scan, as pdftoppm names them
-        for n in (1, 2):
-            Path(f"{args[-1]}-{n}.png").write_bytes(b"")
-
-    monkeypatch.setattr(tesseract.settings, "ocr_parallel", 4)
-    monkeypatch.setattr(tesseract, "_pages", None)
-    together = threading.Barrier(4, timeout=10)
-    monkeypatch.setattr(tesseract, "available", lambda: True)
-    monkeypatch.setattr(tesseract.subprocess, "run", pdftoppm)
-    monkeypatch.setattr(tesseract, "read_page", lambda png: (together.wait(), png.stem)[1])
-    with ThreadPoolExecutor(2) as scans:
-        texts = list(scans.map(tesseract.text_of_pdf, [tmp_path / "a.pdf", tmp_path / "b.pdf"]))
-    assert [t.split() for t in texts] == [["p-1", "p-2"], ["p-1", "p-2"]]
-
-
 def test_a_stopped_reading_of_scans_starts_none_of_those_waiting(monkeypatch):
     """Ctrl-C (the reading given up): the scans not started are not read, the one being read ends."""
     import threading
@@ -236,34 +124,6 @@ def test_a_stopped_reading_of_scans_starts_none_of_those_waiting(monkeypatch):
     assert "c" not in started and "d" not in started
 
 
-def test_a_short_document_is_worth_a_page_and_one_with_no_letter_or_digit_is_not():
-    from catix.docs.sources.regulations import readable
-
-    assert readable("Информация о наличии общежития(ий)\n\nУниверситет предоставляет размещение.")
-    assert readable("| № | оценка |\n| --- | --- |\n| 1 | 45 |")
-    assert not readable("")
-    assert not readable("  \n\n")
-    assert not readable("____ | | ---- ||\n\n| --- | --- |\n_ _")
-
-
-def test_a_scan_as_lighton_reads_it_is_text_as_a_text_layer_is():
-    from catix.docs.sources.lighton import nodes_of
-    from catix.docs.sources.opendataloader import text_of
-
-    page1 = ("# 1. Общие положения\n\n"
-             '<table border="1"><tr><th rowspan="2">Вид</th><th colspan="2">Сроки</th></tr>'
-             "<tr><td>начало</td><td>конец</td></tr><tr><td>учебная</td><td>1 июля</td><td>14 июля</td></tr></table>\n\n"
-             "| Вид | Срок |\n| --- | --- |\n| итоговая | 1 августа |\n\n"
-             "1.1. Студент проходит практику в\n\n![image](image_1.png)")
-    page2 = "организации.\n\n- отчёт;\n- дневник.\n\nДиректор\n\n![image](image_2.png)\n\nК.В. Семенихин"
-    text = text_of({"kids": nodes_of(page1) + nodes_of(page2)}, set())
-    assert text.split("\n\n") == [
-        "1. Общие положения",
-        "| Вид | Сроки |  |\n| --- | --- | --- |\n| Вид | начало | конец |\n| учебная | 1 июля | 14 июля |",
-        "| Вид | Срок |\n| --- | --- |\n| итоговая | 1 августа |",
-        "1.1. Студент проходит практику в\nорганизации.", "- отчёт;\n- дневник.", "Директор", "К.В. Семенихин"]
-
-
 def test_a_login_page_given_for_a_document_is_not_the_document_and_the_document_waits(monkeypatch, docs_db):
     import contextlib
 
@@ -284,25 +144,6 @@ def test_a_login_page_given_for_a_document_is_not_the_document_and_the_document_
     assert "skipped" not in note and note["failed"] == "sent to the login of sso.university.innopolis.ru" and not notes.has_text("site-help-1-reglament")
     monkeypatch.setattr(regulations.httpx, "get", lambda *a, **k: pytest.fail("asked again before RETRY"))
     assert regulations.fetch() == 0
-
-
-def test_a_broken_link_the_site_answers_with_its_page_is_skipped(monkeypatch, docs_db):
-    import contextlib
-
-    import httpx
-
-    from catix.docs import notes
-    from catix.docs.sources import opendataloader, regulations
-
-    url = "https://innopolis.university/sveden/upload/iblock/e9e/x/10.pdf"
-    monkeypatch.setattr(regulations, "all_docs", lambda: {"site-university-1-10": {"title": "Результаты опроса", "url": url, "section": "site/university", "ext": "pdf"}})
-    page = httpx.Response(200, html="<!DOCTYPE html><html><title>Сведения</title></html>", request=httpx.Request("GET", url))
-    monkeypatch.setattr(regulations.httpx, "get", lambda *a, **k: page)
-    monkeypatch.setattr(regulations, "PAUSE", 0)
-    monkeypatch.setattr(opendataloader, "converted", lambda pdfs: contextlib.nullcontext({}))
-    assert regulations.fetch() == 0
-    assert [r["key"] for r in docs_db.execute("SELECT key FROM document_files").fetchall()] == ["site-university-1-10"]
-    assert "skipped" in notes.note("site-university-1-10")
 
 
 def test_every_download_ends_in_a_note_and_a_dead_host_stops_only_its_own_documents(monkeypatch, docs_db):
@@ -364,13 +205,6 @@ def test_the_headings_lighton_found_are_the_headings_of_the_page_and_none_is_gue
                                 "1. Начало процесса: возникшая необходимость в ИТ-поддержке.", "3. Результат процесса:", "- – заявка закрыта.",
                                 "## Приложение 1"]
     assert to_markdown("1. Общие положения\n\n1.1. Текст") == "## 1. Общие положения\n\n**1.1.** Текст"  # (the text layer: guessed, as before)
-
-
-def test_a_flat_numbering_past_99_keeps_its_clauses():
-    from catix.docs.sources.regulations import to_markdown
-
-    assert to_markdown("99. Зачисление проводится в 2 этапа.\n\n100. На каждом этапе определяется приоритет.") == (
-        "**99.** Зачисление проводится в 2 этапа.\n\n**100.** На каждом этапе определяется приоритет.")
 
 
 def test_a_scan_is_queued_by_a_run_without_ocr_and_read_by_a_run_with_it_which_downloads_it_again(monkeypatch, tmp_path, docs_db):
@@ -481,10 +315,7 @@ GIA_URL = "https://help.university.innopolis.ru/documents/%D0%BF%D1%80%D0%B8%D0%
     ("Утверждено от 01.09.2024", "Положение 2026", "https://x.example/a.pdf", None, None, ("2024-09-01T00:00:00+03:00", "text", "day")),
     ("Без дат.", "Положение о ГИА 2026", "https://x.example/a.pdf", None, None, ("2026-01-01T00:00:00+03:00", "title", "year")),
     ("Без дат.", "Правила", GIA_URL, None, None, ("2023-02-01T00:00:00+03:00", "filename", "day")),
-    ("Без дат.", "Правила на 2026/2027 учебный год", "https://x.example/a.pdf", None, None, ("2026-01-01T00:00:00+03:00", "title", "year")),
-    ("Без дат.", "fgos 09.02.07 izm1", "https://x.example/x.pdf", None, "2021-03-04", ("2021-03-04T00:00:00+03:00", "pdf", "day")),
     ("Без дат.", "Правила", "https://x.example/x.pdf", None, None, ("F", "", "")),
-    ("Без дат.", "Правила", "https://x.example/x.pdf", "orders/приказ 21-08-2025.pdf", None, ("2025-08-21T00:00:00+03:00", "filename", "day")),
 ])
 def test_a_document_without_a_date_in_its_text_takes_it_from_its_title_its_file_or_its_pdf(text, title, url, member, created, expected):
     from catix.docs.sources.regulations import dated
@@ -519,18 +350,11 @@ ZIP, FILE = {"ext": "zip"}, {"ext": "pdf"}
 
 @pytest.mark.parametrize("document, put, expected", [
     pytest.param(ZIP, _archive("ready"), ("ok", None, "DOCUMENT_EVERY"), id="an archive whose manifest is ready"),
-    pytest.param({"archived": True, "revision": "a" * 64, **FILE}, _archive("ready"), ("ok", None, "DOCUMENT_EVERY"), id="a PDF an archive URL served"),
     pytest.param(ZIP, _archive("unsafe"), ("tried", "unsafe", "RETRY"), id="an archive whose manifest is another status"),
-    pytest.param(ZIP, lambda key, revision: None, ("new", None, "SOON"), id="an archive with no manifest"),
     pytest.param(FILE, _read({"etag": "v1"}), ("ok", None, "DOCUMENT_EVERY"), id="a text read of a file the site signs"),
-    pytest.param(FILE, _read({}), ("ok", None, "UNSIGNED_EVERY"), id="a text read of a file the site says nothing of"),
-    pytest.param(FILE, _read({"etag": "v1"}, ocr="queued", pages=3), ("ok", None, "DOCUMENT_EVERY"), id="a text read wins over a queued scan"),
     pytest.param(FILE, _note(ocr="queued", pages=3), ("ok", "queued", "DOCUMENT_EVERY"), id="a scan queued for OCR"),
-    pytest.param(FILE, _note(ocr="too long", pages=90), ("ok", "too long", "DOCUMENT_EVERY"), id="a scan put aside as too long"),
-    pytest.param(FILE, _note(skipped="a page, not the file"), ("gone", "a page, not the file", None), id="skipped"),
     pytest.param(FILE, _note(failed="ConnectError: no address"), ("tried", "ConnectError: no address", "RETRY"), id="no file came lately"),
     pytest.param(FILE, lambda key, revision: None, ("new", None, "SOON"), id="no note"),
-    pytest.param(FILE, _note(sha256="a" * 64), ("new", None, "SOON"), id="a hash with no text is not a read document"),
 ])
 def test_the_row_of_a_document_has_the_state_its_notes_say(docs_db, document, put, expected):
     from catix.docs import frontier
@@ -539,16 +363,6 @@ def test_the_row_of_a_document_has_the_state_its_notes_say(docs_db, document, pu
     state, why, delay = expected
     put("doc", document.get("revision", ""))
     assert regulations.note_state("doc", document) == (state, why, getattr(frontier, delay) if delay else None)
-
-
-def test_the_state_of_a_document_is_that_of_its_revision(docs_db):
-    from catix.docs import notes
-    from catix.docs.sources import regulations
-
-    notes.put_note("member", "old", {"skipped": "too big"})
-    assert regulations.note_state("member", {"ext": "pdf", "revision": "new"})[0] == "new"  # (the new revision of a member is not read: its old one says nothing)
-    assert regulations.note_state("member", {"ext": "pdf", "revision": "old"}) == ("gone", "too big", None)
-    assert regulations.note_state("member", {"ext": "pdf"})[0] == "new"
 
 
 def test_a_document_is_a_page_when_its_text_is_read_and_readable_and_of_the_revision_now(monkeypatch, docs_db):

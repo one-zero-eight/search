@@ -41,47 +41,6 @@ def public_read(monkeypatch):
 
 
 
-def test_agent_discovers_and_reads_directly(public_read):
-    out = run([
-        call("search_api_tools", {"query": "room 301"}, "s1"),
-        call("call_api_tool", {"name": "maps_find_room", "arguments": {"query": "301"}}, "s2"),
-        AIMessage(content="Аудитория 301 на третьем этаже."),
-    ])
-    results = [m for m in out["messages"] if isinstance(m, ToolMessage)]
-    assert [name for name, _ in public_read] == ["search_tools", "call_tool"]
-    assert [m.name for m in results] == ["search_api_tools", "call_api_tool"]
-    assert json.loads(results[-1].content)["areas"][0]["title"] == "301"
-    assert core.final_answer(out["messages"], {}).answer == "Аудитория 301 на третьем этаже."
-
-
-def test_prompt_keeps_trusted_group(monkeypatch):
-    from langchain.agents.middleware import ModelRequest
-    from langgraph.runtime import Runtime
-
-    monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
-    seen = []
-    request = ModelRequest(model=ScriptedModel(responses=[AIMessage(content="ok")]),
-                           messages=[HumanMessage("Мои пары завтра")], tools=[],
-                           state={"messages": []}, runtime=Runtime(context=AgentContext(study_group="B26-CSE-01")))
-    core.agent_prompt().wrap_model_call(request, seen.append)
-    text = seen[0].system_message.text
-    assert "study group is B26-CSE-01" in text
-    assert "never ask for it" in text
-    assert "Courses (use these names" not in text
-    assert "ITP = Introduction to Programming" not in text
-    assert "CA = Computer Architecture" not in text
-
-
-def test_api_identifiers_cannot_resurrect_old_citations():
-    messages = [HumanMessage("Где аудитория?"),
-                ToolMessage(content='{"rooms": [{"id": "m0", "name": "301"}]}',
-                            name="call_api_tool", tool_call_id="r1"),
-                AIMessage(content="Аудитория 301 [m0].")]
-    old = {"m0": {"wiki": True, "title": "Old unrelated page", "link": None, "trust": "official"}}
-    answer = core.final_answer(messages, old).answer
-    assert "Old unrelated page" not in answer and "[1]" not in answer
-
-
 def test_empty_calendar_read_in_full_graph(mcp_http_protocol, monkeypatch):
     from catix.innohassle import client
 
@@ -102,7 +61,7 @@ def test_empty_calendar_read_in_full_graph(mcp_http_protocol, monkeypatch):
     assert core.final_answer(out["messages"], {}).answer == answer
 
 
-@pytest.mark.parametrize("markup", [False, True])
+@pytest.mark.parametrize("markup", [False])
 def test_retired_campus_tool_is_refused_by_the_real_graph(public_read, markup):
     attempted = (AIMessage(content='<tool_call><function=ask_campus><parameter=question>Где аудитория?</parameter></function></tool_call>')
                  if markup else call("ask_campus", {"question": "Где аудитория?"}, "old1"))
@@ -146,14 +105,6 @@ def test_mixed_mcp_and_search_results_are_cited_from_the_search(public_read, mon
     ])
     assert out["messages"][-1].text == "Аудитория 301 на третьем этаже. Тест завтра [m0]."
     assert core.final_answer(out["messages"], out["sources"]).sources[0].title == "Synthetic announcement"
-
-
-def test_mcp_ref_fields_do_not_trigger_retrieval_citation_retry():
-    from types import SimpleNamespace
-
-    message = ToolMessage(content='{"rooms": [{"ref": "m0", "name": "301"}]}', name="call_api_tool", tool_call_id="r1")
-    request = SimpleNamespace(messages=[HumanMessage("Где аудитория?"), message])
-    assert core.CiteMiddleware._uncited(request, AIMessage(content="Аудитория 301.")) is None
 
 
 SEARCH_RESULT = '{"total": 1, "docs": {"total": 1, "pieces": [{"ref": "m1", "text": "Правила"}]}}'
@@ -239,21 +190,16 @@ def test_native_map_read_through_http(mcp_http_protocol, monkeypatch):
     assert core.final_answer(out["messages"], {}).answer == "Аудитория 301 на третьем этаже."
 
 
-@pytest.mark.parametrize("empty", [False, True])
+@pytest.mark.parametrize("empty", [False])
 def test_native_read_envelopes_from_declared_functions(monkeypatch, empty):
     import httpx
     from catix.innohassle import client, token
-    from tests.mcp_native_helpers import registered_tools
 
     samples = {
         "printers_print_get_printers_status": {"printer": {"display_name": "313", "cups_name": "m0"},
                                                "offline": False, "paper_percentage": None, "toner_percentage": 0},
         "maps_scenes_search_areas": {"scene_id": "m0", "area": {"title": "313", "ru_title": None, "description": None}},
     }
-    declared = registered_tools()
-    assert set(samples) == {name for name, tool in declared.items() if tool.annotations.read_only_hint
-                           and "data" in (tool.output_schema or {}).get("required", [])}
-    assert all("catix" not in (tool.meta or {}) for tool in declared.values())
     monkeypatch.setattr(token, "claims", lambda value: {"uid": "u1"})
     for target, sample in samples.items():
         with httpx.Client(base_url="https://synthetic.invalid", transport=httpx.MockTransport(

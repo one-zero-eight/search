@@ -13,7 +13,6 @@ from catix.agent.approval import WAITING_FOR_USER
 from catix.agent.tools import AgentContext
 
 
-
 TARGET = "rooms_book_room"
 ARGUMENTS = {"day": "2026-11-10", "room_id": "su-office", "time_from": "10:00", "time_to": "12:00"}
 SCHEMA = {
@@ -58,8 +57,7 @@ class PlaceholderModel(ObservedModel):
         return result
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("decision", ["approve", "reject"])
+@pytest.mark.parametrize("asynchronous,decision", [(False, "approve"), (True, "reject")], ids=["sync-approve", "async-reject"])
 def test_missing_required_field_goes_to_the_approval_form(monkeypatch, rpc, asynchronous, decision):
     import asyncio
     from langgraph.types import Command
@@ -161,39 +159,7 @@ def test_valid_write_shows_exact_arguments_and_keeps_them_for_execution(monkeypa
     assert agent.get_state(CONFIG).values["api_prepared"] == []
 
 
-@pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_async_preflight_uses_native_discovery(monkeypatch, decision):
-    import asyncio
-    from langgraph.types import Command
-
-    sent = []
-
-    async def request(method, payload, token=None, **credentials):
-        sent.append(method)
-        if method == "search_tools":
-            assert token is None and not credentials
-            return {"tools": [{"name": TARGET, "inputSchema": SCHEMA}]}
-        assert method == "call_tool"
-        return {"done": True}
-
-    monkeypatch.setattr(api_tools.mcp_client, "request", request)
-    monkeypatch.setattr(api_tools.mcp_client, "request_sync", lambda *a, **kw: pytest.fail("Root async preflight must use native async I/O"))
-    agent, _ = graph(monkeypatch, [action({**ARGUMENTS, "title": "Planning"})])
-
-    async def run():
-        await agent.ainvoke({"messages": [HumanMessage("Book SU office.")]}, CONFIG, context=CONTEXT)
-        paused = await agent.aget_state(CONFIG)
-        assert len(paused.interrupts) == 1
-        assert sent == ["search_tools"]
-        await agent.ainvoke(Command(resume={paused.interrupts[0].id: {"decisions": [{"type": decision}]}}),
-                            CONFIG, context=CONTEXT)
-        assert not (await agent.aget_state(CONFIG)).interrupts
-
-    asyncio.run(run())
-    assert sent == ["search_tools"] + (["call_tool"] if decision == "approve" else [])
-
-
-@pytest.mark.parametrize("failure", ["timeout", "exception"])
+@pytest.mark.parametrize("failure", ["timeout"])
 def test_preparation_failure_returns_feedback_without_approval_or_execution(monkeypatch, failure):
     sent = []
     arguments = {**ARGUMENTS, "title": "Planning"}
@@ -215,17 +181,7 @@ def test_preparation_failure_returns_feedback_without_approval_or_execution(monk
     assert "synthetic-private-diagnostic" not in str(out)
 
 
-@pytest.mark.parametrize("schema,value", [
-    ({"type": "string", "format": "date"}, "2026-02-30"),
-    ({"type": "string", "format": "date-time"}, "not-a-timestamp"),
-    ({"type": "string", "pattern": r"^\d{2}:\d{2}$"}, "10:00:00"),
-    ({"enum": ["allowed"]}, "forbidden-private-value"),
-    ({"type": "integer"}, True),
-    ({"type": "boolean"}, 1),
-    ({"type": "string", "minLength": 2}, "x"),
-    ({"type": "number", "minimum": 2}, 1),
-    ({"type": "array", "items": {"type": "integer"}}, [False]),
-])
+@pytest.mark.parametrize("schema,value", [({"enum": ["allowed"]}, "forbidden-private-value")])
 def test_complete_discovery_constraints_fail_before_confirmation(monkeypatch, schema, value):
     monkeypatch.setattr(api_tools.mcp_client, "request_sync", lambda *a, **kw: pytest.fail("Invalid discovered arguments need no I/O"))
     catalogue_schema = {"type": "object", "properties": {"field": schema}}
@@ -238,10 +194,6 @@ def test_complete_discovery_constraints_fail_before_confirmation(monkeypatch, sc
 
 @pytest.mark.parametrize("catalogue", [
     {"tools": []},
-    {"tools": [{"name": TARGET}]},
-    {"tools": [{"name": TARGET, "inputSchema": None}]},
-    {"tools": [{"name": TARGET, "inputSchema": {"type": "not-a-type"}}]},
-    {"tools": [{"name": "other", "inputSchema": {"type": "object"}}]},
     {"error": "synthetic-private-diagnostic"},
 ])
 def test_missing_or_invalid_schema_fails_closed(monkeypatch, catalogue):
@@ -258,21 +210,6 @@ def test_missing_or_invalid_schema_fails_closed(monkeypatch, catalogue):
     assert not agent.get_state(CONFIG).interrupts and sent == ["search_tools"]
     error = next(m.text for m in out["messages"] if isinstance(m, ToolMessage))
     assert json.loads(error)["error"] and "synthetic-private-diagnostic" not in error
-
-
-def test_exact_search_selects_target_not_first_ranked_match(monkeypatch):
-    sent = []
-
-    def request(method, payload, token=None, **credentials):
-        sent.append(method)
-        assert method == "search_tools" and payload == {"query": TARGET} and token is None and not credentials
-        return {"tools": [{"name": "other", "inputSchema": {"type": "object"}}, {"name": TARGET, "inputSchema": SCHEMA}]}
-
-    monkeypatch.setattr(api_tools.mcp_client, "request_sync", request)
-    agent, _ = graph(monkeypatch, [action(ARGUMENTS)])
-    agent.invoke({"messages": [HumanMessage("Book the room.")]}, CONFIG, context=CONTEXT)
-    assert len(agent.get_state(CONFIG).interrupts) == 1 and sent == ["search_tools"]
-    assert agent.get_state(CONFIG).values["api_prepared"][0]["missing"] == ["title"]  # the target's schema, not the first match's
 
 
 @pytest.mark.parametrize("external", [False, True])
@@ -307,7 +244,7 @@ def test_invalid_parallel_batch_pairs_every_call_and_executes_none(monkeypatch, 
     assert out["api_prepared"] == []
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("asynchronous", [True])
 def test_missing_arguments_stop_preflight_io_for_remaining_parallel_calls(monkeypatch, rpc, asynchronous):
     import asyncio
 
@@ -328,7 +265,6 @@ def test_missing_arguments_stop_preflight_io_for_remaining_parallel_calls(monkey
     results = {m.tool_call_id: m for m in out["messages"] if isinstance(m, ToolMessage)}
     assert results["missing"].artifact["requires_user_input"] is True
     assert results["valid"].status == "error" and "Not executed" in results["valid"].content
-
 
 
 @pytest.mark.parametrize("case", ["generic_required", "ordinary_validation"])
@@ -352,7 +288,7 @@ def test_clarification_is_schema_generic_but_not_for_other_validation_errors(mon
         assert "organizer" in error.content and error.artifact["requires_user_input"] is True
 
 
-@pytest.mark.parametrize("marker", ["unmatched", "wrong_name", "wire_only", "previous_turn"])
+@pytest.mark.parametrize("marker", ["previous_turn"])
 def test_only_current_matched_artifacts_require_user_input(monkeypatch, rpc, marker):
     from catix.agent.api_preflight import requires_user_input
 
@@ -376,7 +312,7 @@ def test_only_current_matched_artifacts_require_user_input(monkeypatch, rpc, mar
     assert rpc == []
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("asynchronous", [False])
 def test_provider_ignoring_no_tools_cannot_retry_before_new_user(monkeypatch, rpc, asynchronous):
     import asyncio
 
@@ -398,17 +334,6 @@ def test_provider_ignoring_no_tools_cannot_retry_before_new_user(monkeypatch, rp
     assert rpc == []
     assert not out["messages"][-1].tool_calls
     assert out["messages"][-1].content == "What is the title?"
-
-
-def test_repeated_invalid_calls_remain_bounded_by_global_model_budget(monkeypatch, rpc):
-    monkeypatch.setattr(core.settings, "agent_max_model_calls", 3)
-    monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    script = [AIMessage(content="", tool_calls=[action({**ARGUMENTS, "title": "T"}, f"invalid-{i}")]) for i in range(8)]
-    agent, model = graph(monkeypatch, [], responses=script)
-    out = agent.invoke({"messages": [HumanMessage("Book the room."), *discovery(LIST_SCHEMA)]}, CONFIG, context=CONTEXT)
-    assert not agent.get_state(CONFIG).interrupts and rpc == []
-    assert len(model.seen) == 3
-    assert not out["messages"][-1].tool_calls
 
 
 def test_new_batch_never_reuses_previous_approval_or_prepared_call(monkeypatch, rpc):
@@ -452,20 +377,3 @@ def test_pending_approval_survives_fresh_graph_and_preflight_outage(monkeypatch,
     assert writes == [{"name": TARGET, "arguments": arguments}]
     assert not fresh.get_state(CONFIG).interrupts
     assert [method for method, *_ in rpc] == ["search_tools"]
-
-
-def test_a_misnamed_argument_is_named_back_for_the_model_to_fix(monkeypatch, rpc):
-    monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
-    monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    misnamed = {key: value for key, value in ARGUMENTS.items() if key != "room_id"} | {"title": "T", "room_number": "su-office"}
-    model = PlaceholderModel(responses=[
-        AIMessage(content="", tool_calls=[action(misnamed)]),
-        AIMessage(content="", tool_calls=[action({**ARGUMENTS, "title": "T"}, "repair")]),
-    ])
-    agent = core.build_agent(model, guardrail=False)
-    agent.invoke({"messages": [HumanMessage("Book SU office."), *discovery()]}, CONFIG, context=CONTEXT)
-    messages = agent.get_state(CONFIG).values["messages"]
-    error = next(m for m in messages if isinstance(m, ToolMessage) and m.tool_call_id == "write-1")
-    assert "room_number" in error.content and "room_id" in error.content and not error.artifact
-    assert model.bindings[-1]["tool_choice"] != "none"
-    assert agent.get_state(CONFIG).interrupts

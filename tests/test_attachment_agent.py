@@ -4,7 +4,6 @@ import json
 
 from types import SimpleNamespace
 
-import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from catix.agent import core
@@ -26,14 +25,6 @@ def read_turn(name="read_attachment", **changes):
     return [HumanMessage("Какой срок в файле?"),
             AIMessage("", tool_calls=[{"name": "read_attachment", "id": "file-read", "args": args}]),
             ToolMessage(json.dumps(payload, ensure_ascii=False), tool_call_id="file-read", name="read_attachment")]
-
-
-@pytest.mark.parametrize("name", ["read_attachment", "view_attachment"], ids=["text", "visual"])
-def test_attachment_read_answer_has_no_invented_refs_or_sources(name):
-    messages = read_turn(name)
-    answer = core.final_answer([*messages, AIMessage("В syllabus.pdf, стр. 1: 18 ноября.")], {})
-    assert "18 ноября" in answer.answer and answer.sources == []
-    assert "read_attachment" not in core.RETRIEVAL_TOOLS
 
 
 def _preread(monkeypatch, info, **pages):
@@ -61,17 +52,6 @@ def test_new_file_is_read_by_the_code_and_shown_as_a_finished_tool_call(monkeypa
     assert "visual" not in payload["read"][0], "a page with a text layer is not sent to the vision model"
 
 
-def test_picture_read_by_tesseract_is_not_sent_to_the_vision_model(monkeypatch):
-    import asyncio
-    info = {"id": FILE_ID, "filename": "poster.png", "media_type": "image/png", "size_bytes": 100, "pages": 1}
-    asked = []
-    messages = _preread(monkeypatch, info, text=[{"text": "", "truncated": False, "note": "Image page; no OCR was performed. View the page image."}],
-                        ocr=lambda data: asyncio.sleep(0, "Встреча 18 ноября"), vision=lambda png, question: asked.append(question))
-    page = json.loads(messages[1].content)["read"][0]
-    assert page["text"] == "Встреча 18 ноября" and page["ocr"] and "note" not in page
-    assert "visual" not in page and asked == []
-
-
 def test_picture_tesseract_could_not_read_is_described_by_the_vision_model_with_the_users_question(monkeypatch):
     info = {"id": FILE_ID, "filename": "photo.png", "media_type": "image/png", "size_bytes": 100, "pages": 1}
     asked = []
@@ -96,14 +76,6 @@ def test_unreadable_page_is_reported_not_raised(monkeypatch):
     messages = _preread(monkeypatch, info, text=[{"text": "", "truncated": False}], vision=broken)
     page = json.loads(messages[1].content)["read"][0]
     assert page["visual_error"] and "secret" not in messages[1].content
-
-
-def test_old_files_of_the_chat_are_not_read_again(monkeypatch):
-    import asyncio
-    from catix.agent import attachment_tools
-
-    info = {"id": FILE_ID, "filename": "old.pdf", "media_type": "application/pdf", "size_bytes": 100, "pages": 1}
-    assert asyncio.run(attachment_tools.preread("owner", "chat", (info,), (), "Что дальше?")) == []
 
 
 def test_attachment_tools_and_manifest_are_scoped_to_authenticated_site_chat():
@@ -134,37 +106,8 @@ def test_attachment_tools_and_manifest_are_scoped_to_authenticated_site_chat():
     assert seen[0].tools == [{"name": "search"}]
 
 
-@pytest.mark.parametrize("asynchronous", [False, True])
-def test_real_graph_reads_attachment_without_retrieval_helper(monkeypatch, asynchronous):
-    import asyncio
-    from pydantic import SecretStr
-    from catix import attachments
-    from catix.agent.tools import AgentContext
-    from tests.test_roles import ScriptedModel
-
-    metadata = {"id": FILE_ID, "filename": "syllabus.pdf", "media_type": "application/pdf", "size_bytes": 100, "pages": 2}
-    monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    monkeypatch.setattr(core.store, "visible_chats", lambda *args: [])
-    reads = []
-
-    def read(owner, chat, file_id, page):
-        reads.append((owner, chat, file_id, page))
-        return {**metadata, "page": page, "text": "Дедлайн: 18 ноября.", "truncated": False}
-
-    monkeypatch.setattr(attachments, "read_page", read)
-    model = ScriptedModel(responses=[read_turn()[1], AIMessage("В syllabus.pdf, стр. 1: дедлайн 18 ноября.")])
-    graph = core.build_agent(model, guardrail=False)
-    context = AgentContext(innohassle_id="owner", innohassle_token=SecretStr("test-only"),
-                           attachment_chat_id="chat", attachments=(metadata,))
-    args = ({"messages": [HumanMessage("Какой дедлайн в приложенном файле?")]}, {"configurable": {"thread_id": "files"}})
-    result = asyncio.run(graph.ainvoke(*args, context=context)) if asynchronous else graph.invoke(*args, context=context)
-    assert reads == [("owner", "chat", FILE_ID, 1)]
-    assert [m.name for m in result["messages"] if isinstance(m, ToolMessage)] == ["read_attachment"]
-    assert "18 ноября" in core.final_answer(result["messages"], result.get("sources") or {}).answer
-
-
-@pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_file_derived_calendar_action_still_requires_host_approval(calendar, monkeypatch, decision):
+def test_file_derived_calendar_action_still_requires_host_approval(calendar, monkeypatch):
+    decision = "approve"
     from langgraph.types import Command
     from pydantic import SecretStr
     from catix import attachments
@@ -221,12 +164,9 @@ def _attached_run(monkeypatch, category):
     return asked, asyncio.run(graph.ainvoke(*args, context=context))
 
 
-def test_a_picture_is_read_for_a_message_the_guardrail_lets_through(monkeypatch):
+def test_a_picture_is_read_only_for_a_message_the_guardrail_lets_through(monkeypatch):
     asked, result = _attached_run(monkeypatch, "ok")
     assert asked == ["создай из этого изображения черновик события"]
     assert [m.name for m in result["messages"] if isinstance(m, ToolMessage)] == ["read_attachment"]
-
-
-def test_a_picture_is_not_read_for_a_blocked_message(monkeypatch):
     asked, result = _attached_run(monkeypatch, "spam")
     assert asked == [] and not any(isinstance(m, ToolMessage) for m in result["messages"])

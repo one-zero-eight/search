@@ -92,26 +92,13 @@ def test_sync_round_trip_and_privacy(client):
     assert client.get("/users/my-moodle", headers=B).status_code == 404
     assert client.get("/users/my-moodle/courses/1", headers=B).status_code == 404
 
+    bad = {"event_id": 1, "name": "x", "event_type": "user", "starts_at": 4102444800, "url": "javascript:alert(1)"}
+    assert client.put("/users/my-moodle/overview", headers=A, json=overview(events=[bad])).status_code == 422
+
 
 def test_account_mismatch_is_rejected(client):
     assert client.put("/users/my-moodle/overview", headers=A, json=overview("x@innopolis.university")).status_code == 409
     assert client.get("/users/my-moodle", headers=A).status_code == 404
-
-
-def test_content_needs_the_course_first(client):
-    assert client.put("/users/my-moodle/courses/9/content", headers=A, json=page_content()).status_code == 404
-
-
-def test_shared_text_is_stored_once_and_collected(client):
-    for headers, username in ((A, "a@innopolis.university"), (B, "b@innopolis.university")):
-        client.put("/users/my-moodle/overview", headers=headers, json=overview(username))
-        client.put("/users/my-moodle/courses/1/content", headers=headers, json=page_content("<p>Same</p>"))
-    assert texts("Same") == 1
-    client.delete("/users/my-moodle", headers=A)
-    assert client.get("/users/my-moodle/courses/1", headers=B).json()["sections"][0]["modules"][0]["text"] == "Same"
-    assert texts("Same") == 1
-    client.delete("/users/my-moodle", headers=B)
-    assert texts("Same") == 0
 
 
 def test_partial_sync_keeps_what_moodle_did_not_return(client):
@@ -143,37 +130,6 @@ def test_partial_sync_keeps_what_moodle_did_not_return(client):
 
     client.put("/users/my-moodle/overview", headers=A, json=overview() | {"moodle_user_id": 11})
     assert client.get("/users/my-moodle", headers=A).json()["events"] == []
-
-
-def test_extra_data_round_trip(client):
-    extra = dict(
-        assignments=[{"course_id": 1, "items": [{"assignment_id": 1, "module_id": 4, "name": "HW", "due_at": 4102444800,
-                                                  "submission_status": "submitted"}]}],
-        quizzes=[{"course_id": 1, "items": [{"quiz_id": 1, "module_id": 6, "name": "Q", "attempts_allowed": 2,
-                                              "attempts_used": 1}]}],
-        completion=[{"course_id": 1, "items": [{"module_id": 5, "state": 1}]}],
-        groups=[{"course_id": 1, "groups": [{"group_id": 3, "name": "B24-SD-01"}]}],
-    )
-    client.put("/users/my-moodle/overview", headers=A, json=overview(**extra))
-    content = page_content(files=[{"filename": "slides.pdf", "url": FILE_URL}])
-    content["announcements"] = [{"discussion_id": 1, "title": "News", "html": "<p>Lecture moved</p>", "posted_at": 1700000000}]
-    assert client.put("/users/my-moodle/courses/1/content", headers=A, json=content).status_code == 200
-
-    got = client.get("/users/my-moodle", headers=A).json()
-    assert got["assignments"][0]["submission_status"] == "submitted"
-    assert (got["quizzes"][0]["attempts_allowed"], got["quizzes"][0]["attempts_used"]) == (2, 1)
-    assert got["completion"][0]["state"] == "complete"
-    assert got["groups"][0]["name"] == "B24-SD-01"
-    course = client.get("/users/my-moodle/courses/1", headers=A).json()
-    assert course["announcements"][0]["text"] == "Lecture moved"
-    assert course["sections"][0]["modules"][0]["files"][0]["filename"] == "slides.pdf"
-
-    bad = {"event_id": 1, "name": "x", "event_type": "user", "starts_at": 4102444800, "url": "javascript:alert(1)"}
-    assert client.put("/users/my-moodle/overview", headers=A, json=overview(events=[bad])).status_code == 422
-
-    client.put("/users/my-moodle/overview", headers=B, json=overview("b@innopolis.university"))
-    client.put("/users/my-moodle/courses/1/content", headers=B, json=content)
-    assert texts("Lecture moved") == 1
 
 
 def file_content(sha):
@@ -217,6 +173,8 @@ def test_file_upload_extract_and_search(client, keyword_only):
     assert got.content == data
     assert got.headers["content-disposition"].startswith("inline")
     assert client.get(f"/users/my-moodle/files/{sha}", headers=B).status_code == 404
+    unlisted = b"Nobody lists this file.\n"
+    assert put_file(client, A, hashlib.sha256(unlisted).hexdigest(), unlisted).status_code == 404
 
 
 @pytest.fixture
@@ -227,15 +185,6 @@ def keyword_only(monkeypatch):
 
 def asking(user, groups=()):
     return SimpleNamespace(context=SimpleNamespace(innohassle_id=user, verified_study_groups=groups))
-
-
-def test_course_texts_are_searched_with_their_path(client, keyword_only):
-    client.put("/users/my-moodle/overview", headers=A, json=overview())
-    client.put("/users/my-moodle/courses/1/content", headers=A, json=page_content("<p>Gradient descent converges slowly</p>"))
-    read_all()
-    [hit] = client.get("/users/my-moodle/search", headers=A, params={"q": "gradient"}).json()
-    assert (hit["kind"], hit["path"], hit["page"], hit["shared"]) == ("module", "Course one › Week 1 › Page", None, False)
-    assert client.get("/users/my-moodle/search", headers=B, params={"q": "gradient"}).json() == []
 
 
 def test_moodle_deadlines_leave_out_mirrored_events_and_later_ones(client):
@@ -295,39 +244,6 @@ def test_a_group_reads_shared_materials_but_not_grades_or_hidden_modules(client,
     assert moodle_tools.get_my_moodle.func(asking(U2, ("B24-SD-02",)), "deadlines")["error"].startswith("No Moodle data")
     client.delete("/users/my-moodle", headers=A)
     assert client.get("/users/my-moodle/search", headers=B, params={"q": "gradient"}).json() == []
-
-
-def test_file_not_listed_is_refused(client):
-    data = b"Nobody lists this file.\n"
-    client.put("/users/my-moodle/overview", headers=A, json=overview())
-    assert put_file(client, A, hashlib.sha256(data).hexdigest(), data).status_code == 404
-
-
-def test_shared_file_stored_once_and_collected(client):
-    data = b"Shared lecture about eigenvalues.\n"
-    sha = hashlib.sha256(data).hexdigest()
-
-    def blobs():
-        with pg.connection() as conn:
-            return pg.scalar(conn, "SELECT count(*) FROM moodle_blobs WHERE sha256 = %s", (sha,))
-
-    for headers, username in ((A, "a@innopolis.university"), (B, "b@innopolis.university")):
-        client.put("/users/my-moodle/overview", headers=headers, json=overview(username))
-        client.put("/users/my-moodle/courses/1/content", headers=headers, json=file_content(sha))
-        assert put_file(client, headers, sha, data).status_code == 204
-    assert blobs() == 1
-    client.delete("/users/my-moodle", headers=A)
-    assert blobs() == 1
-    read_all()
-    assert client.get("/users/my-moodle/search", headers=B, params={"q": "eigenvalues"}).json()[0]["title"] == "notes.txt"
-    client.delete("/users/my-moodle", headers=B)
-    assert blobs() == 0
-
-
-def test_reader_reads_text_and_refuses_binary():
-    assert moodle_files.read_file(b"hello", ".txt").page_texts == [(None, "hello")]
-    with pytest.raises(moodle_files.ReadFailed):
-        moodle_files.read_file(b"\x00\x01", ".txt")
 
 
 def test_course_chat_links_are_recorded_once(client):

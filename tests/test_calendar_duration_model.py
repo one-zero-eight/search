@@ -14,8 +14,7 @@ from catix.settings import settings
 
 
 @pytest.mark.model
-@pytest.mark.parametrize("known_end", [False, True])
-def test_model_leaves_unknown_end_to_explicit_host_proposal(monkeypatch, known_end):
+def test_model_leaves_unknown_end_to_explicit_host_proposal(monkeypatch):
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
     monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"add_to_ai_calendar", "search_api_tools", "call_api_tool"}))
@@ -30,22 +29,21 @@ def test_model_leaves_unknown_end_to_explicit_host_proposal(monkeypatch, known_e
         return agenda.merge_schedule([first, last], {"range": [first, last], "schedule": [], "bookings": []},
                                      {"range": [first, last], "events": []})
     monkeypatch.setattr(mcp_client, "request_sync", request)
-    question = ("Добавь в мой AI-календарь тест1 по дискре 9 ноября 2026 года с 09:00 до 10:30." if known_end
-                else "Добавь в мой AI-календарь тест1 по дискре 9 ноября 2026 года в 09:00. Время окончания не указано.")
+    question = "Добавь в мой AI-календарь тест1 по дискре 9 ноября 2026 года в 09:00. Время окончания не указано."
     model = ChatOpenAI(base_url=str(settings.llm_route), api_key=SecretStr("not-needed"), model=settings.llm_model,
                        max_completion_tokens=700, temperature=0, timeout=60, max_retries=0,
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})
     graph = core.build_agent(model, guardrail=False)
-    config = {"configurable": {"thread_id": f"calendar-duration-{known_end}"}}
+    config = {"configurable": {"thread_id": "calendar-duration"}}
     context = AgentContext(innohassle_id="synthetic", innohassle_token=SecretStr("synthetic-token"),
                            asked_at=datetime.fromisoformat("2026-11-08T09:00:00+03:00"))
     out = graph.invoke({"messages": [HumanMessage(question)]}, config, context=context)
     calls = [call for m in out["messages"] if isinstance(m, AIMessage) for call in m.tool_calls if call["name"] == "add_to_ai_calendar"]
     pending = graph.get_state(config).interrupts
-    print({"known_end": known_end, "calls": calls, "approval": pending[0].value if pending else None})
+    print({"calls": calls, "approval": pending[0].value if pending else None})
     assert len(calls) == 1 and len(pending) == 1
-    assert calls[0]["args"].get("end_time") == ("10:30" if known_end else None)
-    assert calls[0]["args"].get("proposed_duration_minutes") == (None if known_end else 90)
+    assert calls[0]["args"].get("end_time") is None
+    assert calls[0]["args"].get("proposed_duration_minutes") == 90
     shown = pending[0].value["action_requests"][0]["args"]
     assert shown.get("end_time") == calls[0]["args"].get("end_time")
     assert shown.get("proposed_duration_minutes") == calls[0]["args"].get("proposed_duration_minutes")

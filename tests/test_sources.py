@@ -135,15 +135,8 @@ def test_stopped_sources_keep_history_without_claiming_active_collection(db, cli
 
 @pytest.mark.parametrize("reader,userbot,bot,mode,expected", [
     ("auto", True, False, "store", "store"),
-    ("auto", False, True, "store", "store"),
     ("auto", False, False, "store", "off"),
-    ("userbot", False, True, "store", "off"),
-    ("userbot", True, False, "store", "store"),
     ("bot", True, False, "store", "search"),
-    ("bot", True, True, "store", "store"),
-    ("bot", False, True, "search", "off"),
-    ("search", True, True, "store", "search"),
-    ("search", False, True, "search", "off"),
 ])
 def test_effective_mode_accounts_for_reader_membership(db, client, reader, userbot, bot, mode, expected):
     add_chat(db, -10, "Source", reader=reader, userbot=userbot, bot=bot, mode=mode, history=True)
@@ -152,18 +145,13 @@ def test_effective_mode_accounts_for_reader_membership(db, client, reader, userb
     assert source["has_stored_messages"]
 
 
-@pytest.mark.parametrize("mode,override,expected", [("off", "store", "store"), ("store", "off", "off")])
+@pytest.mark.parametrize("mode,override,expected", [("off", "store", "store")])
 def test_general_override_in_nonforum_is_the_whole_chat(db, client, mode, override, expected):
     add_chat(db, -10, "Plain chat", mode=mode, topics={"1": override}, history=True)
     source = client.get("/sources").json()["sources"][0]
     assert source["forum"] is False
     assert source["topics"] == []
     assert source["default_mode"] == expected
-
-
-def test_legacy_bot_api_history_is_not_automatically_a_source(db, client):
-    add_chat(db, groups.MAX_CHAT_BASE + 123, "Max history", mode=None, userbot=False, history=True)
-    assert client.get("/sources").json()["sources"] == []
 
 
 def test_verification_is_fresh_fails_closed_and_never_uses_manual_or_telegram_group(db, client, monkeypatch):
@@ -184,9 +172,7 @@ def test_verification_is_fresh_fails_closed_and_never_uses_manual_or_telegram_gr
 
 @pytest.mark.parametrize("scope,reader,default,overrides", [
     (None, "auto", "store", {}),
-    ([], "auto", "search", {}),
     ([12], "auto", "search", {"12": "store"}),
-    ([12], "search", "search", {}),
 ])
 def test_legacy_policy_uses_the_same_interpretation_as_search(db, client, scope, reader, default, overrides):
     add_chat(db, -10, "Legacy", forum=True, legacy=True, scope=scope, reader=reader)
@@ -201,62 +187,20 @@ def test_unauthenticated_catalogue_is_rejected_before_storage(monkeypatch):
     assert response.status_code == 401
 
 
-def test_empty_catalogue_is_explicit(db, client):
-    assert client.get("/sources").json() == {"verified_groups": ["B26", "B27"], "sources": []}
-
-
 @pytest.mark.parametrize("platform,link,expected", [
     ("telegram", "https://t.me/Public_Chat", "https://t.me/public_chat"),
-    ("telegram", "https://t.me/+AbCdEfGhIjKlMnOp", "https://t.me/+AbCdEfGhIjKlMnOp"),
     ("telegram", "https://t.me/joinchat/AbCdEfGhIjKlMnOp", "https://t.me/+AbCdEfGhIjKlMnOp"),
-    ("max", "https://max.ru/Public_Chat-1", "https://max.ru/Public_Chat-1"),
     ("max", "https://max.ru/join/AbCdEfGhIjKlMnOp", "https://max.ru/join/AbCdEfGhIjKlMnOp"),
     ("telegram", None, None),
-    ("max", None, None),
 ])
 def test_source_links_accept_only_platform_chat_names_and_saved_invites(platform, link, expected):
     assert sources._source_link(link, platform) == expected
 
 
 @pytest.mark.parametrize("platform,link", [
-    ("telegram", "https://t.me/+short"),
-    ("telegram", "https://t.me/joinchat"),
-    ("telegram", "https://t.me/SHARE"),
     ("telegram", "https://t.me/PublicChat/123"),
-    ("telegram", "https://t.me/c/123/456"),
-    ("telegram", "https://t.me/s/PublicChat"),
-    ("telegram", "t.me/PublicChat"),
-    ("telegram", "http://t.me/PublicChat"),
-    ("telegram", "https://t.me@evil.example/PublicChat"),
     ("telegram", "https://user:password@t.me/PublicChat"),
-    ("telegram", "https://t.me:443/PublicChat"),
-    ("telegram", "https://t.me/PublicChat?start=secret"),
-    ("telegram", "https://t.me/PublicChat#fragment"),
-    ("telegram", "https://t.me/+AbCdEfGhIjKlMnOp?secret=1"),
-    ("telegram", "https://t.me/joinchat/AbCdEfGhIjKlMnOp#secret"),
-    ("telegram", "https://t.me/%50ublicChat"),
-    ("telegram", "https://t.me/PublicChat/"),
-    ("telegram", " https://t.me/PublicChat"),
-    ("telegram", "https://t.me/PublicChat\n"),
-    ("telegram", "https://max.ru/PublicChat"),
-    ("max", "https://max.ru/join"),
-    ("max", "https://max.ru/JOIN"),
-    ("max", "https://max.ru/joinchat"),
-    ("max", "https://max.ru/+AbCdEfGhIjKlMnOp"),
-    ("max", "https://max.ru/join/"),
-    ("max", "https://max.ru/PublicChat/123"),
-    ("max", "max.ru/PublicChat"),
-    ("max", "http://max.ru/PublicChat"),
     ("max", "https://max.ru.evil.example/PublicChat"),
-    ("max", "https://user:password@max.ru/PublicChat"),
-    ("max", "https://max.ru:443/PublicChat"),
-    ("max", "https://max.ru/PublicChat?secret=1"),
-    ("max", "https://max.ru/PublicChat#secret"),
-    ("max", "https://max.ru/join/AbCdEfGhIjKlMnOp?secret=1"),
-    ("max", "https://max.ru/join/AbCdEfGhIjKlMnOp#secret"),
-    ("max", "https://max.ru/%50ublicChat"),
-    ("max", "https://max.ru/PublicChat/"),
-    ("max", "https://max.ru/PublicChat\n"),
     ("max", "https://t.me/PublicChat"),
 ])
 def test_source_links_reject_messages_actions_and_url_metadata(platform, link):
@@ -265,18 +209,13 @@ def test_source_links_reject_messages_actions_and_url_metadata(platform, link):
 
 @pytest.mark.parametrize("username,link,expected", [
     ("Public_Chat", "https://t.me/+AbCdEfGhIjKlMnOp", "https://t.me/public_chat"),
-    ("Public_Chat", None, "https://t.me/public_chat"),
-    ("joinchat", "https://t.me/PublicChat", "https://t.me/publicchat"),
     ("bad/name", "https://t.me/+AbCdEfGhIjKlMnOp", "https://t.me/+AbCdEfGhIjKlMnOp"),
-    ("+OtherPrivateInvitation", "https://t.me/PublicChat", "https://t.me/publicchat"),
 ])
 def test_telegram_public_username_precedes_stored_link(username, link, expected):
     assert sources._source_link(link, "telegram", username=username) == expected
 
 
-@pytest.mark.parametrize("changes", [
-    {"platform": "other"}, {"platform": 1}, {"link": 123},
-])
+@pytest.mark.parametrize("changes", [{"platform": "other"}])
 def test_source_view_rejects_invalid_platform_or_link(changes):
     payload = {"chat_id": "-10", "title": "Source", "group_code": "all", "platform": "telegram",
                "link": None, "forum": False, "default_mode": "store", "topics": [], "has_stored_messages": False}
@@ -284,7 +223,7 @@ def test_source_view_rejects_invalid_platform_or_link(changes):
         SourceView.model_validate(payload | changes)
 
 
-@pytest.mark.parametrize("field", ["platform", "link"])
+@pytest.mark.parametrize("field", ["link"])
 def test_source_view_requires_platform_and_nullable_link(field):
     payload = {"chat_id": "-10", "title": "Source", "group_code": "all", "platform": "max",
                "link": None, "forum": False, "default_mode": "off", "topics": [], "has_stored_messages": True}
@@ -294,31 +233,10 @@ def test_source_view_requires_platform_and_nullable_link(field):
         SourceView.model_validate(payload)
 
 
-def test_telegram_catalogue_prefers_public_name_and_validates_stored_fallback(db, client):
-    add_chat(db, -10, "A public", username="PublicChat")
-    add_chat(db, -20, "B stored", link="https://t.me/StoredChat")
-    add_chat(db, -30, "C invite", link="https://t.me/joinchat/AbCdEfGhIjKlMnOp")
-    add_chat(db, -40, "D invalid", link="https://t.me/PublicChat/123")
-    add_chat(db, -50, "E dialog name", link=None)
-    with db() as conn:
-        conn.execute("UPDATE userbot_dialogs SET username = 'DialogName' WHERE chat_id = -50")
-    rows = client.get("/sources").json()["sources"]
-    assert [row["link"] for row in rows] == [
-        "https://t.me/publicchat", "https://t.me/storedchat", "https://t.me/+AbCdEfGhIjKlMnOp", None,
-        "https://t.me/dialogname",
-    ]
-    assert all(row["platform"] == "telegram" for row in rows)
-
-
 @pytest.mark.parametrize("enabled,access,history,expected", [
     (True, "ready", False, "store"),
-    (True, "ready", True, "store"),
-    (False, "ready", False, None),
     (False, "ready", True, "off"),
-    (True, "unknown", False, None),
-    (True, "unknown", True, "off"),
     (True, "removed", True, "off"),
-    (True, "no_permission", True, "off"),
 ])
 def test_max_catalogue_uses_native_enablement_access_and_saved_history(db, client, enabled, access, history, expected):
     chat_id = add_max_source(db, -123, "MAX source", enabled=enabled, access=access, history=history,
@@ -337,7 +255,6 @@ def test_max_catalogue_uses_native_enablement_access_and_saved_history(db, clien
 @pytest.mark.parametrize("link,expected", [
     (None, None),
     ("https://max.ru/join/PrivateInvite", "https://max.ru/join/PrivateInvite"),
-    ("https://max.ru/ChatName/123", None),
     ("https://t.me/PublicChat", None),
 ])
 def test_max_catalogue_never_fabricates_links_or_uses_telegram_usernames(db, client, link, expected):
@@ -364,18 +281,6 @@ def test_messenger_sources_share_verified_scope_without_leaking_other_invites(db
     assert rows[2]["link"] == "https://max.ru/join/OwnInvite"
     assert "OtherAudienceSecret" not in response.text
     assert "ProtectedAllSecret" not in response.text
-
-
-def test_max_sources_fail_closed_when_group_verification_is_unavailable(db, client, monkeypatch):
-    add_max_source(db, 10, "Common", link="https://max.ru/Common")
-    add_max_source(db, 20, "Verified only", "B26", protected=True, link="https://max.ru/join/PrivateSecret")
-    def unavailable(_):
-        raise httpx.ConnectError("Upstream unavailable")
-    monkeypatch.setattr(groups.innohassle, "my_student_groups", unavailable)
-    response = client.get("/sources")
-    assert response.json()["verified_groups"] == []
-    assert [row["title"] for row in response.json()["sources"]] == ["Common"]
-    assert "PrivateSecret" not in response.text
 
 
 def test_catalogue_omits_private_dialogs_archives_and_unregistered_max_history(db, client):

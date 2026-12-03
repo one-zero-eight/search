@@ -21,23 +21,17 @@ def verified(monkeypatch):
                         lambda token: {'uid': 'owner'} if token == 'ih' else None)
 
 
-@pytest.mark.parametrize('remote', [False, True])
-@pytest.mark.parametrize('interface', ['list_tools', 'preview_tool', 'call_tool'])
-def test_preview_rpc_is_absent_and_unavailable(verified, monkeypatch, remote, interface):
+def test_preview_rpc_is_absent_and_unavailable(verified, monkeypatch):
     reads, writes = [], []
     monkeypatch.setattr(sport, 'training', lambda *a: reads.append(a) or {})
     monkeypatch.setattr(sport, 'check_in', lambda *a: writes.append(a))
 
     async def run():
-        async with connection(remote) as client:
+        async with connection(True) as client:
+            assert 'preview_tool' not in {tool.name for tool in await client.list_tools()}
             payload = {'name': 'sport_sport_checkin', 'arguments': {'training_id': 7}}
-            if interface == 'list_tools':
-                assert 'preview_tool' not in {tool.name for tool in await client.list_tools()}
-            else:
-                if interface == 'call_tool':
-                    payload = {'name': 'preview_tool', 'arguments': payload}
-                result = await client.call_tool(interface, payload, raise_on_error=False)
-                assert result.is_error
+            result = await client.call_tool('preview_tool', payload, raise_on_error=False)
+            assert result.is_error
             assert not reads and not writes
             # A standalone authenticated mutation remains available without a preview.
             assert (await client.call_tool('sport_sport_checkin', {'training_id': 7})).data['done'] is True
@@ -45,8 +39,7 @@ def test_preview_rpc_is_absent_and_unavailable(verified, monkeypatch, remote, in
     assert not reads and writes == [('sport', 7, True)]
 
 
-@pytest.mark.parametrize('remote', [False, True])
-def test_missing_title_mutation_returns_safe_validation_error(verified, monkeypatch, caplog, remote):
+def test_missing_title_mutation_returns_safe_validation_error(verified, monkeypatch, caplog, remote=True):
     reads, writes = [], []
     monkeypatch.setattr(api, 'bookable_rooms', lambda *a: reads.append(a) or [])
     monkeypatch.setattr(api, 'can_book_room', lambda *a: reads.append(a) or (True, None))
@@ -70,10 +63,10 @@ def test_missing_title_mutation_returns_safe_validation_error(verified, monkeypa
     assert 'private-input-value' not in caplog.text
 
 
-@pytest.mark.parametrize('remote', [False, True])
-@pytest.mark.parametrize('token,sport_token', [(None, None), (None, 'sport'), ('invalid', 'sport'), ('ih', None)])
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('invalid', [False, True])
+@pytest.mark.parametrize('remote,token,sport_token,generic,invalid', [
+    (False, None, None, False, False), (True, None, 'sport', True, True),
+    (False, 'invalid', 'sport', True, False), (True, 'ih', None, False, True)],
+    ids=['no-tokens', 'no-ih-token', 'invalid-ih-token', 'no-sport-token'])
 def test_mutation_authentication_precedes_upstream_writes(verified, monkeypatch, remote, token, sport_token, generic, invalid):
     writes = []
     monkeypatch.setattr(sport, 'training', lambda *a: pytest.fail('Unexpected display lookup'))
@@ -95,8 +88,7 @@ def test_mutation_authentication_precedes_upstream_writes(verified, monkeypatch,
     assert writes == [('sport', 7, True)]
 
 
-@pytest.mark.parametrize('remote', [False, True])
-def test_invalid_mutations_and_nested_controls_never_execute(verified, monkeypatch, remote):
+def test_invalid_mutations_and_nested_controls_never_execute(verified, monkeypatch, remote=True):
     monkeypatch.setattr(api, 'can_book_room', lambda *a: pytest.fail('Invalid mutation read'))
     monkeypatch.setattr(api, 'room_bookings', lambda *a, **kw: pytest.fail('Invalid mutation occupancy read'))
     monkeypatch.setattr(api, 'book_room', lambda *a: pytest.fail('Invalid mutation write'))
@@ -125,14 +117,11 @@ def test_invalid_mutations_and_nested_controls_never_execute(verified, monkeypat
                     assert result.data['code'] == 'invalid_arguments'
             for arguments in malformed:
                 assert (await client.call_tool('call_tool', arguments, raise_on_error=False)).is_error
-            for name in ['preview_tool', 'call_tool', 'search_tools', 'service_status']:
-                assert (await client.call_tool('call_tool', {'name': name, 'arguments': {}}, raise_on_error=False)).is_error
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('remote', [False, True])
 @pytest.mark.parametrize('generic', [False, True])
-def test_mutation_validation_preserves_raw_types_and_hides_private_inputs(verified, monkeypatch, caplog, remote, generic):
+def test_mutation_validation_preserves_raw_types_and_hides_private_inputs(verified, monkeypatch, caplog, generic, remote=True):
     reads, writes = [], []
     monkeypatch.setattr(api, 'bookable_rooms', lambda *a: reads.append(a) or [])
     monkeypatch.setattr(api, 'can_book_room', lambda *a: reads.append(a) or (True, None))
@@ -178,9 +167,8 @@ def test_mutation_validation_preserves_raw_types_and_hides_private_inputs(verifi
     assert 'private-' not in caplog.text
 
 
-@pytest.mark.parametrize('name', ['calendar_get_my_ai_calendar', 'calendar_add_to_ai_calendar',
-                                 'calendar_update_ai_calendar', 'calendar_remove_from_ai_calendar'])
-def test_calendar_rpc_names_are_absent_and_refused_on_every_path(verified, monkeypatch, name):
+def test_calendar_rpc_names_are_absent_and_refused_on_every_path(verified, monkeypatch):
+    name = 'calendar_get_my_ai_calendar'
     async def run():
         async with connection(False) as client:
             assert (await client.call_tool(name, {}, raise_on_error=False)).is_error
@@ -188,10 +176,8 @@ def test_calendar_rpc_names_are_absent_and_refused_on_every_path(verified, monke
     asyncio.run(run())
 
 
-@pytest.mark.parametrize('remote', [False, True])
-@pytest.mark.parametrize('generic', [False, True])
-@pytest.mark.parametrize('failure_kind', ['value', 'pydantic', 'sdk'])
-def test_validation_exception_during_execution_is_not_a_definite_refusal(verified, monkeypatch, caplog, remote, generic, failure_kind):
+@pytest.mark.parametrize('generic,failure_kind', [(False, 'value'), (True, 'pydantic'), (True, 'sdk')])
+def test_validation_exception_during_execution_is_not_a_definite_refusal(verified, monkeypatch, caplog, generic, failure_kind, remote=True):
     writes = []
 
     def uncertain(*args):

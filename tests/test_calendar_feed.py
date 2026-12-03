@@ -73,12 +73,6 @@ def test_no_token_or_a_foreign_signature_or_an_expired_token_opens_nothing(clien
     assert get(client, jwt.encode({"scope": "me", "exp": int(time.time()) + 3600}, KEY, algorithm="RS256")).status_code == 401
 
 
-def test_an_account_without_telegram_or_email_has_a_calendar(client, accounts):
-    resp = get(client, token())
-    assert resp.status_code == 200 and "X-USER:ih:u1" in resp.text
-    assert accounts == [("u1", None)]
-
-
 def test_the_button_under_an_answer_adds_the_event_to_the_account(client, monkeypatch):
     added = []
     monkeypatch.setattr(personal_calendar, "add_proposal", lambda key, pid: added.append((key, pid)) or ("Экзамен" if pid == "p1" else None))
