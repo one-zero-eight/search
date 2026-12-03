@@ -36,3 +36,11 @@ def test_retakes_give_the_number_and_the_period_of_the_regulation(agent):
     assert re.search(OFFICIAL_SOURCE, listed), f"no university document among the sources: {listed!r}"
     assert re.search(r"п\.\s*\d+(\.\d+)+", listed), f"no clause in the source list: {listed!r}"
     assert "innopolis.university" in listed, listed
+
+
+def test_connecting_catix_mcp_is_answered_from_the_guide(agent):
+    """Trace 5054f60666158e0de1ac47ef175768d1: "mcp" sent the agent to search_api_tools, and it answered from memory with an
+    invented npm package instead of searching the guide."""
+    answer = ask(agent, "как подключить к моему агенту catix mcp?")
+    assert "search" in answer.tool_names, answer.tool_names
+    assert "api.innohassle.ru/search/v0/mcp" in answer.body, answer.body

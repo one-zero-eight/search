@@ -308,7 +308,8 @@ KINDS = {
 # 4061 of 4490 on 2026-11-01. Labelled eduwiki, a news item of media.innopolis.university was cited as an eduwiki page.
 SITE_KIND = "a page of a site of the university or of Innopolis (news, events, admission, courses; may be outdated)"
 SITES = "sites/"
-GUIDE_KIND = "catix's own guide: what the assistant, its Telegram bot and the InNoHassle browser extension do and how to use them"
+GUIDE_KIND = ("catix's own guide: what the assistant, its Telegram bot and the InNoHassle browser extension do, how to use them "
+              "and how to connect one's own agent to catix through MCP")
 GUIDE = "guide/"
 
 
@@ -472,8 +473,9 @@ def search(queries: list[str], runtime: ToolRuntime[AgentContext], sources: list
            date_to: date | None = None) -> Command:
     """Search the university's information by words and meaning, in several sources at once; each result has a `ref` to cite.
     docs: official documents (regulations, orders, rules of admission, study plans, programmes), the eduwiki (courses,
-    teachers, procedures) and the pages of the sites (news and events, olympiads, admission, courses, campus life, the city of
-    Innopolis), for rules, rights, deadlines, procedures, programmes, structure and news; chat: what students and staff wrote
+    teachers, procedures), the pages of the sites (news and events, olympiads, admission, courses, campus life, the city of
+    Innopolis) and catix's own guide (what catix, its Telegram bot and the InNoHassle browser extension do; connecting one's own
+    agent to catix through MCP), for rules, rights, deadlines, procedures, programmes, structure, news and catix itself; chat: what students and staff wrote
     in the university chats, each message with its date, `official` flag and `group`; moodle: the
     text of the asker's Moodle course files and course pages. Without `sources` all of them are searched. Results rank by
     relevance, not by date: read the dates. Matches are not exhaustive lists or counts: use read_chats for those."""
