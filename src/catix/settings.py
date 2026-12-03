@@ -130,7 +130,7 @@ class Settings(BaseSettings):
     # port reaches the container's own network, not its loopback (on 127.0.0.1 a request to it got an empty reply).
     api_host: str = "127.0.0.1"
     api_port: int = 8000
-    # The prefix the proxy serves the API under (e.g. /search/v0 for https://host/search/v0/users/my-calendar.ics),
+    # The prefix the proxy serves the API under (e.g. /catix/v0 for https://host/catix/v0/users/my-calendar.ics),
     # whether it strips the prefix or passes it on. Empty: the API is at the root of the domain.
     api_root_path: str = Field("", pattern=r"^(/\S*[^/])?$")
     # Origins that may call the API from a browser, as a regex.

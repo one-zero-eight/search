@@ -43,4 +43,4 @@ def test_connecting_catix_mcp_is_answered_from_the_guide(agent):
     invented npm package instead of searching the guide."""
     answer = ask(agent, "как подключить к моему агенту catix mcp?")
     assert "search" in answer.tool_names, answer.tool_names
-    assert "api.innohassle.ru/search/v0/mcp" in answer.body, answer.body
+    assert "api.innohassle.ru/catix/v0/mcp" in answer.body, answer.body

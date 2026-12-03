@@ -18,7 +18,7 @@ LINKS = {
     "catix": "https://innohassle.ru/search/ask",
     "telegram": "https://t.me/catlxbot",
     "browser-extension": "https://innohassle.ru/extension",
-    "mcp": "https://api.innohassle.ru/search/v0/mcp",
+    "mcp": "https://api.innohassle.ru/catix/v0/mcp",
 }
 FILE = re.compile(r"^(?P<topic>[a-z-]+)\.(?P<lang>ru|en)\.md$")
 TITLE = re.compile(r"^# (.+)$")

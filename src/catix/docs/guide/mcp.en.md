@@ -2,7 +2,7 @@
 
 ## What is the catix MCP server?
 
-An MCP server at https://api.innohassle.ru/search/v0/mcp (transport: Streamable HTTP). Your agent (Claude Code, Cursor, VS Code, your own code) gets the InNoHassle tools (schedules, rooms, music room, clubs, events, sport, When2Meet, your AI calendar) and catix tools.
+An MCP server at https://api.innohassle.ru/catix/v0/mcp (transport: Streamable HTTP). Your agent (Claude Code, Cursor, VS Code, your own code) gets the InNoHassle tools (schedules, rooms, music room, clubs, events, sport, When2Meet, your AI calendar) and catix tools.
 
 ## Which token do I need?
 
@@ -14,7 +14,7 @@ An MCP server at https://api.innohassle.ru/search/v0/mcp (transport: Streamable 
 ## How do I connect Claude Code?
 
 ```
-claude mcp add --transport http innohassle https://api.innohassle.ru/search/v0/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http innohassle https://api.innohassle.ru/catix/v0/mcp --header "Authorization: Bearer <token>"
 ```
 
 Add `--header "X-Sport-Token: <sport token>"` for sport.
@@ -22,7 +22,7 @@ Add `--header "X-Sport-Token: <sport token>"` for sport.
 ## How do I connect Cursor or another client with a JSON config?
 
 ```json
-{"mcpServers": {"innohassle": {"url": "https://api.innohassle.ru/search/v0/mcp",
+{"mcpServers": {"innohassle": {"url": "https://api.innohassle.ru/catix/v0/mcp",
   "headers": {"Authorization": "Bearer <token>", "X-Sport-Token": "<sport token, optional>"}}}}
 ```
 
@@ -32,12 +32,12 @@ Put the token in an environment variable and add the server to `~/.codex/config.
 
 ```toml
 [mcp_servers.catix]
-url = "https://api.innohassle.ru/search/v0/mcp"
+url = "https://api.innohassle.ru/catix/v0/mcp"
 bearer_token_env_var = "CATIX_TOKEN"                    # sent as Authorization: Bearer
 env_http_headers = { "X-Sport-Token" = "CATIX_SPORT_TOKEN" }  # optional, for sport
 ```
 
-Or from the command line: `codex mcp add catix --url https://api.innohassle.ru/search/v0/mcp --bearer-token-env-var CATIX_TOKEN`. Run `export CATIX_TOKEN=<token>` before starting Codex; `/mcp` in Codex lists the connected servers.
+Or from the command line: `codex mcp add catix --url https://api.innohassle.ru/catix/v0/mcp --bearer-token-env-var CATIX_TOKEN`. Run `export CATIX_TOKEN=<token>` before starting Codex; `/mcp` in Codex lists the connected servers.
 
 ## What should my agent know?
 

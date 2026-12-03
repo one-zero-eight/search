@@ -74,8 +74,8 @@ app = FastAPI(
     license_info={"name": "MIT License", "identifier": "MIT"},
     servers=[
         {"url": settings.api_root_path, "description": "Current"},
-        {"url": "https://api.innohassle.ru/search/v0", "description": "Production environment"},
-        {"url": "https://api.innohassle.ru/search/staging-v0", "description": "Staging environment"},
+        {"url": "https://api.innohassle.ru/catix/v0", "description": "Production environment"},
+        {"url": "https://api.innohassle.ru/catix/staging-v0", "description": "Staging environment"},
     ],
     root_path=settings.api_root_path,
     root_path_in_servers=False,

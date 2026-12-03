@@ -154,14 +154,14 @@ MCP-сервер не проверяет подтверждение пользо
 
 ### Публичный MCP
 
-`catix-api` отдаёт свой MCP по адресу `https://api.innohassle.ru/search/v0/mcp` (staging: `/search/staging-v0/mcp`), чтобы подключать Claude Code, Cursor, VS Code и другие клиенты. Каждый вызов требует `Authorization: Bearer <токен InNoHassle>`; токен берётся на https://innohassle.ru/account/token. `X-Sport-Token` необязателен и включает InNoHassle Sport. `X-Innohassle-Token` здесь не работает.
+`catix-api` отдаёт свой MCP по адресу `https://api.innohassle.ru/catix/v0/mcp` (staging: `/catix/staging-v0/mcp`), чтобы подключать Claude Code, Cursor, VS Code и другие клиенты. Каждый вызов требует `Authorization: Bearer <токен InNoHassle>`; токен берётся на https://innohassle.ru/account/token. `X-Sport-Token` необязателен и включает InNoHassle Sport. `X-Innohassle-Token` здесь не работает.
 
 Список инструментов — все инструменты InNoHassle напрямую (без поиска `search_tools`/`call_tool`) и девять инструментов Catix: `search`, `read_chats`, `read_wiki`, `get_academic_calendar`, `get_my_moodle`, `add_to_ai_calendar`, `update_ai_calendar`, `remove_from_ai_calendar`, `leave_feedback`. Чаты видны только из групп, которые сайт подтвердил для этого аккаунта. Результаты с `ref` приходят вместе с `sources` (название и URL по каждому `ref`).
 
 Вызовы ограничены по аккаунту через Redis: `PUBLIC_MCP_CALLS_PER_MINUTE` (по умолчанию 30); без Redis лимит не действует. Изменения (брони, запись, AI Calendar, отзыв) выполняются сразу, без подтверждения сервером, как принято в MCP: подтверждение — дело клиента (у изменяющих инструментов `destructiveHint: true`). Описания четырёх изменяющих инструментов catix в публичном режиме свои (`mcp_catix.py`): агентские обещают подтверждение сайта, которого здесь нет.
 
 ```
-claude mcp add --transport http innohassle https://api.innohassle.ru/search/v0/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http innohassle https://api.innohassle.ru/catix/v0/mcp --header "Authorization: Bearer <token>"
 ```
 
 Процессы (точки входа `pyproject.toml`):
