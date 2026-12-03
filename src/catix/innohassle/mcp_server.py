@@ -3,7 +3,7 @@
 import argparse
 import asyncio
 from collections.abc import Sequence
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
@@ -136,23 +136,30 @@ class _RequestBoundary(Middleware):
             telegram_id = claims.get("telegram_id") if type(claims.get("telegram_id")) is int else None
             email = claims["email"] if isinstance(claims.get("email"), str) else None
         if self.public:
-            calls = await asyncio.to_thread(cache.count, f"mcp-calls:{uid}", 60)
-            if calls is not None and calls > settings.public_mcp_calls_per_minute:
-                raise ToolError(f"Too many calls: at most {settings.public_mcp_calls_per_minute} a minute per account; try again in a minute.")
-        handle = _identity.set(_Identity(token, sport_token, uid, telegram_id, email))
-        try:
-            if not isinstance(arguments, dict):
-                return await self._invalid_call(declared, arguments)
+            from catix.agent import tracing  # the internal catix-mcp process never loads it
+
+            scope = tracing.question(f"mcp-{uid}", uid, name, name=f"mcp {name}", kind="TOOL")
+        else:
+            scope = nullcontext()
+        with scope:
+            if self.public:
+                calls = await asyncio.to_thread(cache.count, f"mcp-calls:{uid}", 60)
+                if calls is not None and calls > settings.public_mcp_calls_per_minute:
+                    raise ToolError(f"Too many calls: at most {settings.public_mcp_calls_per_minute} a minute per account; try again in a minute.")
+            handle = _identity.set(_Identity(token, sport_token, uid, telegram_id, email))
             try:
-                return await call_next(context)
-            except ValidationError as error:
-                # Only the SDK's tagged argument failure proves execution did not
-                # start. Body/output/dependency failures must never enter this path.
-                if not isinstance(error.__cause__, ModelValidationError):
-                    raise ToolError("The operation could not be completed.") from None
-                return await self._invalid_call(declared, arguments, error.__cause__)
-        finally:
-            _identity.reset(handle)
+                if not isinstance(arguments, dict):
+                    return await self._invalid_call(declared, arguments)
+                try:
+                    return await call_next(context)
+                except ValidationError as error:
+                    # Only the SDK's tagged argument failure proves execution did not
+                    # start. Body/output/dependency failures must never enter this path.
+                    if not isinstance(error.__cause__, ModelValidationError):
+                        raise ToolError("The operation could not be completed.") from None
+                    return await self._invalid_call(declared, arguments, error.__cause__)
+            finally:
+                _identity.reset(handle)
 
 
 def _compact_search_results(tools: Sequence[Tool]) -> list[dict[str, Any]]:

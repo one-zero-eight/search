@@ -90,6 +90,26 @@ def test_calls_are_limited_per_account(server, monkeypatch):
     assert found == ["x"]
 
 
+def test_a_signed_in_call_is_one_span_of_its_user(server, monkeypatch):
+    from contextlib import contextmanager
+
+    from catix.agent import tracing
+
+    spans = []
+
+    @contextmanager
+    def question(thread_id, user_id, text, name="question", kind="AGENT"):
+        spans.append((thread_id, user_id, text, name))
+        yield tracing.Question()
+
+    monkeypatch.setattr(tracing, "question", question)
+    monkeypatch.setattr(doc_store, "find_page", lambda name: None)
+    call(server, "read_wiki", {"page": "x"})
+    assert spans == [("mcp-alice", "alice", "read_wiki", "mcp read_wiki")]
+    call(server, "read_wiki", {"page": "x"}, token=None)
+    assert len(spans) == 1
+
+
 def test_ai_calendar_write_goes_to_the_callers_account(server, monkeypatch):
     captured = []
 
