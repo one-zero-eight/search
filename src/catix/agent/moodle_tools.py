@@ -1,5 +1,5 @@
 """The assistant's reads of the asker's Moodle data (moodle_sync.py, moodle_files.py): the text of course files and course pages
-(the `moodle` source of the search tool), `get_my_moodle` for deadlines, grades, announcements and courses. For a user signed in on
+(the `moodle` source of the search tool), `get_my_moodle` for deadlines, grades, announcements, exams and courses. For a user signed in on
 innohassle.ru with Moodle sync on in the InNoHassle browser extension, and for the members of a verified study group of a user who
 syncs: they read the materials and dates the course's owner shares, never grades or statuses."""
 
@@ -67,14 +67,15 @@ def render(hits: list, collector: Collector) -> dict:
 class GetMyMoodleArgs(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    what: Literal["deadlines", "grades", "announcements", "courses"] = Field(
-        description="deadlines: assignments, quizzes and other Moodle events due in the dates; grades; announcements posted in "
-        "the dates; courses: names, dates, completion"
+    what: Literal["deadlines", "grades", "announcements", "exams", "courses"] = Field(
+        description="exams: when and where a course's exam, midterm, test or retake is (date, time, room as the course wrote them, "
+        "from its Moodle pages and announcements): use it first for any question about an exam; deadlines: assignments, quizzes "
+        "and other Moodle events due in the dates; grades; announcements posted in the dates; courses: names, dates, completion"
     )
     course: str | None = Field(None, max_length=200, description="Words of the course's name, to read only its data")
     date_from: date | None = Field(
         None,
-        description="YYYY-MM-DD. deadlines: default today; announcements: default 30 days ago. Not used for grades and courses.",
+        description="YYYY-MM-DD. deadlines: default today; announcements: default 30 days ago. Not used for grades, exams and courses.",
     )
     date_to: date | None = Field(
         None, description="YYYY-MM-DD inclusive. deadlines: default date_from + 13 days; announcements: default today."
@@ -99,12 +100,13 @@ def local_day(moment: datetime | None) -> str | None:
 @tool(args_schema=GetMyMoodleArgs)
 def get_my_moodle(
     runtime: ToolRuntime,
-    what: Literal["deadlines", "grades", "announcements", "courses"],
+    what: Literal["deadlines", "grades", "announcements", "exams", "courses"],
     course: str | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
 ) -> dict:
-    """The asker's Moodle data as the InNoHassle browser extension last synced it: deadlines, grades, announcements, courses.
+    """The asker's Moodle data as the InNoHassle browser extension last synced it: deadlines, grades, announcements, exams (dates,
+    times and rooms of exams, midterms and tests from the course pages), courses.
     Also the courses a member of the asker's verified study group shares (`shared: true`): their dates and announcements, never
     anyone else's grades or status. For questions about course material use search with sources=["moodle"]."""
     innohassle_id, study_groups = asker(runtime)
@@ -141,6 +143,8 @@ def get_my_moodle(
             items = [{**i, "posted": local(i["posted"]), "text": i["text"][:TEXT_MAX]} for i in moodle_sync.announcements(found, since, until)]
     elif what == "grades":
         items = grades(innohassle_id, found)
+    elif what == "exams":
+        items = [{**i, "posted": local(i["posted"])} if i["kind"] == "announcement" else i for i in moodle_sync.exams(found, TEXT_MAX)]
     else:
         items = [{**i, "starts": local_day(i["starts"]), "ends": local_day(i["ends"])} for i in moodle_sync.courses(found)]
     result |= {"items": items[:MAX_ITEMS], "total": len(items), "truncated": len(items) > MAX_ITEMS}

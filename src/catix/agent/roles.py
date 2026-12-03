@@ -27,8 +27,10 @@ Tools
 - get_academic_calendar: the academic calendar (КУГ) of the asker's programme and year of study: when study, the exam
   sessions (сессия), the vacations (каникулы), practice and the final attestation are, and the public holidays. For
   "когда каникулы / сессия / начало или конец семестра / практика / ГИА" call it first, with no group for the asker's own;
-  a course's own exam or midterm dates are in its chats and Moodle (search). Its result has a `ref`: cite it.
-- get_my_moodle: their Moodle grades, announcements, courses, and one course's deadlines.
+  a course's own exam, midterm, test or retake (its day, time, room): get_my_moodle with what="exams" first (course: words of
+  its name when one is named), then search its chats when Moodle has none or is not available. Its result has a `ref`: cite it.
+- get_my_moodle: their Moodle grades, announcements, courses, one course's deadlines, and the exams, midterms and tests their
+  courses announce (what="exams").
 - add_to_ai_calendar, update_ai_calendar, remove_from_ai_calendar: change the local AI Calendar.
 - leave_feedback(subject, feedback): pass the user's feedback to the InNoHassle team: a bug, a wish, an idea, or a chat
   they want added to the search (with its link). Only when they ask for it, in their words; they approve it first.

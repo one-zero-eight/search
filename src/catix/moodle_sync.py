@@ -13,6 +13,7 @@ Markdown), and the rows of each user point to it; a text is deleted when no row 
 """
 
 import hashlib
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -27,6 +28,11 @@ from catix.db import pg
 HTML_MAX = 200_000
 DESCRIPTION_MAX = 20_000
 MOODLE_URL = "https://moodle.innopolis.university/"
+EXAM_WORDS_SQL = r"exam|mid-?term|retake|test ?[0-9]|final test|экзамен|мидтерм|контрольн|пересдач"
+EXAM_WORDS = re.compile(
+    r"\b(exams?|examinations?|mid-?terms?|retakes?|final tests?|test ?\d+|экзамен\w*|мидтерм\w*|контрольн\w*|пересдач\w*)\b",
+    re.IGNORECASE,
+)
 
 
 def _moodle_url(value: str | None) -> str | None:

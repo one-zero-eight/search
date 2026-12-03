@@ -247,6 +247,34 @@ def test_a_group_reads_shared_materials_but_not_grades_or_hidden_modules(client,
     assert client.get("/users/my-moodle/search", headers=B, params={"q": "gradient"}).json() == []
 
 
+def test_moodle_exams_come_from_course_pages_and_hide_unshared(client, monkeypatch):
+    monkeypatch.setattr(groups, "website_groups", lambda token: ["B24-SD-01"])
+    client.put("/users/my-moodle/overview", headers=A, json=overview())
+    title = "Week 15: Final exam (Thursday, December, 10)"
+    modules = [
+        {"module_id": 5, "name": "Examples", "module": "page", "html": "<p>Worked example</p>", "shareable": True},
+        {"module_id": 6, "name": "Midterm key", "module": "page", "html": "<p>Answers</p>", "shareable": False},
+        {"module_id": 8, "name": "Syllabus", "module": "page", "shareable": True,
+         "html": "<p>" + "Lorem ipsum dolor. " * 200 + "</p><p>Retake on December 21 in room 106</p>"},
+    ]
+    section = {"section_id": 7, "name": title, "summary_html": "<p><b>Time</b>: 14:30</p><p><b>Place</b>: 108 &amp; 107</p>",
+               "shareable": True, "modules": modules}
+    announcement = {"discussion_id": 3, "title": "Final exam rooms", "html": "<p>Rooms 108 and 107</p>", "posted_at": int(time.time())}
+    put = client.put("/users/my-moodle/courses/1/content", headers=A, json={"sections": [section], "announcements": [announcement]})
+    assert put.status_code == 200
+
+    items = moodle_tools.get_my_moodle.func(asking(U1), "exams")["items"]
+    assert [(i["kind"], i["title"]) for i in items] == [
+        ("section", title), ("module", "Midterm key"), ("module", "Syllabus"), ("announcement", "Final exam rooms")]
+    assert "14:30" in items[0]["text"]
+    assert "December 21" in items[2]["text"]
+    assert isinstance(items[3]["posted"], str)
+
+    shared = moodle_tools.get_my_moodle.func(asking(U2, ("B24-SD-01",)), "exams")["items"]
+    assert "Midterm key" not in [i["title"] for i in shared]
+    assert shared and all(i["shared"] is True for i in shared)
+
+
 def test_course_chat_links_are_recorded_once(client):
     link = "https://t.me/+catixMoodleTest" + "A" * 8
     content = {"sections": [{
