@@ -2,7 +2,7 @@
 
 ## Что такое MCP-сервер catix?
 
-MCP-сервер по адресу https://api.innohassle.ru/search/v0/mcp (транспорт Streamable HTTP). Ваш агент (Claude Code, Cursor, VS Code, свой код) получает инструменты InNoHassle (расписания, аудитории, музыкальная комната, клубы, события, спорт, When2Meet, ваш AI-календарь) и девять инструментов catix: `search`, `read_chats`, `read_wiki`, `get_academic_calendar`, `get_my_moodle`, `add_to_ai_calendar`, `update_ai_calendar`, `remove_from_ai_calendar`, `leave_feedback`.
+MCP-сервер по адресу https://api.innohassle.ru/search/v0/mcp (транспорт Streamable HTTP). Ваш агент (Claude Code, Cursor, VS Code, свой код) получает инструменты InNoHassle (расписания, аудитории, музыкальная комната, клубы, события, спорт, When2Meet, ваш AI-календарь) и инструменты catix.
 
 ## Какой токен нужен?
 

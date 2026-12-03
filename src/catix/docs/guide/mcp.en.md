@@ -2,7 +2,7 @@
 
 ## What is the catix MCP server?
 
-An MCP server at https://api.innohassle.ru/search/v0/mcp (transport: Streamable HTTP). Your agent (Claude Code, Cursor, VS Code, your own code) gets the InNoHassle tools (schedules, rooms, music room, clubs, events, sport, When2Meet, your AI calendar) and nine catix tools: `search`, `read_chats`, `read_wiki`, `get_academic_calendar`, `get_my_moodle`, `add_to_ai_calendar`, `update_ai_calendar`, `remove_from_ai_calendar`, `leave_feedback`.
+An MCP server at https://api.innohassle.ru/search/v0/mcp (transport: Streamable HTTP). Your agent (Claude Code, Cursor, VS Code, your own code) gets the InNoHassle tools (schedules, rooms, music room, clubs, events, sport, When2Meet, your AI calendar) and catix tools.
 
 ## Which token do I need?
 
