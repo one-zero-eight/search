@@ -9,6 +9,7 @@ in the pieces of the user's course files and texts and of those their study grou
 
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -16,10 +17,12 @@ import tempfile
 import uuid
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-from datetime import timedelta
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
+
+from psycopg.types.json import Jsonb
 
 from catix import moodle_sync
 from catix.db import pg
@@ -57,6 +60,7 @@ MAX_ATTEMPTS = 3
 EMBED_BATCH = 32
 TEXT_BATCH = 50
 AWAY_EXIT = 75  # moodle_file_reader: the OCR server did not answer
+OUTLINE_SUFFIXES = {".pdf", ".doc", ".docx", ".rtf", ".odt", ".ppt", ".pptx", ".odp", ".xls", ".xlsx", ".ods"}  # become a PDF
 
 
 class OcrAway(RuntimeError):
@@ -73,11 +77,12 @@ class Extracted:
     method: str
     pages: int
     skipped: str | None = None
+    outline: list[dict] = field(default_factory=list)
 
 
-def read_file(data: bytes, suffix: str) -> Extracted:
-    """The text of an uploaded file, read by moodle_file_reader.py in a subprocess without credentials (the bytes are
-    untrusted); it and its descendants (LibreOffice, the JVM, poppler) are killed when it ends."""
+def _run_reader(data: bytes, suffix: str, *extra: str) -> dict:
+    """Run moodle_file_reader.py in a subprocess without credentials (the bytes are untrusted) and return its JSON; it and its
+    descendants (LibreOffice, the JVM, poppler) are killed when it ends."""
     import json
 
     process = None
@@ -92,7 +97,7 @@ def read_file(data: bytes, suffix: str) -> Extracted:
                 env["OCR_ROUTE"] = str(settings.ocr_route)
             env["OCR_MODEL"] = settings.ocr_model
             process = subprocess.Popen(
-                [sys.executable, str(Path(__file__).with_name("moodle_file_reader.py")), suffix],
+                [sys.executable, str(Path(__file__).with_name("moodle_file_reader.py")), suffix, *extra],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=env, cwd=work, start_new_session=True,
             )
@@ -110,9 +115,48 @@ def read_file(data: bytes, suffix: str) -> Extracted:
         raise OcrAway
     if process.returncode:
         raise ReadFailed(f"reader exited with {process.returncode}")
-    result = json.loads(output)
+    return json.loads(output)
+
+
+def read_file(data: bytes, suffix: str) -> Extracted:
+    """The text and outline of an uploaded file, read by moodle_file_reader.py in a subprocess."""
+    result = _run_reader(data, suffix)
     pages = result["page_texts"]
-    return Extracted(None if pages is None else [(p, t) for p, t in pages], result["method"], result["pages"], result.get("skipped"))
+    return Extracted(
+        None if pages is None else [(p, t) for p, t in pages], result["method"], result["pages"], result.get("skipped"),
+        result.get("outline") or [],
+    )
+
+
+def read_outline(data: bytes, suffix: str) -> list[dict]:
+    """Only the outline (bookmarks) of an uploaded file, without reading its text."""
+    return _run_reader(data, suffix, "outline")["outline"]
+
+
+def fill_outlines() -> tuple[int, int]:
+    """Read the outline of the read files stored before outlines were kept (outline NULL), in the reader's sandbox and
+    without reading their text again: (filled, failed). A file that fails stays NULL and is tried again next time."""
+    with pg.connection() as conn:
+        conn.execute(
+            "UPDATE moodle_blobs SET outline = '[]' WHERE outline IS NULL AND status = 'done' AND NOT (suffix = ANY(%s))",
+            (sorted(OUTLINE_SUFFIXES),),
+        )
+        todo = pg.column(conn, "SELECT sha256 FROM moodle_blobs WHERE outline IS NULL AND status = 'done' ORDER BY uploaded_at")
+    filled = failed = 0
+    for sha in todo:
+        with pg.connection() as conn:
+            row = conn.execute("SELECT suffix, data FROM moodle_blobs WHERE sha256 = %s AND outline IS NULL", (sha,)).fetchone()
+        if row is None:
+            continue
+        try:
+            outline = read_outline(bytes(row["data"]), row["suffix"])
+        except (ReadFailed, OcrAway):
+            failed += 1
+            continue
+        with pg.connection() as conn:
+            conn.execute("UPDATE moodle_blobs SET outline = %s WHERE sha256 = %s AND outline IS NULL", (Jsonb(outline), sha))
+        filled += 1
+    return filled, failed
 
 
 # ---- storage
@@ -137,17 +181,171 @@ def put_blob(innohassle_id: str, sha256: str, data: bytes) -> Literal["ok", "not
         return "ok"
 
 
-def get_blob(innohassle_id: str, sha256: str) -> tuple[str, str, bytes] | None:
-    """(filename, suffix, bytes) of a file the user lists."""
+def get_blob(innohassle_id: str, sha256: str, study_groups: Sequence[str] = ()) -> tuple[str, str, bytes] | None:
+    """(filename, suffix, bytes) of a file the user lists, or one of a shareable module of a course their study group shares."""
+    listed = files(moodle_sync.scopes(innohassle_id, study_groups), sha256=sha256)
+    if not listed or listed[0].sha256 is None:
+        return None
     with pg.connection() as conn:
-        row = conn.execute(
-            """SELECT f.filename, b.suffix, b.data FROM moodle_blobs b
-               JOIN LATERAL (SELECT filename FROM moodle_files WHERE innohassle_id = %s AND sha256 = b.sha256
-                             ORDER BY course_id, module_id, position LIMIT 1) f ON true
-               WHERE b.sha256 = %s""",
-            (innohassle_id, sha256),
-        ).fetchone()
-    return (row["filename"], row["suffix"], bytes(row["data"])) if row else None
+        row = conn.execute("SELECT suffix, data FROM moodle_blobs WHERE sha256 = %s", (listed[0].sha256,)).fetchone()
+    return (listed[0].filename, row["suffix"], bytes(row["data"])) if row else None
+
+
+# ---- the asker's files
+
+@dataclass
+class MoodleFile:
+    sha256: str | None  # none: not offered (type or size): only its Moodle link
+    filename: str
+    course: str
+    path: str  # Course › Section › Module › filename
+    url: str
+    size_bytes: int | None
+    modified_at: datetime | None
+    status: str  # moodle_sync.TEXT_STATUS values: not_offered, not_uploaded, queued, read, skipped, failed
+    pages: int | None  # of the PDF (moodle_blobs.pages)
+    note: str | None
+    outline: list[dict] | None
+    shared: bool
+
+    @property
+    def stored(self) -> bool:
+        """The server has its bytes: the site can download it."""
+        return self.status not in ("not_offered", "not_uploaded")
+
+
+_FILES = moodle_sync.SCOPE_CTE + """
+    SELECT * FROM (
+        SELECT DISTINCT ON (coalesce(f.sha256, f.url)) s.own, mc.fullname AS course, sec.position AS sec_pos, m.position AS mod_pos,
+               f.position AS file_pos, sec.name AS section, m.name AS module, f.filename, f.url, f.sha256, f.size_bytes,
+               f.modified_at, b.status AS blob_status, b.pages, b.note, b.outline
+        FROM s JOIN moodle_files f USING (innohassle_id, course_id)
+        JOIN moodle_modules m USING (innohassle_id, course_id, module_id)
+        JOIN moodle_sections sec ON sec.innohassle_id = s.innohassle_id AND sec.course_id = s.course_id AND sec.section_id = m.section_id
+        JOIN moodle_courses mc ON mc.innohassle_id = s.innohassle_id AND mc.course_id = s.course_id
+        LEFT JOIN moodle_blobs b ON b.sha256 = f.sha256
+        WHERE (s.own OR m.shareable){filters}
+        ORDER BY coalesce(f.sha256, f.url), s.own DESC, s.course_id, f.module_id, f.position
+    ) d ORDER BY d.course, d.sec_pos, d.mod_pos, d.file_pos"""
+
+
+def files(found: list[moodle_sync.Scope], *, words: str | None = None, sha256: str | None = None) -> list[MoodleFile]:
+    """The files of the scopes (a non-own scope: only files of a shareable module, as in search), once per distinct file, in
+    course order. `words`: each must be in the file's name or its module's or section's; `sha256`: a hex prefix."""
+    if not found:
+        return []
+    args: dict = moodle_sync.scope_arrays(found)
+    filters = ""
+    for i, word in enumerate(re.findall(r"\w+", words or "")[:8]):
+        escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        args[f"w{i}"] = f"%{escaped}%"
+        filters += f" AND concat_ws(' ', f.filename, m.name, sec.name) ILIKE %(w{i})s"
+    if sha256:
+        args["sha"] = sha256 + "%"
+        filters += " AND f.sha256 LIKE %(sha)s"
+    with pg.connection() as conn:
+        rows = conn.execute(_FILES.format(filters=filters), args).fetchall()
+    return [
+        MoodleFile(
+            r["sha256"], r["filename"], r["course"], " › ".join(p for p in (r["course"], r["section"], r["module"], r["filename"]) if p),
+            r["url"], r["size_bytes"], r["modified_at"],
+            moodle_sync.TEXT_STATUS["not_offered" if r["sha256"] is None else r["blob_status"]],
+            r["pages"], r["note"], r["outline"], not r["own"],
+        )
+        for r in rows
+    ]
+
+
+def file_pages(sha256: str) -> tuple[list[tuple[int, str]], bool]:
+    """The text of a read file as (page, text) in page order, and whether it has real pages (.txt/.md pieces are numbered
+    from 1). The caller has checked access."""
+    with pg.connection() as conn:
+        rows = conn.execute("SELECT seq, page, text FROM moodle_blob_chunks WHERE sha256 = %s ORDER BY seq", (sha256,)).fetchall()
+    paged = all(r["page"] is not None for r in rows)
+    pages: list[tuple[int, str]] = []
+    for r in rows:
+        number = r["page"] if r["page"] is not None else r["seq"] + 1
+        if pages and pages[-1][0] == number:
+            pages[-1] = (number, pages[-1][1] + "\n\n" + r["text"])
+        else:
+            pages.append((number, r["text"]))
+    return pages, paged and bool(rows)
+
+
+def heads(shas: list[str]) -> dict[str, list[tuple[int, str]]]:
+    """The start of each page's text of the files, for page titles."""
+    if not shas:
+        return {}
+    found: dict[str, list[tuple[int, str]]] = {}
+    with pg.connection() as conn:
+        rows = conn.execute(
+            """SELECT DISTINCT ON (sha256, page) sha256, page, left(text, 300) AS head FROM moodle_blob_chunks
+               WHERE sha256 = ANY(%s::text[]) AND page IS NOT NULL ORDER BY sha256, page, seq""",
+            (shas,),
+        ).fetchall()
+    for r in rows:
+        found.setdefault(r["sha256"], []).append((r["page"], r["head"]))
+    return found
+
+
+GENERIC_TITLE = re.compile(r"^(?:слайд|slide|страница|page)\s*\d+$|^p\d+(?:\.pdf)?$", re.IGNORECASE)
+SLIDE_PREFIX = re.compile(r"^(?:слайд|slide)\s*\d+\s*[:.\-–]\s*", re.IGNORECASE)
+COUNTER = re.compile(r"^\d+(?:\s*/\s*\d+)?$")  # "3/34": a slide with only its number as text
+CONTENTS_MAX = 40
+CONTENTS_LEVELS = 2  # outline levels 0 and 1
+TITLE_CHARS = 80
+
+
+def _first_line(head: str) -> str | None:
+    for line in head.splitlines():
+        line = " ".join(line.split())
+        if line and not COUNTER.match(line):
+            return line[:TITLE_CHARS]
+    return None
+
+
+def _merged(marks: list[tuple[int, int, str]]) -> list[tuple[int, int, str]]:
+    out: list[tuple[int, int, str]] = []
+    for mark in marks:
+        if out and out[-1][1] == mark[1] and out[-1][2].casefold() == mark[2].casefold():
+            continue
+        out.append(mark)
+    return out
+
+
+def contents_of(outline: list[dict] | None, heads: list[tuple[int, str]], last_page: int) -> dict:
+    """The table of contents of a paged file: its outline cleaned of generic entries ("Слайд 5", "p0445") and "Slide N:"
+    prefixes, else the titles of its pages (the first line of each). {} when neither gives two entries.
+    {"contents": [{"title", "pages", "level"?}], "contents_from": "outline" | "page titles", "contents_cut"?: True}"""
+    marks: list[tuple[int, int, str]] = []
+    for entry in outline or []:
+        level, page = entry.get("level", 0), entry.get("page", 0)
+        if level >= CONTENTS_LEVELS or not 1 <= page <= last_page:
+            continue
+        title = SLIDE_PREFIX.sub("", " ".join(str(entry.get("title", "")).split()))[:TITLE_CHARS]
+        if title and not GENERIC_TITLE.match(title):
+            marks.append((page, level, title))
+    marks = _merged(sorted(marks, key=lambda m: m[0]))
+    source = "outline"
+    if len(marks) < 2:
+        marks = _merged([(p, 0, t) for p, h in sorted(heads) if (t := _first_line(h))])
+        source = "page titles"
+        if len(marks) < 2:
+            return {}
+    if len(marks) > CONTENTS_MAX:
+        marks = [m for m in marks if m[1] == 0]
+    entries = []
+    for i, (start, level, title) in enumerate(marks):
+        following = next((m[0] for m in marks[i + 1:] if m[1] <= level), None)
+        end = last_page if following is None else max(start, following - 1)
+        entry = {"title": title, "pages": str(start) if start == end else f"{start}–{end}"}
+        if level == 1:
+            entry["level"] = 1
+        entries.append(entry)
+    result: dict = {"contents": entries[:CONTENTS_MAX], "contents_from": source}
+    if len(entries) > CONTENTS_MAX:
+        result["contents_cut"] = True
+    return result
 
 
 def claim() -> dict | None:
@@ -179,9 +377,9 @@ def finish(job: dict, found: Extracted) -> bool:
         status = "skipped" if found.skipped else "done"
         note = found.skipped or ("no text" if blank else None)
         updated = conn.execute(
-            """UPDATE moodle_blobs SET status = %s, method = %s, pages = %s, note = %s, extracted_at = now(), token = NULL, lease_until = NULL
+            """UPDATE moodle_blobs SET status = %s, method = %s, pages = %s, note = %s, outline = %s, extracted_at = now(), token = NULL, lease_until = NULL
                WHERE sha256 = %s AND token = %s RETURNING 1""",
-            (status, found.method or None, found.pages, note, job["sha256"], job["token"]),
+            (status, found.method or None, found.pages, note, Jsonb(found.outline), job["sha256"], job["token"]),
         ).fetchone()
         if updated is None:
             return False

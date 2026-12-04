@@ -1,7 +1,8 @@
 """Isolated reader of a course file a user uploaded (moodle_files.read_file runs it). Only the parent chooses its arguments.
 
 argv[1] is the file's suffix, stdin its bytes; stdout is one JSON object {"page_texts", "method", "pages", "skipped"}, where
-page_texts is a list of [page or null, text] (a PDF page or slide each; null: not paged) or null. Exit 75:
+page_texts is a list of [page or null, text] (a PDF page or slide each; null: not paged) or null, and "outline" is the PDF's
+bookmarks [{"level", "title", "page"}]. argv[2] may be `outline`: then stdout is only {"outline"} (no text is read). Exit 75:
 no OCR engine is available (retry later); any other failure exits 1 without saying anything about the file."""
 
 import io
@@ -15,6 +16,7 @@ MAX_PIXELS = 40_000_000
 AWAY = 75
 IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
 OFFICE = {".doc", ".docx", ".rtf", ".odt", ".ppt", ".pptx", ".odp", ".xls", ".xlsx", ".ods"}
+MAX_OUTLINE = 500
 
 
 def _image(data: bytes, suffix: str):
@@ -59,27 +61,58 @@ def _ocr_image(data: bytes, suffix: str) -> dict:
     return {"page_texts": [[1, tesseract.text_of_pages([text])]], "method": tesseract.METHOD, "pages": 1}
 
 
+def _outline(pdf: Path) -> list[dict]:
+    """The PDF's bookmarks: [{"level", "title", "page"}] (page 1-based), in order; [] when it has none."""
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(str(pdf))
+    try:
+        found = []
+        for item in doc.get_toc(max_depth=3):
+            dest = item.get_dest()
+            index = dest.get_index() if dest is not None else None
+            title = " ".join(item.get_title().split())
+            if index is None or not title:
+                continue
+            found.append({"level": item.level, "title": title[:200], "page": index + 1})
+            if len(found) >= MAX_OUTLINE:
+                break
+        return found
+    finally:
+        doc.close()
+
+
+def _safe_outline(pdf: Path) -> list[dict]:
+    try:
+        return _outline(pdf)
+    except Exception:  # noqa: BLE001 - a broken outline must not cost the text
+        return []
+
+
 def _pdf(pdf: Path) -> dict:
     from catix.docs.sources import opendataloader, regulations
 
+    outline = _safe_outline(pdf)
     pages = regulations.pages_of(pdf)
     if pages > regulations.MAX_PAGES:
-        return {"page_texts": None, "method": "", "pages": pages, "skipped": f"more than {regulations.MAX_PAGES} pages"}
+        return {"page_texts": None, "method": "", "pages": pages, "skipped": f"more than {regulations.MAX_PAGES} pages", "outline": outline}
     layer = regulations.layer_text(pdf, marked=True)
     if layer is not None:
-        return {"page_texts": opendataloader.split_pages(layer[0]), "method": layer[1], "pages": pages}
+        return {"page_texts": opendataloader.split_pages(layer[0]), "method": layer[1], "pages": pages, "outline": outline}
     if pages > regulations.MAX_OCR_PAGES:
-        return {"page_texts": None, "method": "", "pages": pages, "skipped": "scan too long for OCR"}
+        return {"page_texts": None, "method": "", "pages": pages, "skipped": "scan too long for OCR", "outline": outline}
     try:
         text, method = regulations.ocr_text(pdf, marked=True)
     except regulations.NotRead as e:
         if e.away:
             sys.exit(AWAY)
         raise
-    return {"page_texts": opendataloader.split_pages(text), "method": method, "pages": pages}
+    return {"page_texts": opendataloader.split_pages(text), "method": method, "pages": pages, "outline": outline}
 
 
-def read(data: bytes, suffix: str) -> dict:
+def read(data: bytes, suffix: str, outline_only: bool = False) -> dict:
+    if outline_only and suffix != ".pdf" and suffix not in OFFICE:
+        return {"outline": []}
     if suffix in (".txt", ".md"):
         return _plain(data)
     if suffix in IMAGE_FORMATS:
@@ -94,6 +127,8 @@ def read(data: bytes, suffix: str) -> dict:
         path = regulations.to_pdf(path)
         if not path.exists():
             raise ValueError("conversion")
+    if outline_only:
+        return {"outline": _outline(path)}
     return _pdf(path)
 
 
@@ -108,7 +143,7 @@ def main() -> None:
         raise ValueError("size")
     # Imported modules may print (tracing banner): only the result goes to the real stdout.
     out, sys.stdout = sys.stdout, sys.stderr
-    out.write(json.dumps(read(data, sys.argv[1])))
+    out.write(json.dumps(read(data, sys.argv[1], outline_only=len(sys.argv) > 2 and sys.argv[2] == "outline")))
 
 
 if __name__ == "__main__":

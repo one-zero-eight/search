@@ -21,6 +21,8 @@ TOOL_PHASE: dict[str, Phase] = {
     "read_web_page": "reading",
     "call_api_tool": "working",
     "get_my_moodle": "working",
+    "find_moodle_files": "searching",
+    "read_moodle_file": "reading",
     "add_to_ai_calendar": "preparing_action",
     "update_ai_calendar": "preparing_action",
     "remove_from_ai_calendar": "preparing_action",

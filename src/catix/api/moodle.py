@@ -6,7 +6,7 @@
     GET    /users/my-moodle                           what the extension sent, without the course texts
     GET    /users/my-moodle/courses/{id}              the texts of one course
     PUT    /users/my-moodle/files/{sha256}            the bytes of a listed course file (PDF, Office, text, image; up to 100 MiB)
-    GET    /users/my-moodle/files/{sha256}            the original of one of the user's files
+    GET    /users/my-moodle/files/{sha256}            the original of one of the user's files or of those their study group shares
     GET    /users/my-moodle/search?q=                 pieces of the user's course files and course pages, and of those their study group shares
     DELETE /users/my-moodle                           forget everything (the extension does this when sync is turned off)
 
@@ -137,11 +137,13 @@ async def put_file(request: Request, user: VerifiedDep, sha256: str = Path(patte
 @router.get(
     "/files/{sha256}",
     response_class=Response,
-    responses={200: {"description": "The file as uploaded", **BINARY}, **UNAUTHORIZED, 404: {"description": "Not a file of the user"}},
+    responses={200: {"description": "The file as uploaded", **BINARY}, **UNAUTHORIZED, 404: {"description": "Not a file of the user or of their study group"}},
 )
 def get_file(user: VerifiedDep, sha256: str = Path(pattern=SHA256)) -> Response:
     """The original bytes of one of the user's course files (shown in the browser for PDF, images and text)."""
-    found = moodle_files.get_blob(user.innohassle_id, sha256)
+    found = moodle_files.get_blob(
+        user.innohassle_id, sha256, groups.website_groups(user.token.get_secret_value() if user.token else None)
+    )
     if found is None:
         raise HTTPException(404, "No such file in your Moodle data")
     filename, suffix, data = found

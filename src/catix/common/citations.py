@@ -47,6 +47,11 @@ def images_in(text: str, limit: int = MAX_CHUNK_IMAGES) -> list[dict]:
     return found
 
 
+class MoodleFileLink(BaseModel):
+    sha256: str
+    filename: str
+
+
 class AnswerSource(BaseModel):
     number: int
     title: str
@@ -61,6 +66,7 @@ class AnswerSource(BaseModel):
     author_url: str | None = None
     text: str | None = None  # the cited chat message (kind `chat`), for its preview on the site
     images: list[SourceImage] = Field(default_factory=list)  # pictures of the cited pieces of a site page, for the site's source list
+    file: MoodleFileLink | None = None  # a Moodle course file (kind moodle) the site downloads from GET /users/my-moodle/files/{sha256}
     official: bool = False
 
 

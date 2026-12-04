@@ -671,6 +671,7 @@ CREATE TABLE IF NOT EXISTS moodle_blobs (
     uploaded_at  timestamptz NOT NULL DEFAULT now(),
     extracted_at timestamptz
 );
+ALTER TABLE moodle_blobs ADD COLUMN IF NOT EXISTS outline jsonb;  -- the PDF's bookmarks [{level, title, page}] (moodle_file_reader._outline); [] none; NULL: not read yet (catix-db moodle-outlines)
 CREATE INDEX IF NOT EXISTS moodle_blobs_queue_idx ON moodle_blobs (available_at) WHERE status IN ('pending', 'claimed');
 -- Pieces of a file (sha256) or of a course text (text_sha256).
 CREATE TABLE IF NOT EXISTS moodle_blob_chunks (

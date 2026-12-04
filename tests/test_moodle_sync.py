@@ -329,3 +329,66 @@ def test_proposals_merge_finders_and_a_hidden_link_stays_hidden(client, monkeypa
     finally:
         with pg.connection() as conn:
             conn.execute("DELETE FROM moodle_accounts WHERE innohassle_id IN (%s, %s)", (U1, U2))
+
+
+def rt(user, groups=()):
+    return SimpleNamespace(state={"messages": [], "sources": {}}, config={"configurable": {"thread_id": "t"}}, tool_call_id="x",
+                           context=SimpleNamespace(innohassle_id=user, verified_study_groups=groups))
+
+
+def payload(cmd):
+    return json.loads(cmd.update["messages"][0].content)
+
+
+def test_the_agent_finds_reads_and_sends_a_course_file(client, keyword_only):
+    from catix.agent import sources
+
+    data = b"Eigenvalues of a symmetric matrix are real.\n"
+    sha = hashlib.sha256(data).hexdigest()
+    client.put("/users/my-moodle/overview", headers=A, json=overview())
+    content = page_content(files=[{"filename": "Lecture 5 eigenvalues.txt", "url": FILE_URL, "sha256": sha}])
+    client.put("/users/my-moodle/courses/1/content", headers=A, json=content)
+    assert put_file(client, A, sha, data).status_code == 204
+    read_all()
+
+    found = payload(moodle_tools.find_moodle_files.func(runtime=rt(U1), name="lecture"))
+    [item] = found["files"]
+    assert (item["text"], item["file"]) == ("read", sha[:12])
+    assert item["path"].startswith("Course one › Week 1") and "contents" not in item
+    assert payload(moodle_tools.find_moodle_files.func(runtime=rt(U1), name="nothing-like-it"))["total"] == 0
+
+    cmd = moodle_tools.read_moodle_file.func(runtime=rt(U1), file=sha[:12])
+    read = payload(cmd)
+    assert "symmetric" in read["text"] and read["read"] == [1, 1]
+    cited = sources.cite(f"Файл [{read['ref']}].", cmd.update["sources"]).sources[0]
+    assert (cited.file.sha256, cited.file.filename) == (sha, "Lecture 5 eigenvalues.txt")
+    assert payload(moodle_tools.read_moodle_file.func(runtime=rt(U2), file=sha[:12]))["error"].startswith("No such file")
+    with pg.connection() as conn:
+        assert pg.scalar(conn, "SELECT outline FROM moodle_blobs WHERE sha256 = %s", (sha,)) == []
+
+
+def test_a_group_downloads_and_reads_shared_files_but_not_hidden_ones(client, keyword_only, monkeypatch):
+    monkeypatch.setattr(groups, "website_groups", lambda token: ["B24-SD-01"])
+    shared, hidden = b"Shared lecture notes.\n", b"Hidden answers key.\n"
+    sha_a, sha_b = hashlib.sha256(shared).hexdigest(), hashlib.sha256(hidden).hexdigest()
+    client.put("/users/my-moodle/overview", headers=A, json=overview())
+    modules = [
+        {"module_id": 5, "name": "Notes", "module": "resource", "shareable": True,
+         "files": [{"filename": "shared.txt", "url": FILE_URL + "?a", "sha256": sha_a}]},
+        {"module_id": 6, "name": "Key", "module": "resource", "shareable": False,
+         "files": [{"filename": "key.txt", "url": FILE_URL + "?b", "sha256": sha_b}]},
+    ]
+    client.put("/users/my-moodle/courses/1/content", headers=A,
+               json={"sections": [{"section_id": 7, "name": "Week 1", "shareable": True, "modules": modules}]})
+    assert put_file(client, A, sha_a, shared).status_code == 204
+    assert put_file(client, A, sha_b, hidden).status_code == 204
+    read_all()
+
+    got = client.get(f"/users/my-moodle/files/{sha_a}", headers=B)
+    assert (got.status_code, got.content) == (200, shared)
+    assert client.get(f"/users/my-moodle/files/{sha_b}", headers=B).status_code == 404
+
+    cmd = moodle_tools.find_moodle_files.func(runtime=rt(U2, ("B24-SD-01",)))
+    [item] = payload(cmd)["files"]
+    assert (item["name"], item["shared"]) == ("shared.txt", True)
+    assert U1 not in cmd.update["messages"][0].content

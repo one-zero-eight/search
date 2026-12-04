@@ -374,7 +374,7 @@ class MoodleContentResult(BaseModel):
     files_missing: list[str] = Field(description="sha256 of the listed files the server does not have: upload them")
 
 
-_TEXT_STATUS = {
+TEXT_STATUS = {
     "not_offered": "not_offered",
     None: "not_uploaded",
     "pending": "queued",
@@ -694,7 +694,7 @@ def course_content(innohassle_id: str, course_id: int) -> MoodleCourseContentOut
             "WHERE f.innohassle_id = %s AND f.course_id = %s ORDER BY f.module_id, f.position",
             key,
         ):
-            status = _TEXT_STATUS["not_offered" if r["sha256"] is None else r["blob_status"]]
+            status = TEXT_STATUS["not_offered" if r["sha256"] is None else r["blob_status"]]
             files.setdefault(r["module_id"], []).append(MoodleFileOut(**r, text_status=status))
         modules: dict[int, list[MoodleModuleOut]] = {}
         for r in _all(

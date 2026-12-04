@@ -7,6 +7,7 @@
     catix-db prune-noise [yes]      # list the stored messages ingest/noise.py would not store now (yes = delete them)
     catix-db official [N [on|off]]  # list the chats / mark chat number N official (or not): only those may be called official
     catix-db dedupe [yes]           # per chat keep only the newest of messages with the same text (yes = delete the rest)
+    catix-db moodle-outlines        # read the outline (bookmarks) of the stored Moodle files read before outlines were kept
 """
 
 import argparse
@@ -189,7 +190,7 @@ def migrate_chat(args: list[str]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(prog="catix-db", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("command", choices=["init", "migrate", "status", "migrate-chat", "prune-noise", "dedupe", "official"])
+    parser.add_argument("command", choices=["init", "migrate", "status", "migrate-chat", "prune-noise", "dedupe", "official", "moodle-outlines"])
     parser.add_argument("args", nargs="*", help="OLD_ID NEW_ID, for migrate-chat; `yes` for prune-noise and dedupe")
     parsed = parser.parse_args()
     try:
@@ -203,6 +204,11 @@ def main() -> None:
             from catix import official
 
             print(official.command(" ".join(parsed.args)))
+        elif parsed.command == "moodle-outlines":
+            from catix import moodle_files
+
+            filled, failed = moodle_files.fill_outlines()
+            print(f"outlines read: {filled}, failed: {failed}")
         else:
             {"init": init, "migrate": migrate, "status": status}[parsed.command]()
     finally:

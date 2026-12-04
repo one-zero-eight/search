@@ -96,6 +96,8 @@ read_chats = _expose(tools.read_chats)
 read_wiki = _expose(tools.read_wiki)
 get_academic_calendar = _expose(tools.get_academic_calendar, prepare=_named_group)
 get_my_moodle = _expose(moodle_tools.get_my_moodle)
+find_moodle_files = _expose(moodle_tools.find_moodle_files)
+read_moodle_file = _expose(moodle_tools.read_moodle_file)
 CONFIRM = "Acts at once, without any confirmation by the server: show the user exactly what will be done and get their yes first."
 add_to_ai_calendar = _expose(calendar_tools.add_to_ai_calendar, write=True, description=(
     "Add one personal event to the user's AI Calendar, not a booking or enrollment. If no end is known, leave end_time unset; "
