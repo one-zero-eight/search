@@ -15,7 +15,25 @@ from catix.db import store
 from catix.innohassle import mcp_server
 from catix.settings import settings
 
-CLAIMS = {"alice-token": {"uid": "alice", "email": "alice@innopolis.university"}}
+CLAIMS = {
+    "alice-token": {"uid": "alice", "email": "alice@innopolis.university"},
+    "oauth-token": {"uid": "alice", "email": "alice@innopolis.university", "client_id": "c1", "scope": "me sport", "exp": 4102444800},
+}
+METADATA = "https://api.innohassle.ru/catix/v0/.well-known/oauth-protected-resource/mcp"
+INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+    "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+
+
+def raw_post(app, headers=None):
+    import httpx2
+    from fastmcp.utilities.asgi_transport import StreamingASGITransport
+
+    async def run():
+        async with httpx2.AsyncClient(transport=StreamingASGITransport(app)) as client:
+            return await client.post("http://testserver/mcp", json=INITIALIZE, headers={
+                "Accept": "application/json, text/event-stream", **(headers or {})})
+    return asyncio.run(run())
+
 
 
 @pytest.fixture
@@ -67,9 +85,12 @@ def test_bearer_is_required_and_chat_search_is_scoped_to_the_account(server, mon
     monkeypatch.setattr(store, "message_sources", lambda ids: {5: source})
     arguments = {"queries": ["экзамен"], "sources": ["chat"]}
 
-    for token, headers in ((None, None), (None, {"X-Innohassle-Token": "alice-token"})):
-        refused = call(server, "search", arguments, token=token, headers=headers)
-        assert refused.is_error and "Authorization: Bearer" in refused.content[0].text
+    for headers in (None, {"X-Innohassle-Token": "alice-token"}):
+        refused = raw_post(server, headers)
+        assert refused.status_code == 401
+        assert f'resource_metadata="{METADATA}"' in refused.headers["www-authenticate"]
+    bad = raw_post(server, {"Authorization": "Bearer bad"})
+    assert bad.status_code == 401 and 'error="invalid_token"' in bad.headers["www-authenticate"]
     assert seen == []
 
     result = call(server, "search", arguments).structured_content
@@ -106,8 +127,6 @@ def test_a_signed_in_call_is_one_span_of_its_user(server, monkeypatch):
     monkeypatch.setattr(doc_store, "find_page", lambda name: None)
     call(server, "read_wiki", {"page": "x"})
     assert spans == [("mcp-alice", "alice", "read_wiki", "mcp read_wiki")]
-    call(server, "read_wiki", {"page": "x"}, token=None)
-    assert len(spans) == 1
 
 
 def test_ai_calendar_write_goes_to_the_callers_account(server, monkeypatch):
@@ -137,3 +156,35 @@ def test_academic_calendar_of_a_named_group(server, monkeypatch):
     result = call(server, "get_academic_calendar", {"group": "B25-CSE-01"})
     assert not result.is_error
     assert asked == [["B25-CSE-01"]]
+
+
+def test_protected_resource_metadata_is_public(server):
+    import httpx2
+    from fastmcp.utilities.asgi_transport import StreamingASGITransport
+
+    async def run():
+        async with httpx2.AsyncClient(transport=StreamingASGITransport(server)) as client:
+            return await client.get("http://testserver/.well-known/oauth-protected-resource/mcp")
+    response = asyncio.run(run())
+    assert response.status_code == 200
+    body = response.json()
+    assert body["resource"] == "https://api.innohassle.ru/catix/v0/mcp"
+    assert body["authorization_servers"] == ["https://api.innohassle.ru/accounts/v0"]
+
+
+def test_an_oauth_sign_in_gets_its_sport_token_from_accounts(server, monkeypatch):
+    """Regression: with OAuth the user has no X-Sport-Token; the server exchanges the access token at Accounts."""
+    from catix.innohassle import sport
+
+    exchanged, used = [], []
+    monkeypatch.setattr(mcp_server.token_verifier, "oauth_sport_token",
+                        lambda token, expires_at: exchanged.append((token, expires_at)) or "sport-from-accounts")
+    monkeypatch.setattr(sport, "me", lambda token: used.append(token) or {})
+
+    call(server, "sport_get_my_sport", {}, token="oauth-token")
+    assert exchanged == [("oauth-token", 4102444800.0)]
+    assert used and set(used) == {"sport-from-accounts"}
+
+    exchanged.clear()
+    call(server, "sport_get_my_sport", {}, token="alice-token")
+    assert exchanged == []

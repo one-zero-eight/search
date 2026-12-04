@@ -69,6 +69,9 @@ class Settings(BaseSettings):
     log_format: Literal["console", "json"] = "console"
 
     innohassle_api: HttpUrl = HttpUrl("https://api.innohassle.ru")
+    # OAuth issuer of InNoHassle Accounts (its token endpoint and JWKS live under it). Empty: <innohassle_api>/accounts/v0.
+    # Locally set it to the Accounts you run, e.g. ACCOUNTS_ISSUER=http://127.0.0.1:8002.
+    accounts_issuer: str = ""
     # Optional complete API roots replacing /events/v1 and /clubs/v0, not the gateway or Accounts/JWKS.
     innohassle_events_api: HttpUrl | None = None
     innohassle_clubs_api: HttpUrl | None = None
@@ -133,6 +136,8 @@ class Settings(BaseSettings):
     # The prefix the proxy serves the API under (e.g. /catix/v0 for https://host/catix/v0/users/my-calendar.ics),
     # whether it strips the prefix or passes it on. Empty: the API is at the root of the domain.
     api_root_path: str = Field("", pattern=r"^(/\S*[^/])?$")
+    # Public URL of catix-api behind the proxy: the MCP resource is <this>/mcp, its OAuth metadata <this>/.well-known/oauth-protected-resource/mcp.
+    public_api_url: HttpUrl = HttpUrl("https://api.innohassle.ru/catix/v0")
     # Origins that may call the API from a browser, as a regex.
     api_cors_allow_origin_regex: str = ".*"
     # Tool calls one InNoHassle account may make to the public MCP server (/mcp of catix-api) a minute; more are refused.
