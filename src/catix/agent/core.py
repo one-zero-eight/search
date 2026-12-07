@@ -34,7 +34,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from typing_extensions import NotRequired
 
-from catix.agent import attachment_tools, claims, questions, roles, sources, tracing, web_tools
+from catix.agent import attachment_tools, claims, flood, questions, roles, sources, tracing, web_tools
 from catix.agent.calendar_approval import LOCAL_CALENDAR_APPROVAL
 from catix.agent.calendar_tools import _mutation_key
 from catix.agent.feedback_tools import FEEDBACK_APPROVAL
@@ -480,6 +480,48 @@ class GroundingMiddleware(AgentMiddleware):
         response = await handler(request)
         problems = self._problems(request, response)
         return await handler(self._again(request, RunGuardMiddleware._last(response), problems)) if problems else response
+
+
+FLOOD_HINT = (
+    "Your answer repeats one line or phrase dozens of times. Write it again without the long output: give at most its first "
+    "and last few items with … between them, as in \"1 2 3 … 97 98 99\", and say in the user's language that you do not write "
+    "long repetitive output and that they can run or generate it themselves. Keep the rest of the answer."
+)
+
+
+class FloodMiddleware(AgentMiddleware):
+    """An answer that floods (agent/flood.py: one line or phrase written dozens of times, as the 99 numbers of
+    "весь вывод for i in range(1, 100)") is asked for once more with FLOOD_HINT; if that one floods too, code cuts the flood
+    to its first and last items. The site has already streamed the first answer; the run's state, which the final answer
+    is read from, holds the second."""
+
+    @staticmethod
+    def _flooding(response) -> AIMessage | None:
+        last = RunGuardMiddleware._last(response)
+        return last if last is not None and not last.tool_calls and flood.is_flood(last.text) else None
+
+    @staticmethod
+    def _again(request: ModelRequest, last: AIMessage) -> ModelRequest:
+        log.info("the answer floods, asking again")
+        return request.override(messages=[*request.messages, last, HumanMessage(FLOOD_HINT)])
+
+    @classmethod
+    def _cut(cls, response):
+        last = cls._flooding(response)
+        if last is None:
+            return response
+        log.warning("the rewritten answer floods too: cut in code")
+        return RunGuardMiddleware._with_last(response, last.model_copy(update={"content": flood.compact(last.text)}))
+
+    def wrap_model_call(self, request, handler):
+        response = handler(request)
+        last = self._flooding(response)
+        return self._cut(handler(self._again(request, last))) if last else response
+
+    async def awrap_model_call(self, request, handler):
+        response = await handler(request)
+        last = self._flooding(response)
+        return self._cut(await handler(self._again(request, last))) if last else response
 
 
 EMPTY_SEARCHES = 2  # model calls in a row whose searches all found nothing; then the next one is the report
@@ -1272,6 +1314,7 @@ def build_agent(model=None, *, guardrail: bool = True, checkpointer: BaseCheckpo
             RunGuardMiddleware(t.name for t in main_tools),
             CiteMiddleware(),  # inside the guard: the second answer is checked for tool call markup too
             GroundingMiddleware(),  # inside CiteMiddleware: a rewritten answer is still checked for refs
+            FloodMiddleware(),  # inside Cite and Grounding: every answer they ask for again is checked for flood too
             PlanThinkingMiddleware(),  # before PriorityMiddleware, which keeps the extra_body it sets
             ContextOverflowMiddleware(),  # inside PlanThinkingMiddleware: it sees and lowers the max_tokens that one sets
             PriorityMiddleware(),
