@@ -7,20 +7,22 @@ from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError, ValidationError
+from fastmcp.server.auth import AccessToken, RemoteAuthProvider, TokenVerifier
 from fastmcp.server.dependencies import get_http_request, resolve_dependencies
 from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.transforms.search import BM25SearchTransform
 from fastmcp.tools.base import Tool, ToolResult
 from fastmcp.tools.function_tool import FunctionTool
+from mcp.server.auth.routes import build_resource_metadata_url
+from pydantic import AnyHttpUrl
 from pydantic import ValidationError as ModelValidationError
-from starlette.middleware import Middleware as ASGIMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.types import ASGIApp, Receive, Scope, Send
 
 from catix.common import cache, logs
 from catix.innohassle import token as token_verifier
@@ -44,13 +46,19 @@ SIGN_IN = (
     "Sign in: add this server in your MCP client and approve it in the browser (OAuth), or send Authorization: Bearer <token> "
     "with your InNoHassle token from https://innohassle.ru/account/token."
 )
-_VERIFIED_CLAIMS = "catix.mcp.claims"  # ASGI scope key: the claims _BearerChallenge verified
-OAUTH_SCOPES = "me sport"
-_PROTECTED_RESOURCE_PATH = "/.well-known/oauth-protected-resource/mcp"
 
 
-def _resource_metadata_url() -> str:
-    return f"{str(settings.public_api_url).rstrip('/')}{_PROTECTED_RESOURCE_PATH}"
+
+OAUTH_SCOPES = ["me", "sport"]
+
+
+def _resource_url() -> str:
+    return f"{str(settings.public_api_url).rstrip('/')}/mcp"
+
+
+def protected_resource_path() -> str:
+    """Path of the RFC 9728 metadata of the public MCP resource: /.well-known/oauth-protected-resource + the resource's own path."""
+    return urlsplit(str(build_resource_metadata_url(AnyHttpUrl(_resource_url())))).path
 
 
 def _bearer(value: str | None) -> str | None:
@@ -77,37 +85,24 @@ def credentials(token: str | None, *, sport_token: str | None = None):
         _credential.reset(handle)
 
 
-class _BearerChallenge:
-    """Answers a call without a valid bearer token with 401 and the OAuth discovery challenge (RFC 9728), so that an
-    MCP client starts its sign-in. A verified token's claims go on in the ASGI scope."""
+class _AccountsTokenVerifier(TokenVerifier):
+    """Accepts a user token signed by InNoHassle Accounts (an OAuth access token or a pasted one) and gives its claims on."""
 
-    def __init__(self, app: ASGIApp):
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http" or scope["path"] == _PROTECTED_RESOURCE_PATH:
-            await self.app(scope, receive, send)
-            return
-        headers = {key.decode("latin-1"): value.decode("latin-1") for key, value in scope["headers"]}
-        token = _bearer(headers.get("authorization"))
-        claims = None
-        if token:
-            try:
-                claims = await asyncio.to_thread(token_verifier.claims, token)
-            except Exception:
-                claims = None
-            if isinstance(claims, dict) and isinstance(claims.get("uid"), str) and claims["uid"].strip():
-                scope[_VERIFIED_CLAIMS] = claims
-                await self.app(scope, receive, send)
-                return
-        challenge = f'Bearer resource_metadata="{_resource_metadata_url()}", scope="{OAUTH_SCOPES}"'
-        if token:
-            challenge += ', error="invalid_token"'
-        error = "invalid_token" if token else "unauthorized"
-        response = JSONResponse(
-            {"error": error, "error_description": SIGN_IN}, status_code=401, headers={"WWW-Authenticate": challenge}
+    async def verify_token(self, token: str) -> AccessToken | None:
+        try:
+            claims = await asyncio.to_thread(token_verifier.claims, token)
+        except Exception:
+            return None
+        if not isinstance(claims, dict) or not isinstance(claims.get("uid"), str) or not claims["uid"].strip():
+            return None
+        expires_at = claims.get("exp")
+        return AccessToken(
+            token=token,
+            client_id=str(claims.get("client_id") or ""),
+            scopes=str(claims.get("scope") or "").split(),
+            expires_at=int(expires_at) if isinstance(expires_at, int | float) else None,
+            claims=claims,
         )
-        await response(scope, receive, send)
 
 
 class _RequestBoundary(Middleware):
@@ -163,7 +158,7 @@ class _RequestBoundary(Middleware):
         else:
             if self.public:
                 token = _bearer(request.headers.get("authorization"))
-                claims = request.scope.get(_VERIFIED_CLAIMS)
+                claims = getattr(getattr(request.scope.get("user"), "access_token", None), "claims", None)
             else:
                 token = request.headers.get("x-innohassle-token")
             sport_token = request.headers.get("x-sport-token")
@@ -243,6 +238,19 @@ PUBLIC_INSTRUCTIONS = (
 )
 
 
+def _auth_provider() -> RemoteAuthProvider:
+    """The public server is an OAuth resource server: Accounts signs tokens and is the authorization server."""
+    return RemoteAuthProvider(
+        token_verifier=_AccountsTokenVerifier(),
+        authorization_servers=[AnyHttpUrl(token_verifier.ACCOUNTS_ISSUER)],
+        base_url=str(settings.public_api_url),
+        scopes_supported=OAUTH_SCOPES,
+        challenge_scopes=OAUTH_SCOPES,
+        resource_name="InNoHassle (Catix)",
+        resource_documentation=AnyHttpUrl("https://innohassle.ru/search/ask"),
+    )
+
+
 def _build(*, public: bool) -> FastMCP:
     """Register decorated functions directly; the server owns their tool objects."""
     from catix.innohassle import mcp_tools
@@ -255,6 +263,7 @@ def _build(*, public: bool) -> FastMCP:
     root = FastMCP(
         "InNoHassle" if public else "Catix InNoHassle", instructions=PUBLIC_INSTRUCTIONS if public else None,
         strict_input_validation=True, mask_error_details=True, on_duplicate="error",
+        auth=_auth_provider() if public else None,
     )
     root.add_middleware(_RequestBoundary(public=public))
     status: dict[str, dict[str, Any]] = {}
@@ -282,22 +291,6 @@ def _build(*, public: bool) -> FastMCP:
         async def health(request: Request) -> JSONResponse:
             return JSONResponse({"status": "ok"})
 
-    if public:
-
-        @root.custom_route(_PROTECTED_RESOURCE_PATH, methods=["GET"])
-        async def protected_resource(request: Request) -> JSONResponse:
-            """OAuth protected-resource metadata (RFC 9728): where to sign in."""
-            return JSONResponse(
-                {
-                    "resource": f"{str(settings.public_api_url).rstrip('/')}/mcp",
-                    "authorization_servers": [token_verifier.ACCOUNTS_ISSUER],
-                    "scopes_supported": OAUTH_SCOPES.split(),
-                    "bearer_methods_supported": ["header"],
-                    "resource_name": "InNoHassle (Catix)",
-                    "resource_documentation": "https://innohassle.ru/search/ask",
-                }
-            )
-
     return root
 
 
@@ -308,9 +301,7 @@ async def build_server() -> FastMCP:
 
 def public_app() -> StarletteWithLifespan:
     """The public MCP server, mounted by catix-api at /mcp: every tool listed directly, a bearer InNoHassle token per call."""
-    return _build(public=True).http_app(
-        path="/mcp", stateless_http=True, json_response=True, middleware=[ASGIMiddleware(_BearerChallenge)]
-    )
+    return _build(public=True).http_app(path="/mcp", stateless_http=True, json_response=True)
 
 
 @asynccontextmanager

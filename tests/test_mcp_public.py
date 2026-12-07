@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 
 import pytest
 from fastmcp import Client
+from pydantic import HttpUrl
 
 from catix import groups, personal_calendar
 from catix.common import cache
@@ -19,7 +20,7 @@ CLAIMS = {
     "alice-token": {"uid": "alice", "email": "alice@innopolis.university"},
     "oauth-token": {"uid": "alice", "email": "alice@innopolis.university", "client_id": "c1", "scope": "me sport", "exp": 4102444800},
 }
-METADATA = "https://api.innohassle.ru/catix/v0/.well-known/oauth-protected-resource/mcp"
+METADATA = "https://api.innohassle.ru/.well-known/oauth-protected-resource/catix/v0/mcp"
 INITIALIZE = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
     "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
 
@@ -44,6 +45,8 @@ def server(monkeypatch):
     monkeypatch.setattr(groups, "website_chat_ids", lambda verified: {11})
     monkeypatch.setattr(cache, "count", lambda key, seconds: counter.update([key]) or counter[key])
     monkeypatch.setattr(settings, "reranker_route", None)
+    monkeypatch.setattr(settings, "public_api_url", HttpUrl("https://api.innohassle.ru/catix/v0"))
+    monkeypatch.setattr(mcp_server.token_verifier, "ACCOUNTS_ISSUER", "https://api.innohassle.ru/accounts/v0")
     return mcp_server.public_app()
 
 
@@ -164,7 +167,7 @@ def test_protected_resource_metadata_is_public(server):
 
     async def run():
         async with httpx2.AsyncClient(transport=StreamingASGITransport(server)) as client:
-            return await client.get("http://testserver/.well-known/oauth-protected-resource/mcp")
+            return await client.get("http://testserver" + mcp_server.protected_resource_path())
     response = asyncio.run(run())
     assert response.status_code == 200
     body = response.json()

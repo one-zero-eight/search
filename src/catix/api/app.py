@@ -12,7 +12,7 @@
     GET/POST/PUT/DELETE /admin/*          the Catix admin panel of the site (/search/admin): admins, Telegram and MAX sources, proposals, abuse
     POST /users/my-calendar/events/{id}  the "➕ В мой календарь" button under an answer of /ask/ (its calendar_events)
     POST /mcp                            the public MCP server (OAuth via InNoHassle Accounts, or Authorization: Bearer <InNoHassle token>)
-    GET  /.well-known/oauth-protected-resource/mcp  its OAuth protected-resource metadata (RFC 9728)
+    GET  /.well-known/oauth-protected-resource/<path of the MCP URL>  its OAuth protected-resource metadata (RFC 9728)
 """
 
 import contextlib
@@ -125,7 +125,7 @@ async def swagger_ui_html(request: Request):
 for _router in (admin.router, search.router, attachments.router, ask.router, parsers.router, users.router, sources.router, moodle.router):
     app.include_router(_router)
 app.add_route("/mcp", public_mcp, include_in_schema=False)  # ty: ignore[invalid-argument-type]  # an ASGI app, not a view
-app.add_route("/.well-known/oauth-protected-resource/mcp", public_mcp, include_in_schema=False)  # ty: ignore[invalid-argument-type]  # the same app
+app.add_route(mcp_server.protected_resource_path(), public_mcp, include_in_schema=False)  # ty: ignore[invalid-argument-type]  # the same app
 
 
 def main() -> None:
