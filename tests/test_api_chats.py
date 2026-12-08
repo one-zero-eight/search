@@ -220,3 +220,20 @@ def test_a_question_waits_in_the_chat_for_the_decision_that_is_made_once(owner, 
     history = chats.history(chat_id, owner)
     assert history is not None and history.waiting is None and [a.answer for a in history.answers] == [done.answer]
     assert history.title == "Музкомната"
+
+
+def test_chats_are_found_by_the_words_of_their_titles_questions_and_answers(owner):
+    retake = chats.start(owner, "Когда пересдача?")
+    chats.save_answer(answer(retake, "Пересдача в среду, ауд. 108"), None, "cp-1")
+    tree = chats.start(owner, "Ёлка")
+    chats.save_answer(answer(tree, "Готово на 100%"), None, "cp-2")
+
+    def found(q: str) -> set[str]:
+        return {c.chat_id for c in chats.of_user(owner, query=q)}
+
+    assert found("среду ПЕРЕСДАЧА") == {retake}  # words of the answer and the title, any order and case
+    assert found("елка") == {tree}  # ё is е
+    assert found("%") == {tree}  # a literal percent, not a wildcard
+    assert found("среду ёлка") == set()  # every word must be in the same chat
+    assert found("  ") == {retake, tree}
+    assert chats.of_user("somebody else", query="среду") == []

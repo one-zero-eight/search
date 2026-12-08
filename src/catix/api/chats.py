@@ -19,6 +19,7 @@ from catix.db import pg
 
 TITLE_MAX = 200  # characters of the first question kept as the chat's title
 LISTED = 100  # chats in GET /ask/chats
+SEARCH_WORDS = 10  # the most words of a query that are searched
 
 
 def thread_of(chat_id: str) -> str:
@@ -151,9 +152,19 @@ def delete(chat_id: str, innohassle_id: str) -> bool:
         return conn.execute("DELETE FROM api_chats WHERE chat_id = %s AND innohassle_id = %s", (chat_id, innohassle_id)).rowcount > 0
 
 
-def of_user(innohassle_id: str, answering: Collection[str] = ()) -> list[AskChat]:
+def of_user(innohassle_id: str, answering: Collection[str] = (), query: str = "") -> list[AskChat]:
     """The user's chats with an answer, waiting decision, bound upload or a question being answered (`answering`: the ids of
-    the chats being answered now), most recently updated first."""
+    the chats being answered now), most recently updated first. With `query`, only the chats where every word of it occurs in
+    the title, a question or an answer (any order, any case, ё as е)."""
+    words = query.lower().replace("ё", "е").split()[:SEARCH_WORDS]
+    patterns = ["%" + w.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" for w in words]
+    found = (
+        r""" AND (translate(lower(c.title), 'ё', 'е') LIKE %s ESCAPE '\'
+                 OR EXISTS (SELECT 1 FROM api_answers s WHERE s.chat_id = c.chat_id
+                            AND translate(lower(coalesce(s.response->>'query', '') || ' ' || coalesce(s.response->>'answer', '')), 'ё', 'е')
+                                LIKE %s ESCAPE '\'))"""
+        * len(patterns)
+    )
     with pg.connection() as conn:
         rows = conn.execute(
             """SELECT chat_id, title, created_at, updated_at,
@@ -161,9 +172,10 @@ def of_user(innohassle_id: str, answering: Collection[str] = ()) -> list[AskChat
                FROM api_chats c
                WHERE innohassle_id = %s AND (c.waiting IS NOT NULL OR c.chat_id = ANY(%s)
                    OR EXISTS (SELECT 1 FROM api_answers a WHERE a.chat_id = c.chat_id)
-                   OR EXISTS (SELECT 1 FROM api_attachments f WHERE f.chat_id = c.chat_id AND f.owner = c.innohassle_id))
-               ORDER BY updated_at DESC LIMIT %s""",
-            (innohassle_id, list(answering), LISTED),
+                   OR EXISTS (SELECT 1 FROM api_attachments f WHERE f.chat_id = c.chat_id AND f.owner = c.innohassle_id))"""
+            + found
+            + " ORDER BY updated_at DESC LIMIT %s",
+            (innohassle_id, list(answering), *[p for pattern in patterns for p in (pattern, pattern)], LISTED),
         ).fetchall()
     return [AskChat(**row, answering=row["chat_id"] in answering) for row in rows]
 
