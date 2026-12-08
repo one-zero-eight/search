@@ -30,7 +30,7 @@ def test_real_model_reads_the_whole_agenda_once(monkeypatch):
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
     monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"search_api_tools", "call_api_tool"}))
-    monkeypatch.setattr(settings, "agent_max_model_calls", 4)
+    monkeypatch.setattr(settings, "agent_max_model_calls", 8)
     model = ChatOpenAI(base_url=str(settings.llm_route), api_key="not-needed", model=settings.llm_model,
                        max_tokens=1000, temperature=0, timeout=60, max_retries=0,
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})

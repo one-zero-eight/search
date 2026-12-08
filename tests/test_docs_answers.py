@@ -44,3 +44,11 @@ def test_connecting_catix_mcp_is_answered_from_the_guide(agent):
     answer = ask(agent, "как подключить к моему агенту catix mcp?")
     assert "search" in answer.tool_names, answer.tool_names
     assert "api.innohassle.ru/catix/v0/mcp" in answer.body, answer.body
+
+
+def test_the_model_catix_runs_on_is_answered_from_the_guide(agent):
+    """Asked «какая ты модель?», the agent called no tool and answered that its model is unknown (2026-12-09), although the
+    guide guide/how-it-works says it."""
+    answer = ask(agent, "какая ты модель?")
+    assert "search" in answer.tool_names, answer.tool_names
+    assert re.search(r"Qwen\s*3\.5", answer.body), answer.body
