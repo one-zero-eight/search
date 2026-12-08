@@ -233,10 +233,11 @@ def test_moodle_deadlines_join_the_agenda(monkeypatch):
     monkeypatch.setattr(agenda.moodle_sync, "deadlines", lambda *a, **k: [
         {"kind": "assignment", "name": "Homework 3", "course": "Algebra", "due": due, "shared": False}])
     scopes.append(Scope("synthetic-owner", 7, True))
-    out = agenda_of(**PERIOD, services=["moodle"])
+    external_is(monkeypatch, {"range": [DAY, DAY], "schedule": [], "bookings": []})
+    out = agenda_of(**PERIOD)
     [event] = out["events"]
     assert (event["source"], event["kind"], event["deadline_type"], event["time"]) == ("moodle", "deadline", "assignment", "23:59")
     assert out["sources"]["moodle"]["status"] == "complete"
     scopes.clear()
-    out = agenda_of(**PERIOD, services=["moodle"])
+    out = agenda_of(**PERIOD)
     assert out["sources"]["moodle"]["status"] == "not_synced" and out["not_read"] == [] and out["complete"] is True

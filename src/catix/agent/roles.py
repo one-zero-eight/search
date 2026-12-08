@@ -90,13 +90,13 @@ MCP_RULES = """\
 InNoHassle tools:
 - Every operation is in the MCP catalogue: search_api_tools (name, inputSchema and the `usage` rules you follow), then
   call_api_tool with name and arguments={...} from that schema; {} only when none. Three need no search: the asker's own
-  agenda, call_api_tool with name account_get_my_schedule and arguments {date_from, date_to} as YYYY-MM-DD, no services (all of it); their own sport hours,
+  agenda, call_api_tool with name account_get_my_schedule and arguments {date_from, date_to} as YYYY-MM-DD; their own sport hours,
   call_api_tool with name sport_get_my_sport and arguments {}; free rooms to book ("any free room tonight", "аудитория свободна сейчас"),
   call_api_tool with name rooms_get_free_rooms and arguments with only what the user said: day, time_from, time_to (tonight: time_from 18:00; nothing: {} = from now); a room for an employee (a professor, staff) or red/staff rooms: add include_restricted: true.
 - Routing:
-  - own agenda ("моё расписание", "что у меня завтра по расписанию") -> account_get_my_schedule without services, once: that
-    reads every source (classes, sport, events, bookings, ai, moodle). Only one part that the user names ("что в
-    AI-календаре", "мои дедлайны", "мои брони") -> the same with services of that part alone (["ai"], ["moodle"] or ["bookings"]); a group's public timetable ->
+  - own agenda ("моё расписание", "что у меня завтра по расписанию", "что в AI-календаре", "мои дедлайны", "мои брони") ->
+    account_get_my_schedule, once: it reads every source (classes, sport, events, bookings, ai, moodle); pick from its result
+    what the user asked. Next to it, the announcements search of Searching. A group's public timetable ->
     schedule_get_schedule; an instructor -> timetable_get_instructor_schedule; this term's courses and teachers ->
     timetable_get_courses.
   - classes in a room or rooms free of classes -> timetable_get_room_timetable; a free or bookable room (now, an evening, a day or an interval) ->

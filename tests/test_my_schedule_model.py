@@ -9,7 +9,6 @@ from langchain_openai import ChatOpenAI
 
 from catix.agent import core, roles
 from catix.innohassle import agenda, mcp_client
-from catix.innohassle.mcp_account import AGENDA_SERVICES
 from catix.settings import settings
 from tests.test_my_schedule import CLASS, LOCAL, CONTEXT, DAY
 
@@ -42,10 +41,10 @@ def test_real_model_reads_the_whole_agenda_once(monkeypatch):
     calls = [call for m in result["messages"] if isinstance(m, AIMessage) for call in m.tool_calls]
     answer = core.final_answer(result["messages"], {}).answer
     print({"calls": calls, "answer": answer})
-    assert [call["name"] for call in calls] == ["call_api_tool"]
-    assert calls[0]["args"]["name"] == "account_get_my_schedule"
+    [agenda_call] = [call for call in calls if call["name"] == "call_api_tool"]
+    assert agenda_call["args"]["name"] == "account_get_my_schedule"
     [arguments] = requests
-    assert set(arguments.get("services") or AGENDA_SERVICES) == set(AGENDA_SERVICES)
+    assert "services" not in arguments
     assert date.fromisoformat(arguments["date_from"]) <= date.fromisoformat(DAY) <= date.fromisoformat(arguments["date_to"])
     assert "Созвон" in answer
     assert "Дискретная математика" in answer

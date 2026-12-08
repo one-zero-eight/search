@@ -259,9 +259,7 @@ def test_the_schedule_has_every_calendar_of_the_asker_and_says_what_it_could_not
     assert out["sources"]["ai_calendar"]["status"] == "complete", "MCP reads the local calendar too"
     assert [(i["source"], i["calendar_event_id"], i["title"]) for i in out["events"] if i["source"] == "ai_calendar"] == [
         ("ai_calendar", 5, "Хакатон")]  # fmt: skip
-    local = call("account_get_my_schedule", {"date_from": DAY.isoformat(), "date_to": DAY.isoformat(), "services": ["ai"]}, token="user-token")
-    assert local["services"] == ["ai"] and set(local["sources"]) == {"ai_calendar"}
-    assert local["events"] == [{"calendar_event_id": 5, "date": HACKATHON.starts_at.strftime("%Y-%m-%d %a"), "title": "Хакатон",
+    assert [i for i in out["events"] if i["source"] == "ai_calendar"] == [{"calendar_event_id": 5, "date": HACKATHON.starts_at.strftime("%Y-%m-%d %a"), "title": "Хакатон",
                                 "all_day": False, "starts_at": HACKATHON.starts_at.isoformat(), "ends_at": HACKATHON.ends_at.isoformat(),
                                 "time": "10:00-18:00", "place": "108", "source_url": "https://t.me/c/1/2", "source": "ai_calendar",
                                 "kind": "personal"}]  # fmt: skip

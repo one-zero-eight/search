@@ -1,5 +1,5 @@
 """Explicit local tools that change the asker's AI Calendar (personal_calendar.py); reading it is MCP
-account_get_my_schedule with services ["ai"]. Adding, replacing and removing an event require the signed-in site user and
+account_get_my_schedule. Adding, replacing and removing an event require the signed-in site user and
 the orchestrator's native approval flow; mutations never use service authentication. The "➕ В мой календарь" answer
 buttons remain available on the site.
 """
@@ -203,7 +203,7 @@ def update_ai_calendar(
     except ValueError as e:
         return {"done": False, "error": str(e)}
     if event is None:
-        return {"done": False, "error": "No such event in the asker's AI Calendar: read it with account_get_my_schedule (services [\"ai\"]) first."}
+        return {"done": False, "error": "No such event in the asker's AI Calendar: read it with account_get_my_schedule first."}
     return {"done": True, "event": calendar_item(event), "note": "Saved the event's requested details in AI Calendar."}
 
 
