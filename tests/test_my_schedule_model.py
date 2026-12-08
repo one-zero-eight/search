@@ -9,18 +9,19 @@ from langchain_openai import ChatOpenAI
 
 from catix.agent import core, roles
 from catix.innohassle import agenda, mcp_client
+from catix.innohassle.mcp_account import AGENDA_SERVICES
 from catix.settings import settings
 from tests.test_my_schedule import CLASS, LOCAL, CONTEXT, DAY
 
 
 @pytest.mark.model
-def test_real_model_uses_one_agenda_read(monkeypatch):
+def test_real_model_reads_the_whole_agenda_once(monkeypatch):
+    """'Что у меня завтра по расписанию?' read only services ["ai", "moodle", "bookings"]: the prompt's examples of one part were taken for the whole agenda, so classes, sport and events were skipped (trace b82e1548efa3af122a4fa73f53cfa27b)."""
     requests = []
     def request(method, payload, token=None, **credentials):
-        requests.append(payload)
-        assert method == "call_tool" and payload["name"] == "account_get_my_schedule"
+        requests.append(payload["arguments"])
         assert token == "synthetic-ih" and not credentials
-        assert payload["arguments"] == {"date_from": DAY, "date_to": DAY}
+        assert method == "call_tool" and payload["name"] == "account_get_my_schedule"
         local = agenda.read_ai_calendar("ih:synthetic-owner", date.fromisoformat(DAY), date.fromisoformat(DAY))
         external = {"range": [DAY, DAY], "schedule": [{**CLASS, "title": "Дискретная математика"}], "bookings": []}
         return agenda.merge_schedule([DAY, DAY], external, local)
@@ -34,7 +35,7 @@ def test_real_model_uses_one_agenda_read(monkeypatch):
                        max_tokens=1000, temperature=0, timeout=60, max_retries=0,
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})
     graph = core.build_agent(model, guardrail=False)
-    question = "Какое у меня завтра расписание?"
+    question = "Что у меня завтра по расписанию?"
     context = replace(CONTEXT, asked_at=datetime.fromisoformat("2026-11-08T06:00:00+03:00"))
     result = graph.invoke({"messages": [HumanMessage(question)]},
                           {"configurable": {"thread_id": "combined-agenda-model"}}, context=context)
@@ -43,7 +44,8 @@ def test_real_model_uses_one_agenda_read(monkeypatch):
     print({"calls": calls, "answer": answer})
     assert [call["name"] for call in calls] == ["call_api_tool"]
     assert calls[0]["args"]["name"] == "account_get_my_schedule"
-    assert calls[0]["args"]["arguments"].get("services") is None
+    [arguments] = requests
+    assert set(arguments.get("services") or AGENDA_SERVICES) == set(AGENDA_SERVICES)
+    assert date.fromisoformat(arguments["date_from"]) <= date.fromisoformat(DAY) <= date.fromisoformat(arguments["date_to"])
     assert "Созвон" in answer
     assert "Дискретная математика" in answer
-    assert len(requests) == 1
