@@ -33,7 +33,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
@@ -917,10 +917,18 @@ async def add_user_feedback(
 
 
 @router.get("/ask/chats", responses={200: {"description": "Success"}})
-async def list_chats(user: VerifiedDep) -> list[AskChat]:
+async def list_chats(
+    user: VerifiedDep,
+    q: str = Query(
+        "",
+        max_length=200,
+        description="Words to find in the titles, questions and answers of the user's chats; every word must be in the chat. Empty: all chats.",
+    ),
+) -> list[AskChat]:
     """The user's chats with the assistant, the last answered first (at most 100). GET /ask/chats/{chat_id} gives the
-    questions and answers of one, and a question with its `chat_id` goes on with it."""
-    return await asyncio.to_thread(chats.of_user, user.innohassle_id, _answering())
+    questions and answers of one, and a question with its `chat_id` goes on with it. With `q`, only the chats where every
+    word occurs."""
+    return await asyncio.to_thread(chats.of_user, user.innohassle_id, _answering(), q)
 
 
 @router.get("/ask/pause", responses={200: {"description": "Success"}})
