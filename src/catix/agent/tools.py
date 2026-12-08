@@ -308,7 +308,7 @@ KINDS = {
 # 4061 of 4490 on 2026-11-01. Labelled eduwiki, a news item of media.innopolis.university was cited as an eduwiki page.
 SITE_KIND = "a page of a site of the university or of Innopolis (news, events, admission, courses; may be outdated)"
 SITES = "sites/"
-GUIDE_KIND = ("catix's own guide: what the assistant, its Telegram bot and the InNoHassle browser extension do, how to use them "
+GUIDE_KIND = ("catix's own guide: what the assistant, its Telegram bot and the InNoHassle browser extension do, which model catix runs on and how it works, how to use them "
               "and how to connect one's own agent to catix through MCP")
 GUIDE = "guide/"
 

@@ -15,10 +15,11 @@ PREFIX = "guide/"
 FOLDER = Path(__file__).resolve().parent.parent / "guide"
 GITHUB = "https://github.com/one-zero-eight/search/blob/main/src/catix/docs/guide"  # the file a guide answer cites
 LINKS = {
-    "catix": "https://innohassle.ru/search/ask",
+    "catix": "https://innohassle.ru/catix",
     "telegram": "https://t.me/catlxbot",
     "browser-extension": "https://innohassle.ru/extension",
-    "mcp": "https://api.innohassle.ru/catix/v0/mcp",
+    "mcp": "https://innohassle.ru/catix/mcp",
+    "how-it-works": "https://innohassle.ru/catix/how-it-works",
 }
 FILE = re.compile(r"^(?P<topic>[a-z-]+)\.(?P<lang>ru|en)\.md$")
 TITLE = re.compile(r"^# (.+)$")

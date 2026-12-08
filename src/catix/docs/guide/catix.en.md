@@ -2,7 +2,7 @@
 
 ## Where do I ask a question?
 
-The catix assistant lives on the site at https://innohassle.ru/search/ask. Sign in with InNoHassle. The Telegram bot does not answer questions.
+The catix assistant lives on the site at https://innohassle.ru/catix. Sign in with InNoHassle. The «MCP» and «How it works?» tabs next to «Chat» describe how to connect your own agent and how catix works. The Telegram bot does not answer questions.
 
 ## What does catix answer?
 
