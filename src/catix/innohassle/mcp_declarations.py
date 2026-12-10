@@ -38,6 +38,16 @@ def require_innohassle() -> str:
     return identity.token
 
 
+def require_signed_in() -> str:
+    """The verified account (uid) of the request; the public server's OAuth sign-in carries no InNoHassle token."""
+    from catix.innohassle.mcp_server import _identity
+
+    identity = _identity.get()
+    if identity is None or not identity.uid:
+        raise ToolError("This operation requires sign in on innohassle.ru.")
+    return identity.uid
+
+
 def require_sport() -> str:
     """Sport needs both verified InNoHassle identity and its separate token."""
     from catix.innohassle.mcp_server import _identity

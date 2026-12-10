@@ -16,6 +16,7 @@ import httpx
 
 from catix.innohassle import client as innohassle
 from catix.db import pg
+from catix.settings import settings
 
 log = logging.getLogger("catix.groups")
 
@@ -60,6 +61,17 @@ def website_groups(token: str | None) -> list[str]:
     except (httpx.HTTPError, innohassle.ServiceError, ValueError):
         # Upstream diagnostics may contain credentials or private response bodies.
         log.warning("Website study group verification unavailable; group sources denied")
+        return []
+
+
+def integration_groups(email: str | None) -> list[str]:
+    """Verified memberships for an MCP sign-in (no user token): Schedule Assistant by email with Catix's service token."""
+    if not email or settings.innohassle_service_token is None:
+        return []
+    try:
+        return innohassle.student_groups_of(email)
+    except (httpx.HTTPError, innohassle.ServiceError, ValueError):
+        log.warning("Integration study group lookup unavailable; group sources denied")
         return []
 
 

@@ -137,6 +137,16 @@ class Settings(BaseSettings):
     api_cors_allow_origin_regex: str = ".*"
     # Tool calls one InNoHassle account may make to the public MCP server (/mcp of catix-api) a minute; more are refused.
     public_mcp_calls_per_minute: int = Field(30, gt=0)
+    # Public URL of catix-api behind the proxy: the MCP resource is <this>/mcp, the OAuth issuer is <this>; its metadata is served at
+    # /.well-known/oauth-authorization-server/<path of this> and /.well-known/oauth-protected-resource/<path of this>/mcp.
+    public_api_url: HttpUrl = HttpUrl("https://api.innohassle.ru/catix/v0")
+    # The site page where a user approves an MCP client signing in to /mcp; Catix sends the browser there with ?request=<id>.
+    mcp_consent_url: HttpUrl = HttpUrl("https://innohassle.ru/catix/authorize")
+    # Signs the access tokens Catix issues to MCP clients (`openssl rand -hex 32`). Unset: a random key per process, sign-ins end on restart.
+    mcp_oauth_secret: SecretStr | None = None
+    # InNoHassle Accounts service token with scope `users` (an admin issues it: /accounts/v0/tokens/generate-service-token?sub=catix&scopes=users).
+    # Catix asks the integration endpoints of the services with it. Unset: MCP sign-ins see only the chats open to everybody.
+    innohassle_service_token: SecretStr | None = None
     # Start time of a change whose message names only the day: the calendar does not show all-day events.
     changes_default_time: time = time(9, 0)
 
@@ -254,7 +264,7 @@ class Settings(BaseSettings):
             raise ValueError("MCP URLs must not contain credentials, query or fragment.")
         return value
 
-    @field_validator("deepseek_api_key", "deepseek_proxy")
+    @field_validator("deepseek_api_key", "deepseek_proxy", "mcp_oauth_secret", "innohassle_service_token")
     @classmethod
     def _empty_is_unset(cls, value: SecretStr | None) -> SecretStr | None:
         """`DEEPSEEK_API_KEY=` in .env is no key (and so no web search), not an empty one."""
