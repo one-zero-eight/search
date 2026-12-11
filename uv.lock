@@ -423,6 +423,7 @@ dependencies = [
     { name = "pillow" },
     { name = "psycopg", extra = ["binary"] },
     { name = "psycopg-pool" },
+    { name = "py-key-value-aio", extra = ["redis"] },
     { name = "pydantic-settings" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "python-socks" },
@@ -477,6 +478,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=13" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.3.6" },
     { name = "psycopg-pool", specifier = ">=3.3.3" },
+    { name = "py-key-value-aio", extras = ["redis"], specifier = ">=0.4.6" },
     { name = "pydantic-settings", specifier = ">=2.16.0" },
     { name = "pyjwt", extras = ["crypto"], specifier = ">=2.15.1" },
     { name = "python-socks", extras = ["asyncio"], specifier = ">=3.1.1" },
@@ -3003,6 +3005,9 @@ filetree = [
 ]
 memory = [
     { name = "cachetools" },
+]
+redis = [
+    { name = "redis" },
 ]
 
 [[package]]

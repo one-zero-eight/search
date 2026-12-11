@@ -168,15 +168,32 @@ MY_CALENDARS = {
 }
 
 
-def my_student_groups(token: str) -> list[str]:
-    """Verified memberships, not user-selected calendars; never shared-cached."""
-    data = _as_user("GET", "/schedule-assistant/v0/me/student-groups", token).json()
+def _group_codes(data: object) -> list[str]:
     if not isinstance(data, list) or any(
         not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", code)
         or code.lower() == "all" for code in data
     ):
         raise ValueError("Unreadable verified student groups.")
     return list(dict.fromkeys(code.upper() for code in data))
+
+
+def my_student_groups(token: str) -> list[str]:
+    """Verified memberships, not user-selected calendars; never shared-cached."""
+    return _group_codes(_as_user("GET", "/schedule-assistant/v0/me/student-groups", token).json())
+
+
+def student_groups_of(email: str) -> list[str]:
+    """Verified student groups of `email` from Schedule Assistant's integration endpoint, asked with Catix's service token
+    (scope `users`). Never cached."""
+    assert settings.innohassle_service_token is not None
+    data = _as_user(
+        "GET", f"/schedule-assistant/v0/integration/users/{quote(email, safe='')}/groups",
+        settings.innohassle_service_token.get_secret_value(),
+    ).json()
+    groups = data.get("student_groups") if isinstance(data, dict) else None
+    if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
+        raise ValueError("Unreadable verified student groups.")
+    return _group_codes([group.get("code") for group in groups])
 
 
 def my_name_and_email(token: str) -> tuple[str | None, str]:
