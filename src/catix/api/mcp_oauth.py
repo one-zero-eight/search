@@ -15,12 +15,14 @@ _GONE = HTTPException(404, "The request expired or was already used")
 
 
 class McpConsentRequest(BaseModel):
+    client_id: str
+    "The URL of the client's metadata document (CIMD)"
     client_name: str | None
-    "The client's name: from its metadata document when verified_client_host is set, otherwise chosen by the client itself"
-    verified_client_host: str | None
-    "The domain of a client identified by its metadata document (CIMD): its name and redirect URIs are published there. None for a self-registered client, whose name is unverified"
-    redirect_target: str
-    "Where the browser returns to after the answer: scheme and host of the client's redirect URI"
+    "The name from the client's metadata document"
+    verified_client_host: str
+    "The domain that publishes the client's metadata document: it proves who the client is"
+    redirect_uri: str
+    "Where the browser returns to after the answer, from the client's metadata document"
     scopes: list[str]
 
 
@@ -35,11 +37,10 @@ async def get_request(request_id: str, user: VerifiedDep) -> McpConsentRequest:
         pending = await mcp_oauth.provider().describe_request(request_id)
     except mcp_oauth.ConsentRequestGone:
         raise _GONE from None
-    parts = urlsplit(pending.redirect_uri)
-    verified = urlsplit(pending.client_id).hostname if pending.client_id.startswith("https://") else None
     return McpConsentRequest(
-        client_name=pending.client_name, verified_client_host=verified,
-        redirect_target=f"{parts.scheme}://{parts.netloc}", scopes=pending.scopes,
+        client_id=pending.client_id, client_name=pending.client_name,
+        verified_client_host=urlsplit(pending.client_id).hostname or pending.client_id,
+        redirect_uri=pending.redirect_uri, scopes=pending.scopes,
     )
 
 

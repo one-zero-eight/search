@@ -26,8 +26,29 @@ EMAIL = "alice@innopolis.university"
 VERIFIER = "v" * 64
 
 
+CIMD_URL = "https://client.example/oauth/client.json"
+CIMD_DOC = {
+    "client_id": CIMD_URL, "client_name": "Example", "redirect_uris": ["http://127.0.0.1:*/callback"],
+    "grant_types": ["authorization_code", "refresh_token"], "token_endpoint_auth_method": "none",
+}
+
+
+def _serve_cimd(monkeypatch, doc):
+    import json
+
+    from fastmcp.server.auth import cimd
+    from fastmcp.server.auth.ssrf import SSRFFetchResponse
+
+    async def fetch(url, **kwargs):
+        assert url == CIMD_URL
+        return SSRFFetchResponse(content=json.dumps(doc).encode(), status_code=200, headers={})
+
+    monkeypatch.setattr(cimd, "ssrf_safe_fetch_response", fetch)
+
+
 @pytest.fixture
 def server(monkeypatch):
+    _serve_cimd(monkeypatch, CIMD_DOC)
     counter = Counter()
     monkeypatch.setattr(settings, "public_api_url", HttpUrl("http://localhost"))
     monkeypatch.setattr(settings, "redis_url", None)
@@ -52,31 +73,23 @@ def _client(app):
 
 
 def sign_in(app, uid="alice", email=EMAIL) -> dict:
-    """Register, authorize (PKCE), approve as the consent page would, and exchange the code: the client's token response."""
+    """Authorize (PKCE) as the CIMD client, approve as the consent page would, and exchange the code: the client's token response."""
     redirect = "http://127.0.0.1:33418/callback"
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
+    authorized = _authorize_cimd(app, redirect)
+    assert authorized.status_code == 302, authorized.text
+    location = authorized.headers["location"]
+    assert location.startswith(str(settings.mcp_consent_url))
+    request = parse_qs(urlsplit(location).query)["request"][0]
 
     async def run():
+        back = parse_qs(urlsplit(await mcp_oauth.provider().approve_request(request, uid, email)).query)
+        assert back["state"] == ["s"]
         async with _client(app) as http:
-            registered = await http.post("/register", json={
-                "redirect_uris": [redirect], "client_name": "Claude Code", "token_endpoint_auth_method": "none",
-                "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"], "scope": "catix"})
-            assert registered.status_code == 201, registered.text
-            client_id = registered.json()["client_id"]
-            authorized = await http.get("/authorize", params={
-                "response_type": "code", "client_id": client_id, "redirect_uri": redirect, "code_challenge": challenge,
-                "code_challenge_method": "S256", "state": "xyz", "scope": "catix"})
-            assert authorized.status_code == 302, authorized.text
-            location = authorized.headers["location"]
-            assert location.startswith(str(settings.mcp_consent_url))
-            request = parse_qs(urlsplit(location).query)["request"][0]
-            back = parse_qs(urlsplit(await mcp_oauth.provider().approve_request(request, uid, email)).query)
-            assert back["state"] == ["xyz"]
             token = await http.post("/token", data={
                 "grant_type": "authorization_code", "code": back["code"][0], "redirect_uri": redirect,
-                "client_id": client_id, "code_verifier": VERIFIER})
+                "client_id": CIMD_URL, "code_verifier": VERIFIER})
             assert token.status_code == 200, token.text
-            return {**token.json(), "client_id": client_id}
+            return {**token.json(), "client_id": CIMD_URL}
 
     return asyncio.run(run())
 
@@ -144,24 +157,6 @@ def test_chat_search_is_scoped_to_the_groups_of_the_signed_in_account(server, mo
     assert result["sources"]["m0"]["kind"] == "chat"
 
 
-@pytest.mark.parametrize("uri,accepted", [
-    ("javascript:alert(document.cookie)//", False), ("data:text/html,x", False), ("http://evil.example/cb", False),
-    ("https://chatgpt.com/connector/oauth/abc", True), ("http://127.0.0.1:33418/callback", True), ("cursor://anysphere/oauth", True),
-])
-def test_only_safe_redirect_uris_register(server, uri, accepted):
-    """The consent page sends the browser to the registered redirect URI: a script URI would run on innohassle.ru."""
-    async def run():
-        async with _client(server) as http:
-            return await http.post("/register", json={
-                "redirect_uris": [uri], "client_name": "x", "token_endpoint_auth_method": "none",
-                "grant_types": ["authorization_code"], "response_types": ["code"], "scope": "catix"})
-
-    response = asyncio.run(run())
-    assert (response.status_code == 201) is accepted
-    if not accepted:
-        assert response.json()["error"] == "invalid_redirect_uri"
-
-
 def test_refresh_tokens_rotate(server):
     tokens = sign_in(server)
 
@@ -186,59 +181,32 @@ def test_consent_api_approves_once_and_denies(server, monkeypatch):
     http = TestClient(consent)
     bearer = {"Authorization": "Bearer alice-token"}
 
-    async def authorize() -> str:
-        async with _client(server) as c:
-            registered = await c.post("/register", json={
-                "redirect_uris": ["http://127.0.0.1:33418/callback"], "token_endpoint_auth_method": "none",
-                "grant_types": ["authorization_code"], "response_types": ["code"], "scope": "catix"})
-            location = (await c.get("/authorize", params={
-                "response_type": "code", "client_id": registered.json()["client_id"], "state": "s1", "scope": "catix",
-                "redirect_uri": "http://127.0.0.1:33418/callback", "code_challenge": "c" * 43, "code_challenge_method": "S256",
-            })).headers["location"]
-            return parse_qs(urlsplit(location).query)["request"][0]
+    def authorize() -> str:
+        location = _authorize_cimd(server, "http://127.0.0.1:33418/callback").headers["location"]
+        return parse_qs(urlsplit(location).query)["request"][0]
 
-    request = asyncio.run(authorize())
+    request = authorize()
     assert http.get(f"/mcp-oauth/requests/{request}").status_code == 401
     assert http.post(f"/mcp-oauth/requests/{request}/approve").status_code == 401
     detail = http.get(f"/mcp-oauth/requests/{request}", headers=bearer).json()
-    assert detail["redirect_target"] == "http://127.0.0.1:33418" and detail["verified_client_host"] is None
+    assert detail["redirect_uri"] == "http://127.0.0.1:33418/callback" and detail["client_id"] == CIMD_URL and detail["verified_client_host"] == "client.example"
     approved = http.post(f"/mcp-oauth/requests/{request}/approve", headers=bearer)
     assert approved.status_code == 200
     back = parse_qs(urlsplit(approved.json()["redirect_to"]).query)
-    assert back["state"] == ["s1"] and back["code"]
+    assert back["state"] == ["s"] and back["code"]
     assert http.post(f"/mcp-oauth/requests/{request}/approve", headers=bearer).status_code == 404
 
-    denied = http.post(f"/mcp-oauth/requests/{asyncio.run(authorize())}/deny", headers=bearer)
+    denied = http.post(f"/mcp-oauth/requests/{authorize()}/deny", headers=bearer)
     assert parse_qs(urlsplit(denied.json()["redirect_to"]).query)["error"] == ["access_denied"]
 
 
-CIMD_URL = "https://client.example/oauth/client.json"
-CIMD_DOC = {
-    "client_id": CIMD_URL, "client_name": "Example", "redirect_uris": ["http://127.0.0.1:*/callback"],
-    "grant_types": ["authorization_code", "refresh_token"], "token_endpoint_auth_method": "none",
-}
-
-
-def _serve_cimd(monkeypatch, doc):
-    import json
-
-    from fastmcp.server.auth import cimd
-    from fastmcp.server.auth.ssrf import SSRFFetchResponse
-
-    async def fetch(url, **kwargs):
-        assert url == CIMD_URL
-        return SSRFFetchResponse(content=json.dumps(doc).encode(), status_code=200, headers={})
-
-    monkeypatch.setattr(cimd, "ssrf_safe_fetch_response", fetch)
-
-
-def _authorize_cimd(app, redirect):
+def _authorize_cimd(app, redirect, client_id=CIMD_URL):
     challenge = base64.urlsafe_b64encode(hashlib.sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
 
     async def run():
         async with _client(app) as http:
             return await http.get("/authorize", params={
-                "response_type": "code", "client_id": CIMD_URL, "redirect_uri": redirect, "code_challenge": challenge,
+                "response_type": "code", "client_id": client_id, "redirect_uri": redirect, "code_challenge": challenge,
                 "code_challenge_method": "S256", "state": "s", "scope": "catix"})
 
     return asyncio.run(run())
@@ -249,7 +217,51 @@ def test_discovery_advertises_cimd(server):
         async with _client(server) as http:
             return await http.get("/.well-known/oauth-authorization-server")
 
-    assert asyncio.run(run()).json()["client_id_metadata_document_supported"] is True
+    metadata = asyncio.run(run()).json()
+    assert metadata["client_id_metadata_document_supported"] is True
+    assert "none" in metadata["token_endpoint_auth_methods_supported"]
+    assert "registration_endpoint" not in metadata
+
+
+def test_clients_cannot_register_dynamically(server):
+    async def run():
+        async with _client(server) as http:
+            return await http.post("/register", json={"redirect_uris": ["http://127.0.0.1:1/cb"]})
+
+    assert asyncio.run(run()).status_code == 404
+
+
+def test_cimd_client_authenticates_with_private_key_jwt(server, monkeypatch):
+    """ChatGPT's CIMD document asks for private_key_jwt: the token request must carry an assertion signed by the published key."""
+    import time
+
+    from joserfc import jwt
+    from joserfc.jwk import RSAKey
+
+    key = RSAKey.generate_key(2048, parameters={"kid": "k1"})
+    doc = {**CIMD_DOC, "token_endpoint_auth_method": "private_key_jwt", "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+           "jwks": {"keys": [key.as_dict(private=False)]}}
+    _serve_cimd(monkeypatch, doc)
+    redirect = "http://127.0.0.1:5555/callback"
+    request = parse_qs(urlsplit(_authorize_cimd(server, redirect).headers["location"]).query)["request"][0]
+
+    def assertion(signer, aud="http://localhost/token", jti="j1"):
+        claims = {"iss": CIMD_URL, "sub": CIMD_URL, "aud": aud, "exp": int(time.time()) + 60, "jti": jti}
+        return jwt.encode({"alg": "RS256", "kid": "k1"}, claims, signer)
+
+    async def exchange(client_assertion):
+        back = parse_qs(urlsplit(await mcp_oauth.provider().approve_request(request, "alice", EMAIL)).query)
+        async with _client(server) as http:
+            return await http.post("/token", data={
+                "grant_type": "authorization_code", "code": back["code"][0], "redirect_uri": redirect, "client_id": CIMD_URL,
+                "code_verifier": VERIFIER, "client_assertion_type": "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                "client_assertion": client_assertion})
+
+    forged = asyncio.run(exchange(assertion(RSAKey.generate_key(2048, parameters={"kid": "k1"}))))
+    assert forged.status_code == 401, forged.text
+    request = parse_qs(urlsplit(_authorize_cimd(server, redirect).headers["location"]).query)["request"][0]
+    accepted = asyncio.run(exchange(assertion(key, jti="j2")))
+    assert accepted.status_code == 200, accepted.text
 
 
 def test_cimd_client_signs_in_without_registering(server, monkeypatch):
@@ -280,11 +292,17 @@ def test_cimd_client_signs_in_without_registering(server, monkeypatch):
     assert token.json()["access_token"] and token.json()["refresh_token"]
 
 
+@pytest.mark.parametrize("client_id", ["0b6c1f0e-7d5a-4c52-9a43-2f6a0f4b7c11", "http://client.example/oauth/client.json"])
+def test_a_client_id_that_is_not_a_public_https_url_is_refused(server, client_id):
+    response = _authorize_cimd(server, "http://127.0.0.1:5555/callback", client_id)
+    assert response.status_code == 400, response.text
+
+
 @pytest.mark.parametrize("doc,redirect", [
     (CIMD_DOC, "https://evil.example/cb"),
+    ({**CIMD_DOC, "redirect_uris": ["javascript:alert(document.cookie)//"]}, "javascript:alert(document.cookie)//"),
     ({**CIMD_DOC, "client_id": "https://client.example/other.json"}, "http://127.0.0.1:5555/callback"),
-    ({**CIMD_DOC, "token_endpoint_auth_method": "private_key_jwt"}, "http://127.0.0.1:5555/callback"),
-], ids=["foreign-redirect", "client-id-mismatch", "private-key-jwt"])
+], ids=["foreign-redirect", "script-redirect", "client-id-mismatch"])
 def test_cimd_client_is_refused(server, monkeypatch, doc, redirect):
     _serve_cimd(monkeypatch, doc)
     response = _authorize_cimd(server, redirect)
@@ -349,26 +367,3 @@ def test_academic_calendar_of_a_named_group(server, monkeypatch):
     result = call(server, "get_academic_calendar", {"group": "B25-CSE-01"})
     assert not result.is_error
     assert asked == [["B25-CSE-01"]]
-
-
-def test_a_token_issue_renews_the_clients_expiry(server):
-    """An active client must outlive its refresh tokens; an abandoned registration expires."""
-    async def ttl(client_id):
-        store = mcp_oauth.provider()._clients._key_value
-        entry = await store.ttl(key=client_id, collection="catix-mcp-oauth-clients")
-        return entry[1]
-
-    tokens = sign_in(server)
-    first = asyncio.run(ttl(tokens["client_id"]))
-    assert first is not None and first <= mcp_oauth.CLIENT_TTL
-    # age the registration, then refresh: the expiry is back to the full period
-    async def age_and_refresh():
-        provider = mcp_oauth.provider()
-        client = await provider.get_client(tokens["client_id"])
-        await provider._clients.put(key=tokens["client_id"], value=client, ttl=60)
-        async with _client(server) as http:
-            await http.post("/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
-                                            "client_id": tokens["client_id"]})
-        return await ttl(tokens["client_id"])
-
-    assert asyncio.run(age_and_refresh()) > 3600

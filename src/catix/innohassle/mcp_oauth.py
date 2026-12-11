@@ -1,6 +1,6 @@
 """Catix as the OAuth authorization server of its public MCP server.
 
-MCP clients register, authorize and exchange tokens with Catix only. The user is identified on a consent page of
+MCP clients identify themselves by a metadata document URL (CIMD, no registration), authorize and exchange tokens with Catix only. The user is identified on a consent page of
 innohassle.ru, which hands the browser's InNoHassle token to the Catix API (`api/mcp_oauth.py`) once; Catix then issues
 its own access JWTs (carrying the uid and email) and rotating refresh tokens. State lives in Redis (or memory without it)."""
 
@@ -9,10 +9,10 @@ import hashlib
 import logging
 import secrets
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
-from fastmcp.server.auth.cimd import CIMDClientManager
-from fastmcp.server.auth.auth import ClientRegistrationOptions, OAuthProvider, RevocationOptions
+from fastmcp.server.auth.auth import ClientRegistrationOptions, OAuthProvider, PrivateKeyJWTClientAuthenticator, RevocationOptions, TokenHandler
+from fastmcp.server.auth.cimd import ASSERTION_ALGORITHMS, CIMDClientManager
 from fastmcp.server.auth.jwt_issuer import JWTIssuer, derive_jwt_key
 from joserfc.errors import JoseError
 from key_value.aio.adapters.pydantic import PydanticAdapter
@@ -24,7 +24,6 @@ from mcp.server.auth.provider import (
     AuthorizationCode,
     AuthorizationParams,
     RefreshToken,
-    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
@@ -43,24 +42,6 @@ REQUEST_TTL = 600
 CODE_TTL = 300
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
-CLIENT_TTL = 90 * 24 * 3600  # longer than REFRESH_TTL: the token endpoint needs the client to refresh; renewed on every token issue
-
-
-# The consent page sends the browser to the registered redirect URI, so a scheme that runs code or shows a page of the
-# attacker (javascript:, data:) on innohassle.ru's origin must never be registered.
-_UNSAFE_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "blob", "about", "filesystem", "view-source"})
-_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
-MAX_CLIENT_NAME = 100
-
-
-def _safe_redirect_uri(uri: str) -> bool:
-    parts = urlsplit(uri)
-    scheme = parts.scheme.lower()
-    if scheme == "https":
-        return bool(parts.hostname) and not parts.username
-    if scheme == "http":
-        return parts.hostname in _LOOPBACK  # a native app's loopback redirect (RFC 8252)
-    return bool(scheme) and scheme not in _UNSAFE_SCHEMES  # app schemes: cursor://, vscode://
 
 
 class _Pending(BaseModel):
@@ -100,25 +81,24 @@ class CatixOAuthProvider(OAuthProvider):
         base = str(settings.public_api_url).rstrip("/")
         super().__init__(
             base_url=base,
-            client_registration_options=ClientRegistrationOptions(enabled=True, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
+            client_registration_options=ClientRegistrationOptions(enabled=False, valid_scopes=[SCOPE], default_scopes=[SCOPE]),
             revocation_options=RevocationOptions(enabled=True),
             required_scopes=[SCOPE],
         )
         self._jwt = JWTIssuer(issuer=base, audience=f"{base}/mcp", signing_key=signing_key)
-        self._clients = PydanticAdapter(store, OAuthClientInformationFull, "catix-mcp-oauth-clients", raise_on_validation_error=True)
         self._requests = PydanticAdapter(store, _Pending, "catix-mcp-oauth-requests", raise_on_validation_error=True)
         self._codes = PydanticAdapter(store, _Code, "catix-mcp-oauth-codes", raise_on_validation_error=True)
         self._refresh = PydanticAdapter(store, _Grant, "catix-mcp-oauth-refresh", raise_on_validation_error=True)
         self._cimd = CIMDClientManager(enable_cimd=True, default_scope=SCOPE)
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
-        if not self._cimd.is_cimd_client_id(client_id):
-            return await self._clients.get(key=client_id)
+        if not self._cimd.is_cimd_client_id(client_id):  # the manager would try to fetch whatever it is given
+            return None
         client = await self._cimd.get_client(client_id)  # None (and a FastMCP warning) when the document is unreachable or invalid
         if client is None:
             return None
-        if client.token_endpoint_auth_method != "none":
-            log.warning("MCP CIMD client refused: only public clients are supported client_id=%s", client_id)
+        if client.token_endpoint_auth_method == "private_key_jwt" and not (client.cimd_document.jwks_uri or client.cimd_document.jwks):  # ty: ignore[unresolved-attribute]
+            log.warning("MCP CIMD client refused: private_key_jwt without a key set client_id=%s", client_id)
             return None
         client.scope = SCOPE
         return client
@@ -132,27 +112,22 @@ class CatixOAuthProvider(OAuthProvider):
         )
         metadata.issuer = self.issuer_url  # ty: ignore[invalid-assignment]
         metadata.client_id_metadata_document_supported = True
+        metadata.token_endpoint_auth_methods_supported = ["none", "private_key_jwt"]
+        metadata.token_endpoint_auth_signing_alg_values_supported = sorted(ASSERTION_ALGORITHMS)
         handler = cors_middleware(MetadataHandler(metadata).handle, ["GET", "OPTIONS"])
-        return [
-            Route(route.path, endpoint=handler, methods=route.methods, name=route.name, include_in_schema=route.include_in_schema)
-            if isinstance(route, Route) and route.path == "/.well-known/oauth-authorization-server" else route
-            for route in routes
-        ]
-
-    async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        options = self.client_registration_options
-        if client_info.scope is not None and options is not None and options.valid_scopes is not None:
-            invalid = set(client_info.scope.split()) - set(options.valid_scopes)
-            if invalid:
-                raise ValueError(f"Requested scopes are not valid: {', '.join(sorted(invalid))}")
-        if client_info.client_id is None:
-            raise ValueError("client_id is required for client registration")
-        if not client_info.redirect_uris or not all(_safe_redirect_uri(str(uri)) for uri in client_info.redirect_uris):
-            raise RegistrationError("invalid_redirect_uri", "Redirect URIs must be https, http on the loopback, or an app scheme")
-        if client_info.client_name is not None:
-            client_info.client_name = client_info.client_name[:MAX_CLIENT_NAME]
-        await self._clients.put(key=client_info.client_id, value=client_info, ttl=CLIENT_TTL)
-        log.info("MCP client registered client_id=%s name=%r", client_info.client_id, client_info.client_name)
+        token_handler = TokenHandler(
+            provider=self,
+            client_authenticator=PrivateKeyJWTClientAuthenticator(self, self._cimd, f"{str(self.base_url).rstrip('/')}/token"),
+        )
+        token = cors_middleware(token_handler.handle, ["POST", "OPTIONS"])
+        patched: list[Route] = []
+        for route in routes:
+            if isinstance(route, Route) and route.path == "/.well-known/oauth-authorization-server":
+                route = Route(route.path, endpoint=handler, methods=route.methods, name=route.name, include_in_schema=route.include_in_schema)
+            elif isinstance(route, Route) and route.path == "/token":
+                route = Route("/token", endpoint=token, methods=["POST", "OPTIONS"])
+            patched.append(route)
+        return patched
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         assert client.client_id is not None
@@ -216,9 +191,6 @@ class CatixOAuthProvider(OAuthProvider):
             client_id=client_id, scopes=scopes, jti=secrets.token_urlsafe(16), expires_in=ACCESS_TTL,
             subject=uid, extra_claims={"email": email},
         )
-        client = await self._clients.get(key=client_id)
-        if client is not None:  # an active client does not expire; an abandoned registration does
-            await self._clients.put(key=client_id, value=client, ttl=CLIENT_TTL)
         refresh = secrets.token_urlsafe(32)
         log.info("MCP tokens issued client_id=%s uid=%s", client_id, uid)
         await self._refresh.put(key=_refresh_key(refresh), ttl=REFRESH_TTL, value=_Grant(

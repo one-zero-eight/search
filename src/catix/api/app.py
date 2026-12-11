@@ -12,7 +12,7 @@
     GET/POST/PUT/DELETE /admin/*          the Catix admin panel of the site (/search/admin): admins, Telegram and MAX sources, proposals, abuse
     POST /users/my-calendar/events/{id}  the "➕ В мой календарь" button under an answer of /ask/ (its calendar_events)
     POST /mcp                            the public MCP server (OAuth issued by Catix itself): search, chats, wiki, calendar, Moodle
-    /authorize, /token, /register, /revoke, /.well-known/*   its OAuth endpoints and metadata
+    /authorize, /token, /revoke, /.well-known/*   its OAuth endpoints and metadata
     GET/POST /mcp-oauth/requests/*       the consent page of innohassle.ru approves or denies an MCP client with the user's token
 """
 
