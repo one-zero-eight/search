@@ -144,6 +144,24 @@ def test_chat_search_is_scoped_to_the_groups_of_the_signed_in_account(server, mo
     assert result["sources"]["m0"]["kind"] == "chat"
 
 
+@pytest.mark.parametrize("uri,accepted", [
+    ("javascript:alert(document.cookie)//", False), ("data:text/html,x", False), ("http://evil.example/cb", False),
+    ("https://chatgpt.com/connector/oauth/abc", True), ("http://127.0.0.1:33418/callback", True), ("cursor://anysphere/oauth", True),
+])
+def test_only_safe_redirect_uris_register(server, uri, accepted):
+    """The consent page sends the browser to the registered redirect URI: a script URI would run on innohassle.ru."""
+    async def run():
+        async with _client(server) as http:
+            return await http.post("/register", json={
+                "redirect_uris": [uri], "client_name": "x", "token_endpoint_auth_method": "none",
+                "grant_types": ["authorization_code"], "response_types": ["code"], "scope": "catix"})
+
+    response = asyncio.run(run())
+    assert (response.status_code == 201) is accepted
+    if not accepted:
+        assert response.json()["error"] == "invalid_redirect_uri"
+
+
 def test_refresh_tokens_rotate(server):
     tokens = sign_in(server)
 
@@ -250,3 +268,26 @@ def test_academic_calendar_of_a_named_group(server, monkeypatch):
     result = call(server, "get_academic_calendar", {"group": "B25-CSE-01"})
     assert not result.is_error
     assert asked == [["B25-CSE-01"]]
+
+
+def test_a_token_issue_renews_the_clients_expiry(server):
+    """An active client must outlive its refresh tokens; an abandoned registration expires."""
+    async def ttl(client_id):
+        store = mcp_oauth.provider()._clients._key_value
+        entry = await store.ttl(key=client_id, collection="catix-mcp-oauth-clients")
+        return entry[1]
+
+    tokens = sign_in(server)
+    first = asyncio.run(ttl(tokens["client_id"]))
+    assert first is not None and first <= mcp_oauth.CLIENT_TTL
+    # age the registration, then refresh: the expiry is back to the full period
+    async def age_and_refresh():
+        provider = mcp_oauth.provider()
+        client = await provider.get_client(tokens["client_id"])
+        await provider._clients.put(key=tokens["client_id"], value=client, ttl=60)
+        async with _client(server) as http:
+            await http.post("/token", data={"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
+                                            "client_id": tokens["client_id"]})
+        return await ttl(tokens["client_id"])
+
+    assert asyncio.run(age_and_refresh()) > 3600
