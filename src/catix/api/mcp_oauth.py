@@ -16,7 +16,9 @@ _GONE = HTTPException(404, "The request expired or was already used")
 
 class McpConsentRequest(BaseModel):
     client_name: str | None
-    "The name the client gave itself at registration: unverified"
+    "The client's name: from its metadata document when verified_client_host is set, otherwise chosen by the client itself"
+    verified_client_host: str | None
+    "The domain of a client identified by its metadata document (CIMD): its name and redirect URIs are published there. None for a self-registered client, whose name is unverified"
     redirect_target: str
     "Where the browser returns to after the answer: scheme and host of the client's redirect URI"
     scopes: list[str]
@@ -34,7 +36,11 @@ async def get_request(request_id: str, user: VerifiedDep) -> McpConsentRequest:
     except mcp_oauth.ConsentRequestGone:
         raise _GONE from None
     parts = urlsplit(pending.redirect_uri)
-    return McpConsentRequest(client_name=pending.client_name, redirect_target=f"{parts.scheme}://{parts.netloc}", scopes=pending.scopes)
+    verified = urlsplit(pending.client_id).hostname if pending.client_id.startswith("https://") else None
+    return McpConsentRequest(
+        client_name=pending.client_name, verified_client_host=verified,
+        redirect_target=f"{parts.scheme}://{parts.netloc}", scopes=pending.scopes,
+    )
 
 
 @router.post("/requests/{request_id}/approve")

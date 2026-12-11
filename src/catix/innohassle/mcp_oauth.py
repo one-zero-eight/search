@@ -11,6 +11,7 @@ import secrets
 import time
 from urllib.parse import urlencode, urlsplit
 
+from fastmcp.server.auth.cimd import CIMDClientManager
 from fastmcp.server.auth.auth import ClientRegistrationOptions, OAuthProvider, RevocationOptions
 from fastmcp.server.auth.jwt_issuer import JWTIssuer, derive_jwt_key
 from joserfc.errors import JoseError
@@ -28,7 +29,10 @@ from mcp.server.auth.provider import (
     construct_redirect_uri,
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from mcp.server.auth.handlers.metadata import MetadataHandler
+from mcp.server.auth.routes import build_metadata, cors_middleware
 from pydantic import BaseModel
+from starlette.routing import Route
 
 from catix.settings import settings
 
@@ -105,9 +109,35 @@ class CatixOAuthProvider(OAuthProvider):
         self._requests = PydanticAdapter(store, _Pending, "catix-mcp-oauth-requests", raise_on_validation_error=True)
         self._codes = PydanticAdapter(store, _Code, "catix-mcp-oauth-codes", raise_on_validation_error=True)
         self._refresh = PydanticAdapter(store, _Grant, "catix-mcp-oauth-refresh", raise_on_validation_error=True)
+        self._cimd = CIMDClientManager(enable_cimd=True, default_scope=SCOPE)
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
-        return await self._clients.get(key=client_id)
+        if not self._cimd.is_cimd_client_id(client_id):
+            return await self._clients.get(key=client_id)
+        client = await self._cimd.get_client(client_id)  # None (and a FastMCP warning) when the document is unreachable or invalid
+        if client is None:
+            return None
+        if client.token_endpoint_auth_method != "none":
+            log.warning("MCP CIMD client refused: only public clients are supported client_id=%s", client_id)
+            return None
+        client.scope = SCOPE
+        return client
+
+    def get_routes(self, mcp_path: str | None = None) -> list[Route]:
+        routes = super().get_routes(mcp_path)
+        assert self.base_url is not None
+        metadata = build_metadata(
+            self.base_url, self.service_documentation_url,
+            self.client_registration_options or ClientRegistrationOptions(), self.revocation_options or RevocationOptions(),
+        )
+        metadata.issuer = self.issuer_url  # ty: ignore[invalid-assignment]
+        metadata.client_id_metadata_document_supported = True
+        handler = cors_middleware(MetadataHandler(metadata).handle, ["GET", "OPTIONS"])
+        return [
+            Route(route.path, endpoint=handler, methods=route.methods, name=route.name, include_in_schema=route.include_in_schema)
+            if isinstance(route, Route) and route.path == "/.well-known/oauth-authorization-server" else route
+            for route in routes
+        ]
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         options = self.client_registration_options
