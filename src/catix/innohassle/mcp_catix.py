@@ -12,10 +12,12 @@ from typing import Annotated
 
 from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
-from fastmcp.tools import tool
+from fastmcp.tools import ToolResult, tool
+from fastmcp.utilities.types import Image
 from langchain.tools import ToolRuntime
 from langgraph.types import Command
-from pydantic import ValidationError
+from mcp.types import TextContent
+from pydantic import Field, ValidationError
 
 from catix import groups
 from catix.agent import calendar_tools, moodle_tools, sources, tools
@@ -95,3 +97,29 @@ get_academic_calendar = _expose(tools.get_academic_calendar, prepare=_named_grou
 get_my_moodle = _expose(moodle_tools.get_my_moodle)
 find_moodle_files = _expose(moodle_tools.find_moodle_files)
 read_moodle_file = _expose(moodle_tools.read_moodle_file)
+
+
+@tool(name="view_moodle_file", **metadata())
+def view_moodle_file(
+    file: Annotated[str, Field(
+        pattern=r"^[0-9a-f]{12,64}$",
+        description="The `file` of a find_moodle_files or read_moodle_file result or of a moodle piece of search",
+    )],
+    page_from: Annotated[int, Field(ge=1, description="The first page (slide) to show, as read_moodle_file numbers them")] = 1,
+    page_to: Annotated[int | None, Field(
+        ge=1, description="The last page to show (inclusive), at most 5 pages a call; omit for page_from alone",
+    )] = None,
+    *, account: str = Depends(require_signed_in),
+) -> ToolResult:
+    """Look at pages of one of your Moodle files as images (JPEG), at most 5 a call: when the text read_moodle_file gives is
+    doubtful (it has `ocr`: a scan read by OCR) or garbled (formulas, tables, diagrams, pictures). PDF, Office files and
+    pictures; a text file has no images."""
+    context = _context()
+    head, images = moodle_tools.view_pages(context.innohassle_id, context.verified_study_groups, file, page_from, page_to)
+    return ToolResult(
+        content=[
+            TextContent(type="text", text=json.dumps(head, ensure_ascii=False)),
+            *(Image(data=image, format="jpeg").to_image_content() for image in images),
+        ],
+        structured_content=head,
+    )

@@ -2,9 +2,12 @@
 
 argv[1] is the file's suffix, stdin its bytes; stdout is one JSON object {"page_texts", "method", "pages", "skipped"}, where
 page_texts is a list of [page or null, text] (a PDF page or slide each; null: not paged) or null, and "outline" is the PDF's
-bookmarks [{"level", "title", "page"}]. argv[2] may be `outline`: then stdout is only {"outline"} (no text is read). Exit 75:
+bookmarks [{"level", "title", "page"}]. argv[2] may be `outline`: then stdout is only {"outline"} (no text is read). argv[2] may
+be `pages` with argv[3]/argv[4] the first/last page: then stdout is {"pages": <count>, "images": [base64 JPEG, ...]} for the
+pages in range that exist; no text is read and OCR never runs, so it never exits 75. Exit 75:
 no OCR engine is available (retry later); any other failure exits 1 without saying anything about the file."""
 
+import base64
 import io
 import json
 import resource
@@ -17,6 +20,8 @@ AWAY = 75
 IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
 OFFICE = {".doc", ".docx", ".rtf", ".odt", ".ppt", ".pptx", ".odp", ".xls", ".xlsx", ".ods"}
 MAX_OUTLINE = 500
+MAX_SIDE = 1600  # longest side of a page image, px
+JPEG_QUALITY = 85
 
 
 def _image(data: bytes, suffix: str):
@@ -110,12 +115,42 @@ def _pdf(pdf: Path) -> dict:
     return {"page_texts": opendataloader.split_pages(text), "method": method, "pages": pages, "outline": outline}
 
 
-def read(data: bytes, suffix: str, outline_only: bool = False) -> dict:
+def _jpeg(im) -> str:
+    from PIL import Image
+
+    im.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
+    rgba = im.convert("RGBA")
+    flat = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
+    buffer = io.BytesIO()
+    flat.save(buffer, format="JPEG", quality=JPEG_QUALITY)
+    return base64.b64encode(buffer.getvalue()).decode("ascii")
+
+
+def _page_images(pdf: Path, first: int, last: int) -> dict:
+    """{"pages": count, "images": [base64 JPEG of each page first..last that exists]}."""
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(str(pdf))
+    try:
+        count = len(doc)
+        images = []
+        for index in range(first - 1, min(last, count)):
+            page = doc[index]
+            width, height = page.get_size()
+            images.append(_jpeg(page.render(scale=MAX_SIDE / max(width, height)).to_pil()))
+        return {"pages": count, "images": images}
+    finally:
+        doc.close()
+
+
+def read(data: bytes, suffix: str, outline_only: bool = False, pages: tuple[int, int] | None = None) -> dict:
+    if pages is not None and suffix in IMAGE_FORMATS:
+        return {"pages": 1, "images": [_jpeg(_image(data, suffix))] if pages[0] == 1 else []}
     if outline_only and suffix != ".pdf" and suffix not in OFFICE:
         return {"outline": []}
-    if suffix in (".txt", ".md"):
+    if pages is None and suffix in (".txt", ".md"):
         return _plain(data)
-    if suffix in IMAGE_FORMATS:
+    if pages is None and suffix in IMAGE_FORMATS:
         return _ocr_image(data, suffix)
     if suffix != ".pdf" and suffix not in OFFICE:
         raise ValueError("format")
@@ -129,6 +164,8 @@ def read(data: bytes, suffix: str, outline_only: bool = False) -> dict:
             raise ValueError("conversion")
     if outline_only:
         return {"outline": _outline(path)}
+    if pages is not None:
+        return _page_images(path, *pages)
     return _pdf(path)
 
 
@@ -143,7 +180,9 @@ def main() -> None:
         raise ValueError("size")
     # Imported modules may print (tracing banner): only the result goes to the real stdout.
     out, sys.stdout = sys.stdout, sys.stderr
-    out.write(json.dumps(read(data, sys.argv[1], outline_only=len(sys.argv) > 2 and sys.argv[2] == "outline")))
+    mode = sys.argv[2] if len(sys.argv) > 2 else None
+    pages = (int(sys.argv[3]), int(sys.argv[4])) if mode == "pages" else None
+    out.write(json.dumps(read(data, sys.argv[1], outline_only=mode == "outline", pages=pages)))
 
 
 if __name__ == "__main__":

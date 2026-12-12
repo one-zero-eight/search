@@ -367,3 +367,22 @@ def test_academic_calendar_of_a_named_group(server, monkeypatch):
     result = call(server, "get_academic_calendar", {"group": "B25-CSE-01"})
     assert not result.is_error
     assert asked == [["B25-CSE-01"]]
+
+
+def test_moodle_pages_come_as_images(server, monkeypatch):
+    from catix import moodle_files, moodle_sync
+    from catix.moodle_files import MoodleFile
+
+    monkeypatch.setattr(moodle_sync, "scopes", lambda uid, groups, ids=None: [moodle_sync.Scope("alice", 1, True)])
+    monkeypatch.setattr(moodle_files, "files", lambda found, words=None, sha256=None: [MoodleFile(
+        "ab" * 32, "Lecture 5.pdf", "Course one", "Course one › Lecture 5.pdf", "https://m/x.pdf", 2048, None, "read", 4, None, [],
+        False, True)])
+    monkeypatch.setattr(moodle_files, "page_images", lambda sha, a, b: (4, [b"\xff\xd8one", b"\xff\xd8two"]))
+    result = call(server, "view_moodle_file", {"file": "ab" * 6, "page_from": 2, "page_to": 3})
+    assert not result.is_error
+    images = [c for c in result.content if c.type == "image"]
+    assert len(images) == 2 and all(c.mimeType == "image/jpeg" for c in images)
+    assert base64.b64decode(images[0].data) == b"\xff\xd8one"
+    assert result.structured_content["shown"] == [2, 3] and "ocr" in result.structured_content
+    refused = call(server, "view_moodle_file", {"file": "ab" * 6, "page_from": 1, "page_to": 6})
+    assert refused.structured_content["error"].startswith("At most 5 pages")

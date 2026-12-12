@@ -7,6 +7,7 @@ layer, LibreOffice to PDF, LightOnOCR for scans and images), and cuts it into `m
 cuts the course texts (`chunk_texts`) into the same table. The embeddings worker (`embed_batch`) embeds them. `search` looks
 in the pieces of the user's course files and texts and of those their study group shares."""
 
+import base64
 import logging
 import os
 import re
@@ -55,6 +56,7 @@ SUFFIXES = {
 }
 INLINE = {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".md"}  # shown in the browser; the rest are downloaded
 READ_TIMEOUT = 1800  # seconds
+PAGES_TIMEOUT = 180  # seconds to render page images (an Office file is converted to PDF first)
 LEASE = timedelta(hours=2)
 MAX_ATTEMPTS = 3
 EMBED_BATCH = 32
@@ -80,7 +82,7 @@ class Extracted:
     outline: list[dict] = field(default_factory=list)
 
 
-def _run_reader(data: bytes, suffix: str, *extra: str) -> dict:
+def _run_reader(data: bytes, suffix: str, *extra: str, timeout: int = READ_TIMEOUT) -> dict:
     """Run moodle_file_reader.py in a subprocess without credentials (the bytes are untrusted) and return its JSON; it and its
     descendants (LibreOffice, the JVM, poppler) are killed when it ends."""
     import json
@@ -101,7 +103,7 @@ def _run_reader(data: bytes, suffix: str, *extra: str) -> dict:
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 env=env, cwd=work, start_new_session=True,
             )
-            output, _ = process.communicate(data, timeout=READ_TIMEOUT)
+            output, _ = process.communicate(data, timeout=timeout)
         except (subprocess.TimeoutExpired, OSError):
             raise ReadFailed("timed out or could not start") from None
         finally:
@@ -131,6 +133,12 @@ def read_file(data: bytes, suffix: str) -> Extracted:
 def read_outline(data: bytes, suffix: str) -> list[dict]:
     """Only the outline (bookmarks) of an uploaded file, without reading its text."""
     return _run_reader(data, suffix, "outline")["outline"]
+
+
+def render_pages(data: bytes, suffix: str, page_from: int, page_to: int) -> tuple[int, list[bytes]]:
+    """(the file's page count, JPEG images of its pages page_from..page_to that exist), rendered by moodle_file_reader.py in its sandbox."""
+    result = _run_reader(data, suffix, "pages", str(page_from), str(page_to), timeout=PAGES_TIMEOUT)
+    return result["pages"], [base64.b64decode(image) for image in result["images"]]
 
 
 def fill_outlines() -> tuple[int, int]:
@@ -207,6 +215,7 @@ class MoodleFile:
     note: str | None
     outline: list[dict] | None
     shared: bool
+    ocr: bool = False  # its text was read by OCR (moodle_blobs.method "ocr (…)")
 
     @property
     def stored(self) -> bool:
@@ -218,7 +227,7 @@ _FILES = moodle_sync.SCOPE_CTE + """
     SELECT * FROM (
         SELECT DISTINCT ON (coalesce(f.sha256, f.url)) s.own, mc.fullname AS course, sec.position AS sec_pos, m.position AS mod_pos,
                f.position AS file_pos, sec.name AS section, m.name AS module, f.filename, f.url, f.sha256, f.size_bytes,
-               f.modified_at, b.status AS blob_status, b.pages, b.note, b.outline
+               f.modified_at, b.status AS blob_status, b.pages, b.note, b.outline, coalesce(b.method LIKE 'ocr%%', false) AS ocr
         FROM s JOIN moodle_files f USING (innohassle_id, course_id)
         JOIN moodle_modules m USING (innohassle_id, course_id, module_id)
         JOIN moodle_sections sec ON sec.innohassle_id = s.innohassle_id AND sec.course_id = s.course_id AND sec.section_id = m.section_id
@@ -250,7 +259,7 @@ def files(found: list[moodle_sync.Scope], *, words: str | None = None, sha256: s
             r["sha256"], r["filename"], r["course"], " › ".join(p for p in (r["course"], r["section"], r["module"], r["filename"]) if p),
             r["url"], r["size_bytes"], r["modified_at"],
             moodle_sync.TEXT_STATUS["not_offered" if r["sha256"] is None else r["blob_status"]],
-            r["pages"], r["note"], r["outline"], not r["own"],
+            r["pages"], r["note"], r["outline"], not r["own"], r["ocr"],
         )
         for r in rows
     ]
@@ -270,6 +279,15 @@ def file_pages(sha256: str) -> tuple[list[tuple[int, str]], bool]:
         else:
             pages.append((number, r["text"]))
     return pages, paged and bool(rows)
+
+
+def page_images(sha256: str, page_from: int, page_to: int) -> tuple[int, list[bytes]] | None:
+    """render_pages of a stored file; None when the server does not hold its bytes. The caller has checked access."""
+    with pg.connection() as conn:
+        row = conn.execute("SELECT suffix, data FROM moodle_blobs WHERE sha256 = %s", (sha256,)).fetchone()
+    if row is None:
+        return None
+    return render_pages(bytes(row["data"]), row["suffix"], page_from, page_to)
 
 
 def heads(shas: list[str]) -> dict[str, list[tuple[int, str]]]:

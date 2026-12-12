@@ -6,6 +6,7 @@ syncs: they read the materials and dates the course's owner shares, never grades
 
 import math
 from datetime import date, datetime, time, timedelta
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -30,6 +31,8 @@ MAX_FILES = 30
 CONTENTS_FILES = 5  # listed files that carry contents
 READ_CHARS = 12000  # one read: ~5k tokens
 TIME_FORMAT = "%Y-%m-%d %a %H:%M"
+MAX_VIEW_PAGES = 5
+OCR_NOTE = "read from a scan by OCR: letters, numbers and formulas may be misread"
 
 NOT_ALLOWED = (
     "Moodle data is read only for a user signed in on innohassle.ru with Moodle sync on in the InNoHassle browser extension, "
@@ -311,6 +314,19 @@ def _text(pages: list[tuple[int, str]]) -> dict:
     return result
 
 
+def _find_file(
+    innohassle_id: str | None, study_groups: tuple[str, ...], file: str
+) -> tuple[MoodleFile | None, str | None]:
+    """One of the asker's files by its `file` (a sha256 prefix), or the error to tell the model."""
+    found = moodle_sync.scopes(innohassle_id, study_groups)
+    listed = moodle_files.files(found, sha256=file) if found else []
+    if not listed:
+        return None, "No such file among the asker's Moodle files: use the `file` of a find_moodle_files or search result."
+    if len(listed) > 1:
+        return None, "Several files start with that `file`: give the whole id from the result."
+    return listed[0], None
+
+
 @tool(args_schema=ReadMoodleFileArgs)
 def read_moodle_file(runtime: ToolRuntime, file: str, page_from: int = 1, page_to: int | None = None) -> Command:
     """Read pages of one of the asker's Moodle files (a contents entry, or from the start); `next_page` goes on. A file longer
@@ -326,16 +342,14 @@ def read_moodle_file(runtime: ToolRuntime, file: str, page_from: int = 1, page_t
         return done({"error": NOT_ALLOWED})
     if page_to is not None and page_to < page_from:
         return done({"error": "page_to must not be before page_from."})
-    found = moodle_sync.scopes(innohassle_id, study_groups)
-    listed = moodle_files.files(found, sha256=file) if found else []
-    if not listed:
-        return done({"error": "No such file among the asker's Moodle files: use the `file` of a find_moodle_files or search result."})
-    if len(listed) > 1:
-        return done({"error": "Several files start with that `file`: give the whole id from the result."})
-    f = listed[0]
+    f, error = _find_file(innohassle_id, study_groups, file)
+    if f is None:
+        return done({"error": error})
     head: dict = {"ref": _ref(f, collector), "name": f.filename, "path": f.path, "course": f.course, "shared": f.shared}
     if f.status != "read":
         return done({**head, "error": UNREAD[f.status].format(note=f.note or "no reason given")})
+    if f.ocr:
+        head["ocr"] = OCR_NOTE
     pages, paged = moodle_files.file_pages(f.sha256)
     if not pages:
         return done({**head, "error": "No text was found in this file (pictures only, or a scan that could not be read): it can still be sent."})
@@ -350,6 +364,43 @@ def read_moodle_file(runtime: ToolRuntime, file: str, page_from: int = 1, page_t
     if paged and page_from == 1 and page_to is None and sum(len(t) for _, t in pages) > READ_CHARS:
         head |= contents_of(f.outline, [(p, t[:300]) for p, t in pages], last)
     return done({**head, **_text(wanted)})
+
+
+def view_pages(
+    innohassle_id: str | None, study_groups: tuple[str, ...], file: str, page_from: int, page_to: int | None
+) -> tuple[dict, list[bytes]]:
+    """Pages page_from..page_to (page_from alone without page_to) of one of the asker's Moodle files as JPEG images, and what
+    they are; ({"error": ...}, []) when they cannot be shown."""
+    if not innohassle_id and not study_groups:
+        return {"error": NOT_ALLOWED}, []
+    end = page_to or page_from
+    if end < page_from:
+        return {"error": "page_to must not be before page_from."}, []
+    if end - page_from + 1 > MAX_VIEW_PAGES:
+        return {"error": f"At most {MAX_VIEW_PAGES} pages a call: narrow page_from–page_to."}, []
+    f, error = _find_file(innohassle_id, study_groups, file)
+    if f is None:
+        return {"error": error}, []
+    head: dict = {"name": f.filename, "path": f.path, "course": f.course, "shared": f.shared, "url": f.url}
+    not_held = "The server does not hold this file: only its Moodle `url` can be opened."
+    if not f.stored:
+        return {**head, "error": not_held}, []
+    if Path(f.filename).suffix.lower() in (".txt", ".md"):
+        return {**head, "error": "A text file has no page images: read_moodle_file gives its exact text."}, []
+    try:
+        rendered = moodle_files.page_images(f.sha256, page_from, end)
+    except (moodle_files.ReadFailed, moodle_files.OcrAway):
+        return {**head, "error": "The pages of this file could not be rendered."}, []
+    if rendered is None:
+        return {**head, "error": not_held}, []
+    count, images = rendered
+    head["pages"] = count
+    if not images:
+        return {**head, "error": f"No page {page_from}: the file has {count} pages."}, []
+    head["shown"] = [page_from, page_from + len(images) - 1]
+    if f.ocr:
+        head["ocr"] = OCR_NOTE
+    return head, images
 
 
 MOODLE_TOOLS = [get_my_moodle, find_moodle_files, read_moodle_file]

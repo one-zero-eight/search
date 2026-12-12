@@ -1,6 +1,7 @@
 """The table of contents of a Moodle file (moodle_files.contents_of), the outline the reader sandbox parses, and the tools that
 find and read a file by pages (agent/moodle_tools.py). Offline: the database reads are replaced."""
 
+import dataclasses
 import json
 from types import SimpleNamespace
 
@@ -86,6 +87,11 @@ def test_the_reader_sandbox_reads_the_outline_of_a_pdf_only():
     assert moodle_files.read_outline(b"hello", ".txt") == []
 
 
+def test_the_reader_sandbox_renders_pdf_pages_as_jpeg():
+    count, images = moodle_files.render_pages(pdf_with_outline([("Intro", 0)], pages=3), ".pdf", 2, 5)
+    assert count == 3 and len(images) == 2 and all(image.startswith(b"\xff\xd8") for image in images)
+
+
 # ---- the tools
 
 PAGES = [(1, "a" * 600), (2, "b" * 600), (3, "c" * 600), (4, "d" * 600)]
@@ -120,6 +126,12 @@ def test_a_long_file_is_read_by_pages_with_its_contents(rt):
     part = payload(moodle_tools.read_moodle_file.func(runtime=rt, file="ab" * 6, page_from=3, page_to=4))
     assert (part["read"], part["next_page"]) == ([3, 3], 4)
     assert "contents" not in part
+    assert "ocr" not in first
+
+
+def test_a_file_read_by_ocr_is_marked(rt, monkeypatch):
+    monkeypatch.setattr(moodle_files, "files", lambda found, words=None, sha256=None: [dataclasses.replace(a_file(), ocr=True)])
+    assert "ocr" in payload(moodle_tools.read_moodle_file.func(runtime=rt, file="ab" * 6))
 
 
 def test_a_backwards_range_is_refused(rt):
