@@ -5,6 +5,7 @@ from argparse import Namespace
 import pytest
 from fastapi.testclient import TestClient
 
+from catix import admins
 from catix.api.app import app
 from catix.innohassle import token
 from catix.docs import build, frontier, parse_requests, runner, sources
@@ -13,10 +14,16 @@ from catix.docs.sources import eduwiki, regulations, sites
 AUTH = {"Authorization": "Bearer good"}
 
 
+admin = [True]
+
+
 @pytest.fixture
 def client(monkeypatch):
     monkeypatch.setattr(token, "claims", lambda t: {"uid": "u1", "email": "a@innopolis.university"} if t == "good" else None)
     monkeypatch.setattr(sites, "SITES", {name: sites.SITES[name] for name in ("hotel", "campuslife")})
+    monkeypatch.setattr(admins, "is_admin", lambda uid: admin[0])
+    monkeypatch.setattr(admins, "seen", lambda *args: None)
+    admin[0] = True
 
     def never(*args, **kwargs):
         pytest.fail("the API read a source or built documents")
@@ -74,6 +81,21 @@ def test_sections_name_their_source(client, section, names, source, expected):
     response = client.post(f"/{section}/parse", params=[("sites", name) for name in names], headers=AUTH)
     assert response.status_code == 202, response.text
     assert (response.json()["source"], response.json()["sites"]) == (source, expected)
+
+
+def test_only_an_admin_queues_or_reads_requests(client, parse_queue):
+    """A new site is fetched from the server and its documents are served as official; a request's report tells what the server reached."""
+    admin[0] = True
+    first = client.post("/sites/parse?sites=hotel", headers=AUTH).json()["id"]
+    admin[0] = False
+    assert client.post("/sites/new", params={"url": "https://169.254.169.254/"}, headers=AUTH).status_code == 403
+    assert client.post("/sites/parse?sites=campuslife", headers=AUTH).status_code == 403
+    assert client.get(f"/parse/{first}", headers=AUTH).status_code == 403
+    assert [r.id for r in queued(parse_queue)] == [first]
+    admin[0] = True
+    accepted = client.post("/sites/new", params={"url": "https://example.edu/"}, headers=AUTH)
+    assert accepted.status_code == 202, accepted.text
+    assert client.get(f"/parse/{first}", headers=AUTH).status_code == 200
 
 
 def test_parser_routes_require_auth(client):

@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from catix.api.auth import VerifiedDep
+from catix.api.auth import AdminDep, VerifiedDep
 from catix.api.schemas import InfoSources
 from catix.docs import parse_requests
 from catix.docs.sources import sites as site_source
@@ -74,18 +74,19 @@ def selected_sites(section: str, names: list[str] | None) -> list[str]:
 @router.post("/{section}/parse", status_code=202, responses={
     400: {"description": "Invalid site selection or flags"},
     401: {"description": "Unauthorized"},
+    403: {"description": "Only for Catix admins"},
     410: {"description": "Source has no parser"},
     503: {"description": "The queue of the docs run (Redis) is not configured or does not answer"},
 })
 def run_parse_route(
-    _auth: VerifiedDep,
+    _auth: AdminDep,
     section: Section,
     indexing_is_needed: bool = Query(True, deprecated=True, description="Ignored: the run always writes the documents to the "
                                      "search index"),
     parsing_is_needed: bool = True,
     sites: list[str] | None = Query(default=None, description="Names from GET /sites; repeat to select several. Omit for all sites."),
 ) -> ParseRequest:
-    """Queue an update of the source for `catix-docs run` and answer at once (202) with the request; GET /parse/{id} follows it.
+    """Admins only. Queue an update of the source for `catix-docs run` and answer at once (202) with the request; GET /parse/{id} follows it.
 
     wiki/eduwiki: the pages of the eduwiki whose revision changed; academic-calendar: the КУГ PDFs the eduwiki page
     AcademicCalendar links, read again when their hash on Yandex Disk changed (no documents are made of them); sites/resources: the trusted sites named (all of them when
@@ -108,14 +109,15 @@ def run_parse_route(
 @router.post("/sites/new", status_code=202, tags=["Parsers"], responses={
     400: {"description": "Not an address of a site, a blocked host, a site the catalog has, or a name taken"},
     401: {"description": "Unauthorized"},
+    403: {"description": "Only for Catix admins: a new site is crawled from the server and its documents are served as trusted"},
     503: {"description": "The queue of the docs run (Redis) is not configured or does not answer"},
 })
 def request_new_site_route(
-    _auth: VerifiedDep,
+    _auth: AdminDep,
     url: str = Query(..., description="The site's address: https://host/"),
     name: str | None = Query(None, description="Its name in the catalog; the host with dashes when omitted"),
 ) -> ParseRequest:
-    """Queue a new site for `catix-docs run`: the run adds it to the catalog, reads it and its documents, and says in the
+    """Admins only. Queue a new site for `catix-docs run`: the run adds it to the catalog, reads it and its documents, and says in the
     request (GET /parse/{id}) and to the admins what it read and what went wrong. A site the catalog has: /sites/parse."""
     try:
         request = site_source.request_new_site(url, name)
@@ -128,8 +130,8 @@ def request_new_site_route(
 
 @router.get("/parse/{request_id}", tags=["Parsers"], responses={404: {"description": "No such request (or finished long ago)"},
                                                               503: {"description": "The queue (Redis) does not answer"}})
-def parse_status(_auth: VerifiedDep, request_id: str) -> ParseRequest:
-    """Where a request of POST /{section}/parse is: queued, running, done (with what the run did) or failed."""
+def parse_status(_auth: AdminDep, request_id: str) -> ParseRequest:
+    """Admins only. Where a request of POST /{section}/parse is: queued, running, done (with what the run did) or failed."""
     try:
         request = parse_requests.get(request_id)
     except parse_requests.Unavailable as e:
