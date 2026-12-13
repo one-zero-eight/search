@@ -12,6 +12,7 @@ import hashlib
 import logging
 import secrets
 import time
+from typing import Protocol
 from urllib.parse import urlencode
 
 from fastmcp.server.auth.auth import ClientRegistrationOptions, OAuthProvider, PrivateKeyJWTClientAuthenticator, RevocationOptions, TokenHandler
@@ -22,6 +23,7 @@ from key_value.aio.adapters.pydantic import PydanticAdapter
 from key_value.aio.protocols.key_value import AsyncKeyValue
 from key_value.aio.stores.memory import MemoryStore
 from key_value.aio.stores.redis import RedisStore
+from redis.asyncio import Redis
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -69,8 +71,12 @@ class _Session(BaseModel):
     expires_at: int
 
 
-class _UserSessions(BaseModel):
-    ids: list[str]
+class _SessionIndex(Protocol):
+    """The session ids of each user, for listing."""
+
+    async def add(self, uid: str, sid: str) -> None: ...
+    async def remove(self, uid: str, sid: str) -> None: ...
+    async def members(self, uid: str) -> list[str]: ...
 
 
 class _Code(AuthorizationCode):
@@ -96,7 +102,7 @@ def _refresh_key(refresh_token: str) -> str:
 
 
 class CatixOAuthProvider(OAuthProvider):
-    def __init__(self, store: AsyncKeyValue, signing_key: bytes):
+    def __init__(self, store: AsyncKeyValue, signing_key: bytes, index: _SessionIndex):
         base = str(settings.public_api_url).rstrip("/")
         super().__init__(
             base_url=base,
@@ -109,7 +115,7 @@ class CatixOAuthProvider(OAuthProvider):
         self._codes = PydanticAdapter(store, _Code, "catix-mcp-oauth-codes", raise_on_validation_error=True)
         self._refresh = PydanticAdapter(store, _Grant, "catix-mcp-oauth-refresh", raise_on_validation_error=True)
         self._sessions = PydanticAdapter(store, _Session, "catix-mcp-oauth-sessions", raise_on_validation_error=True)
-        self._by_user = PydanticAdapter(store, _UserSessions, "catix-mcp-oauth-user-sessions", raise_on_validation_error=True)
+        self._index = index
         self._cimd = CIMDClientManager(enable_cimd=True, default_scope=SCOPE)
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
@@ -207,24 +213,18 @@ class CatixOAuthProvider(OAuthProvider):
         session = _Session(id=secrets.token_urlsafe(16), uid=uid, client_id=client.client_id, client_name=client.client_name,
                            created_at=now, expires_at=now + SESSION_TTL)
         await self._sessions.put(key=session.id, value=session, ttl=SESSION_TTL)
-        await self._reindex(uid, add=session.id)
+        await self._index.add(uid, session.id)
         return await self._issue(session, authorization_code.scopes, authorization_code.email, authorization_code.resource)
 
-    async def _reindex(self, uid: str, add: str | None = None) -> None:
-        """The user's list of sessions: the live ones (and the new one). A session that expired or was revoked leaves it here."""
-        current = await self._by_user.get(key=uid)
-        live = [sid for sid in (current.ids if current else []) if await self._sessions.get(key=sid) is not None]
-        if add is not None:
-            live.append(add)
-        if live:
-            await self._by_user.put(key=uid, value=_UserSessions(ids=live), ttl=SESSION_TTL)
-        else:
-            await self._by_user.delete(key=uid)
-
     async def list_sessions(self, uid: str) -> list[_Session]:
-        current = await self._by_user.get(key=uid)
-        sessions = [await self._sessions.get(key=sid) for sid in (current.ids if current else [])]
-        return sorted((s for s in sessions if s is not None and s.uid == uid), key=lambda s: -s.created_at)
+        sessions = []
+        for sid in await self._index.members(uid):
+            session = await self._sessions.get(key=sid)
+            if session is None:  # expired: drop it from the index
+                await self._index.remove(uid, sid)
+            elif session.uid == uid:
+                sessions.append(session)
+        return sorted(sessions, key=lambda s: -s.created_at)
 
     async def revoke_session(self, uid: str, sid: str) -> bool:
         """Ends a sign-in of this user: its refresh tokens and access tokens stop working. False for an unknown one or another user's."""
@@ -232,7 +232,7 @@ class CatixOAuthProvider(OAuthProvider):
         if session is None or session.uid != uid:
             return False
         await self._sessions.delete(key=sid)
-        await self._reindex(uid)
+        await self._index.remove(uid, sid)
         log.info("MCP session revoked client_id=%s uid=%s", session.client_id, uid)
         return True
 
@@ -306,12 +306,56 @@ class CatixOAuthProvider(OAuthProvider):
         log.info("MCP token revoked client_id=%s", token.client_id)
 
 
+class _MemoryIndex:
+    """The user's session ids without Redis. Single event loop and no await inside, so each operation is atomic."""
+
+    def __init__(self) -> None:
+        self._ids: dict[str, set[str]] = {}
+
+    async def add(self, uid: str, sid: str) -> None:
+        self._ids.setdefault(uid, set()).add(sid)
+
+    async def remove(self, uid: str, sid: str) -> None:
+        ids = self._ids.get(uid)
+        if ids is not None:
+            ids.discard(sid)
+            if not ids:
+                del self._ids[uid]
+
+    async def members(self, uid: str) -> list[str]:
+        return list(self._ids.get(uid, ()))
+
+
+class _RedisIndex:
+    """The user's session ids as a Redis set: SADD and SREM are atomic, so concurrent sign-ins and revocations never overwrite each other."""
+
+    def __init__(self, url: str) -> None:
+        self._redis = Redis.from_url(url, decode_responses=True)
+
+    @staticmethod
+    def _key(uid: str) -> str:
+        return f"catix-mcp-oauth-user-sessions:{uid}"
+
+    async def add(self, uid: str, sid: str) -> None:
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.sadd(self._key(uid), sid)
+            pipe.expire(self._key(uid), SESSION_TTL)
+            await pipe.execute()
+
+    async def remove(self, uid: str, sid: str) -> None:
+        await self._redis.srem(self._key(uid), sid)
+
+    async def members(self, uid: str) -> list[str]:
+        return list(await self._redis.smembers(self._key(uid)))
+
+
 @functools.cache
 def provider() -> CatixOAuthProvider:
     store = RedisStore(url=settings.redis_url) if settings.redis_url else MemoryStore()
+    index = _RedisIndex(settings.redis_url) if settings.redis_url else _MemoryIndex()
     if settings.mcp_oauth_secret is None:
         log.warning("MCP_OAUTH_SECRET is not set: MCP sign-ins end when catix-api restarts")
         secret = secrets.token_hex(32)
     else:
         secret = settings.mcp_oauth_secret.get_secret_value()
-    return CatixOAuthProvider(store, derive_jwt_key(high_entropy_material=secret, salt="catix-mcp-oauth"))
+    return CatixOAuthProvider(store, derive_jwt_key(high_entropy_material=secret, salt="catix-mcp-oauth"), index)

@@ -221,7 +221,7 @@ def test_a_refresh_never_outlives_the_absolute_limit_of_the_sign_in(server, monk
         assert response.status_code == 200, response.text
         tokens = response.json()
     grant = asyncio.run(provider._refresh.get(key=mcp_oauth._refresh_key(tokens["refresh_token"])))
-    sid = next(iter(asyncio.run(provider._by_user.get(key="alice")).ids))
+    sid = next(iter(asyncio.run(provider._index.members("alice"))))
     session = asyncio.run(provider._sessions.get(key=sid))
     assert grant.expires_at == session.expires_at < now + 91 * day
 
