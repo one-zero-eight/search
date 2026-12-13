@@ -3,7 +3,7 @@ user's InNoHassle token, approves or denies it. The OAuth endpoints themselves a
 
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel
 
 from catix.api.auth import VerifiedDep
@@ -24,6 +24,18 @@ class McpConsentRequest(BaseModel):
     redirect_uri: str
     "Where the browser returns to after the answer, from the client's metadata document"
     scopes: list[str]
+
+
+class McpGrant(BaseModel):
+    id: str
+    client_id: str
+    "The URL of the client's metadata document (CIMD)"
+    client_name: str | None
+    verified_client_host: str
+    created_at: int
+    "Unix time of the consent"
+    expires_at: int
+    "Unix time after which the client must ask for a new consent, however often it refreshes"
 
 
 class McpConsentRedirect(BaseModel):
@@ -58,3 +70,19 @@ async def deny_request(request_id: str, user: VerifiedDep) -> McpConsentRedirect
         return McpConsentRedirect(redirect_to=await mcp_oauth.provider().deny_request(request_id))
     except mcp_oauth.ConsentRequestGone:
         raise _GONE from None
+
+
+@router.get("/grants")
+async def list_grants(user: VerifiedDep) -> list[McpGrant]:
+    """The MCP clients the user signed in and that still have access."""
+    sessions = await mcp_oauth.provider().list_sessions(user.innohassle_id)
+    return [McpGrant(id=s.id, client_id=s.client_id, client_name=s.client_name, created_at=s.created_at, expires_at=s.expires_at,
+                     verified_client_host=urlsplit(s.client_id).hostname or s.client_id) for s in sessions]
+
+
+@router.delete("/grants/{grant_id}", status_code=204, responses={404: {"description": "No such sign-in of this user"}})
+async def revoke_grant(grant_id: str, user: VerifiedDep) -> Response:
+    """Ends the client's access: its refresh token stops working at once, its access token at its next call."""
+    if not await mcp_oauth.provider().revoke_session(user.innohassle_id, grant_id):
+        raise HTTPException(404, "No such sign-in")
+    return Response(status_code=204)

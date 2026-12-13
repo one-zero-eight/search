@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+import time
 from collections import Counter
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -170,6 +171,59 @@ def test_refresh_tokens_rotate(server):
     assert renewed.json()["refresh_token"] != tokens["refresh_token"]
     reused = asyncio.run(refresh(tokens["refresh_token"]))
     assert reused.status_code == 401 and reused.json()["error"] == "invalid_grant"
+
+
+def test_a_user_revokes_a_client_and_loses_nothing_else(server, monkeypatch):
+    """A sign-in is listed for its user only; revoking it kills its refresh token and its access token, not another sign-in."""
+    from catix.innohassle import token as innohassle_token
+
+    users = {"alice-token": {"uid": "alice", "email": EMAIL}, "bob-token": {"uid": "bob", "email": EMAIL}}
+    monkeypatch.setattr(innohassle_token, "claims", lambda token: users.get(token))
+    consent = FastAPI()
+    consent.include_router(consent_api.router)
+    http = TestClient(consent)
+    alice, bob = {"Authorization": "Bearer alice-token"}, {"Authorization": "Bearer bob-token"}
+    first, second, bobs = sign_in(server), sign_in(server), sign_in(server, uid="bob")
+
+    grants = http.get("/mcp-oauth/grants", headers=alice).json()
+    assert len(grants) == 2 and {g["verified_client_host"] for g in grants} == {"client.example"}
+    assert len(http.get("/mcp-oauth/grants", headers=bob).json()) == 1
+    target = next(g for g in grants if g["id"] == mcp_oauth.provider()._jwt.verify_token(first["access_token"])["sid"])
+    assert http.delete(f"/mcp-oauth/grants/{target['id']}", headers=bob).status_code == 404
+    assert http.delete(f"/mcp-oauth/grants/{target['id']}", headers=alice).status_code == 204
+    assert [g["id"] for g in http.get("/mcp-oauth/grants", headers=alice).json()] != [target["id"]] and len(http.get("/mcp-oauth/grants", headers=alice).json()) == 1
+
+    async def refresh(token):
+        async with _client(server) as c:
+            return await c.post("/token", data={"grant_type": "refresh_token", "refresh_token": token, "client_id": CIMD_URL})
+
+    assert asyncio.run(refresh(first["refresh_token"])).status_code in (400, 401)
+    assert asyncio.run(mcp_oauth.provider().load_access_token(first["access_token"])) is None
+    assert asyncio.run(mcp_oauth.provider().load_access_token(second["access_token"])) is not None
+    assert asyncio.run(refresh(second["refresh_token"])).status_code == 200
+    assert asyncio.run(mcp_oauth.provider().load_access_token(bobs["access_token"])) is not None
+
+
+def test_a_refresh_never_outlives_the_absolute_limit_of_the_sign_in(server, monkeypatch):
+    """Refreshing resets the refresh token's 30 days, but not the sign-in's: the last refresh before the limit expires with it."""
+    tokens = sign_in(server)
+    provider = mcp_oauth.provider()
+    now = time.time()
+    day = 24 * 3600
+
+    async def refresh(token, at):
+        monkeypatch.setattr(time, "time", lambda: at)
+        async with _client(server) as c:
+            return await c.post("/token", data={"grant_type": "refresh_token", "refresh_token": token, "client_id": CIMD_URL})
+
+    for days in (29, 58, 87):
+        response = asyncio.run(refresh(tokens["refresh_token"], now + days * day))
+        assert response.status_code == 200, response.text
+        tokens = response.json()
+    grant = asyncio.run(provider._refresh.get(key=mcp_oauth._refresh_key(tokens["refresh_token"])))
+    sid = next(iter(asyncio.run(provider._by_user.get(key="alice")).ids))
+    session = asyncio.run(provider._sessions.get(key=sid))
+    assert grant.expires_at == session.expires_at < now + 91 * day
 
 
 def test_consent_api_approves_once_and_denies(server, monkeypatch):

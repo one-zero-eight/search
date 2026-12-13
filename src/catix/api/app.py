@@ -14,6 +14,7 @@
     POST /mcp                            the public MCP server (OAuth issued by Catix itself): search, chats, wiki, calendar, Moodle
     /authorize, /token, /revoke, /.well-known/*   its OAuth endpoints and metadata
     GET/POST /mcp-oauth/requests/*       the consent page of innohassle.ru approves or denies an MCP client with the user's token
+    GET /mcp-oauth/grants, DELETE .../{id}   the user's signed-in MCP clients and ending one
 """
 
 import contextlib

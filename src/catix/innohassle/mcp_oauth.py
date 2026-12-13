@@ -2,7 +2,10 @@
 
 MCP clients identify themselves by a metadata document URL (CIMD, no registration), authorize and exchange tokens with Catix only. The user is identified on a consent page of
 innohassle.ru, which hands the browser's InNoHassle token to the Catix API (`api/mcp_oauth.py`) once; Catix then issues
-its own access JWTs (carrying the uid and email) and rotating refresh tokens. State lives in Redis (or memory without it)."""
+its own access JWTs (carrying the uid, email and the id of the sign-in `sid`) and rotating refresh tokens. State lives in Redis (or memory without it).
+
+A sign-in (one approved consent) is a session: it lives SESSION_TTL at most however often it is refreshed, is listed per user and can
+be revoked by the user. Revoking deletes the session: its refresh tokens stop working at once, its access token at the next call."""
 
 import functools
 import hashlib
@@ -42,6 +45,7 @@ REQUEST_TTL = 600
 CODE_TTL = 300
 ACCESS_TTL = 3600
 REFRESH_TTL = 30 * 24 * 3600
+SESSION_TTL = 90 * 24 * 3600  # an absolute limit of a sign-in: a client in use is asked for a new consent after it
 
 
 class _Pending(BaseModel):
@@ -55,11 +59,26 @@ class _Pending(BaseModel):
     resource: str | None
 
 
+
+class _Session(BaseModel):
+    id: str
+    uid: str
+    client_id: str
+    client_name: str | None
+    created_at: int
+    expires_at: int
+
+
+class _UserSessions(BaseModel):
+    ids: list[str]
+
+
 class _Code(AuthorizationCode):
     email: str
 
 
 class _Grant(BaseModel):
+    sid: str
     client_id: str
     scopes: list[str]
     uid: str
@@ -89,6 +108,8 @@ class CatixOAuthProvider(OAuthProvider):
         self._requests = PydanticAdapter(store, _Pending, "catix-mcp-oauth-requests", raise_on_validation_error=True)
         self._codes = PydanticAdapter(store, _Code, "catix-mcp-oauth-codes", raise_on_validation_error=True)
         self._refresh = PydanticAdapter(store, _Grant, "catix-mcp-oauth-refresh", raise_on_validation_error=True)
+        self._sessions = PydanticAdapter(store, _Session, "catix-mcp-oauth-sessions", raise_on_validation_error=True)
+        self._by_user = PydanticAdapter(store, _UserSessions, "catix-mcp-oauth-user-sessions", raise_on_validation_error=True)
         self._cimd = CIMDClientManager(enable_cimd=True, default_scope=SCOPE)
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
@@ -181,20 +202,51 @@ class CatixOAuthProvider(OAuthProvider):
             log.warning("MCP authorization code reused or invalid")
             raise TokenError("invalid_grant", "Authorization code already used")
         assert client.client_id is not None
-        return await self._issue(
-            client.client_id, authorization_code.scopes, authorization_code.subject or "", authorization_code.email,
-            authorization_code.resource,
-        )
+        uid = authorization_code.subject or ""
+        now = int(time.time())
+        session = _Session(id=secrets.token_urlsafe(16), uid=uid, client_id=client.client_id, client_name=client.client_name,
+                           created_at=now, expires_at=now + SESSION_TTL)
+        await self._sessions.put(key=session.id, value=session, ttl=SESSION_TTL)
+        await self._reindex(uid, add=session.id)
+        return await self._issue(session, authorization_code.scopes, authorization_code.email, authorization_code.resource)
 
-    async def _issue(self, client_id: str, scopes: list[str], uid: str, email: str, resource: str | None) -> OAuthToken:
+    async def _reindex(self, uid: str, add: str | None = None) -> None:
+        """The user's list of sessions: the live ones (and the new one). A session that expired or was revoked leaves it here."""
+        current = await self._by_user.get(key=uid)
+        live = [sid for sid in (current.ids if current else []) if await self._sessions.get(key=sid) is not None]
+        if add is not None:
+            live.append(add)
+        if live:
+            await self._by_user.put(key=uid, value=_UserSessions(ids=live), ttl=SESSION_TTL)
+        else:
+            await self._by_user.delete(key=uid)
+
+    async def list_sessions(self, uid: str) -> list[_Session]:
+        current = await self._by_user.get(key=uid)
+        sessions = [await self._sessions.get(key=sid) for sid in (current.ids if current else [])]
+        return sorted((s for s in sessions if s is not None and s.uid == uid), key=lambda s: -s.created_at)
+
+    async def revoke_session(self, uid: str, sid: str) -> bool:
+        """Ends a sign-in of this user: its refresh tokens and access tokens stop working. False for an unknown one or another user's."""
+        session = await self._sessions.get(key=sid)
+        if session is None or session.uid != uid:
+            return False
+        await self._sessions.delete(key=sid)
+        await self._reindex(uid)
+        log.info("MCP session revoked client_id=%s uid=%s", session.client_id, uid)
+        return True
+
+    async def _issue(self, session: _Session, scopes: list[str], email: str, resource: str | None) -> OAuthToken:
         access = self._jwt.issue_access_token(
-            client_id=client_id, scopes=scopes, jti=secrets.token_urlsafe(16), expires_in=ACCESS_TTL,
-            subject=uid, extra_claims={"email": email},
+            client_id=session.client_id, scopes=scopes, jti=secrets.token_urlsafe(16), expires_in=ACCESS_TTL,
+            subject=session.uid, extra_claims={"email": email, "sid": session.id},
         )
         refresh = secrets.token_urlsafe(32)
-        log.info("MCP tokens issued client_id=%s uid=%s", client_id, uid)
-        await self._refresh.put(key=_refresh_key(refresh), ttl=REFRESH_TTL, value=_Grant(
-            client_id=client_id, scopes=scopes, uid=uid, email=email, resource=resource, expires_at=int(time.time()) + REFRESH_TTL,
+        log.info("MCP tokens issued client_id=%s uid=%s", session.client_id, session.uid)
+        now = int(time.time())
+        expires_at = min(now + REFRESH_TTL, session.expires_at)
+        await self._refresh.put(key=_refresh_key(refresh), ttl=max(expires_at - now, 1), value=_Grant(
+            sid=session.id, client_id=session.client_id, scopes=scopes, uid=session.uid, email=email, resource=resource, expires_at=expires_at,
         ))
         return OAuthToken(
             access_token=access, token_type="Bearer", expires_in=ACCESS_TTL, refresh_token=refresh, scope=" ".join(scopes),
@@ -202,7 +254,7 @@ class CatixOAuthProvider(OAuthProvider):
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
         grant = await self._refresh.get(key=_refresh_key(refresh_token))
-        if grant is None or grant.client_id != client.client_id:
+        if grant is None or grant.client_id != client.client_id or await self._sessions.get(key=grant.sid) is None:
             return None
         return RefreshToken(
             token=refresh_token, client_id=grant.client_id, scopes=grant.scopes, expires_at=grant.expires_at,
@@ -214,16 +266,23 @@ class CatixOAuthProvider(OAuthProvider):
         if grant is None or not await self._refresh.delete(key=key):  # rotation: the old refresh token dies
             log.warning("MCP refresh token reused or unknown client_id=%s", refresh_token.client_id)
             raise TokenError("invalid_grant", "Refresh token already used")
+        session = await self._sessions.get(key=grant.sid)
+        if session is None:
+            log.warning("MCP refresh token of an ended session client_id=%s", grant.client_id)
+            raise TokenError("invalid_grant", "The sign-in was revoked or expired")
         requested = scopes or grant.scopes
         if not set(requested) <= set(grant.scopes):
             log.warning("MCP refresh asked scopes beyond the grant client_id=%s", grant.client_id)
             raise TokenError("invalid_scope", "Requested scopes exceed the granted ones")
-        return await self._issue(grant.client_id, requested, grant.uid, grant.email, grant.resource)
+        return await self._issue(session, requested, grant.email, grant.resource)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         try:
             payload = self._jwt.verify_token(token)
         except JoseError:
+            return None
+        sid = payload.get("sid")
+        if not isinstance(sid, str) or await self._sessions.get(key=sid) is None:  # revoked or past SESSION_TTL
             return None
         return AccessToken(
             token=token, client_id=payload["client_id"], scopes=payload["scope"].split(), expires_at=int(payload["exp"]),
@@ -234,10 +293,17 @@ class CatixOAuthProvider(OAuthProvider):
         return await self.load_access_token(token)
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
+        """RFC 7009: revoking either token ends the whole sign-in, so the client keeps neither of them."""
         if isinstance(token, RefreshToken):
+            grant = await self._refresh.get(key=_refresh_key(token.token))
             await self._refresh.delete(key=_refresh_key(token.token))
-            log.info("MCP refresh token revoked client_id=%s", token.client_id)
-        # An access token is self-contained and lives at most ACCESS_TTL.
+            if grant is not None:
+                await self.revoke_session(grant.uid, grant.sid)
+        else:
+            claims = getattr(token, "claims", {})
+            if claims.get("sid") and claims.get("sub"):
+                await self.revoke_session(claims["sub"], claims["sid"])
+        log.info("MCP token revoked client_id=%s", token.client_id)
 
 
 @functools.cache
