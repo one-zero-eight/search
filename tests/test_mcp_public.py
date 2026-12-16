@@ -376,42 +376,41 @@ def test_calls_are_limited_per_account(server, monkeypatch):
     assert found == ["x"]
 
 
-def test_a_signed_in_call_is_one_span_of_its_user(server, monkeypatch):
-    from contextlib import contextmanager
+def test_mcp_traces_use_the_tool_name_and_record_a_rate_limit_error(server, monkeypatch):
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+        InMemorySpanExporter,
+    )
+    from opentelemetry.trace import StatusCode
 
     from catix.agent import tracing
 
-    spans = []
-
-    @contextmanager
-    def question(thread_id, user_id, text, name="question", kind="AGENT"):
-        spans.append((thread_id, user_id, text, name))
-        yield tracing.Question()
-
-    monkeypatch.setattr(tracing, "question", question)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider(shutdown_on_exit=False)
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "_provider", provider)
+    monkeypatch.setattr(settings, "public_mcp_calls_per_minute", 1)
     monkeypatch.setattr(doc_store, "find_page", lambda name: None)
-    call(server, "read_wiki", {"page": "x"}, token=token)
-    assert spans == [("mcp-alice", "alice", "read_wiki", "mcp read_wiki")]
-    call(server, "read_wiki", {"page": "x"}, token=None)
-    assert len(spans) == 1
 
+    token = sign_in(server)["access_token"]
+    assert not call(server, "read_wiki", {"page": "x"}, token=token).is_error
+    assert call(server, "read_wiki", {"page": "x"}, token=token).is_error
 
-def test_a_signed_in_call_is_one_span_of_its_user(server, monkeypatch):
-    from contextlib import contextmanager
-
-    from catix.agent import tracing
-
-    spans = []
-
-    @contextmanager
-    def question(thread_id, user_id, text, name="question", kind="AGENT"):
-        spans.append((thread_id, user_id, text, name))
-        yield tracing.Question()
-
-    monkeypatch.setattr(tracing, "question", question)
-    monkeypatch.setattr(doc_store, "find_page", lambda name: None)
-    call(server, "read_wiki", {"page": "x"})
-    assert spans == [("mcp-alice", "alice", "read_wiki", "mcp read_wiki")]
+    success, refused = (span for span in exporter.get_finished_spans() if span.parent is None)
+    for span in (success, refused):
+        assert span.name == "read_wiki"
+        assert span.attributes["openinference.span.kind"] == "TOOL"
+        assert span.attributes["catix.trace.kind"] == "mcp"
+        assert span.attributes["user.id"] == "alice"
+        assert span.attributes["session.id"] == "mcp-alice"
+    assert success.status.status_code != StatusCode.ERROR
+    assert refused.status.status_code == StatusCode.ERROR
+    with tracing.question("ordinary-chat", "alice", "question") as question:
+        question.answer("answer")
+    chat_span = next(span for span in exporter.get_finished_spans() if span.name == "question")
+    assert chat_span.attributes["openinference.span.kind"] == "AGENT"
+    assert "catix.trace.kind" not in chat_span.attributes
 
 
 def test_academic_calendar_of_a_named_group(server, monkeypatch):

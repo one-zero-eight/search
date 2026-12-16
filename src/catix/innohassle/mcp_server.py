@@ -141,7 +141,7 @@ class _RequestBoundary(Middleware):
         if self.public:
             from catix.agent import tracing  # the internal catix-mcp process never loads it
 
-            scope = tracing.question(f"mcp-{uid}", uid, name, name=f"mcp {name}", kind="TOOL")
+            scope = tracing.question(f"mcp-{uid}", uid, name, name=name, kind="TOOL", trace_kind="mcp")
         else:
             scope = nullcontext()
         with scope:
