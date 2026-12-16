@@ -8,11 +8,10 @@ from catix.docs import frontier, store
 from catix.docs.sources import eduwiki, guide, regulations, rpd, sites
 
 PREFIXES = ("regulations/", "course-programmes/", "sites/", "eduwiki/", "guide/")
-GROUPS = {  # a group of documents -> (its prefix, what makes them); the other group is "sites/<name>"
+GROUPS = {  # a group of documents -> (its prefix, what makes them); "guide" is synced separately so failed fetches preserve indexed pages
     "regulations": ("regulations/", regulations.compile_all),
     "course-programmes": ("course-programmes/", rpd.compile_all),
     "eduwiki": ("eduwiki/", eduwiki.compile_all),
-    "guide": ("guide/", guide.compile_all),
 }
 
 LOCK = threading.Lock()  # (the run and its OCR thread rebuild one after the other)
@@ -27,16 +26,24 @@ def rebuild(groups: set[str] | None = None) -> dict[str, int]:
 
 
 def sync_guide() -> dict[str, int]:
-    """The guide documents (sources/guide.py) made what the repo's files say; unchanged ones are left alone."""
+    """Sync local and website guides; retain indexed website pages when their source is unreachable."""
     with LOCK:
-        return store.sync(guide.PREFIX, guide.compile_all())
+        return _sync_guide()
+
+
+def _sync_guide() -> dict[str, int]:
+    documents, keep = guide.compile_all()
+    return store.sync(guide.PREFIX, documents, keep)
 
 
 def _rebuild_groups(groups: set[str]) -> dict[str, int]:
     counts: Counter[str] = Counter()
     sites.reload_catalog()
     for group in sorted(groups):
-        if group in GROUPS:
+        if group == "guide":
+            print("== guide/", flush=True)
+            counts.update(_sync_guide())
+        elif group in GROUPS:
             prefix, make = GROUPS[group]
             print(f"== {prefix}", flush=True)
             counts.update(store.sync(prefix, make()))
@@ -57,9 +64,11 @@ def _rebuild_groups(groups: set[str]) -> dict[str, int]:
 def _rebuild() -> dict[str, int]:
     """The documents of every source from what its tables hold: changed ones rewritten, gone ones removed."""
     counts: Counter[str] = Counter()
-    for group, (prefix, make) in GROUPS.items():
+    for prefix, make in GROUPS.values():
         print(f"== {prefix}", flush=True)
         counts.update(store.sync(prefix, make()))
+    print("== guide/", flush=True)
+    counts.update(_sync_guide())
     print("== sites/", flush=True)
     docs, keep = sites.compile_all()
     counts.update(store.sync("sites/", docs, keep))
