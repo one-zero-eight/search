@@ -12,10 +12,20 @@ import hashlib
 import logging
 import secrets
 import time
+from contextvars import ContextVar
+from dataclasses import replace
 from typing import Protocol
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
-from fastmcp.server.auth.auth import ClientRegistrationOptions, OAuthProvider, PrivateKeyJWTClientAuthenticator, RevocationOptions, TokenHandler
+from fastmcp import settings as fastmcp_settings
+from fastmcp.server.auth import ssrf
+from fastmcp.server.auth.auth import (
+    ClientRegistrationOptions,
+    OAuthProvider,
+    PrivateKeyJWTClientAuthenticator,
+    RevocationOptions,
+    TokenHandler,
+)
 from fastmcp.server.auth.cimd import ASSERTION_ALGORITHMS, CIMDClientManager
 from fastmcp.server.auth.jwt_issuer import JWTIssuer, derive_jwt_key
 from joserfc.errors import JoseError
@@ -23,7 +33,7 @@ from key_value.aio.adapters.pydantic import PydanticAdapter
 from key_value.aio.protocols.key_value import AsyncKeyValue
 from key_value.aio.stores.memory import MemoryStore
 from key_value.aio.stores.redis import RedisStore
-from redis.asyncio import Redis
+from mcp.server.auth.handlers.metadata import MetadataHandler
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -32,10 +42,10 @@ from mcp.server.auth.provider import (
     TokenError,
     construct_redirect_uri,
 )
-from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
-from mcp.server.auth.handlers.metadata import MetadataHandler
 from mcp.server.auth.routes import build_metadata, cors_middleware
+from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import BaseModel
+from redis.asyncio import Redis
 from starlette.routing import Route
 
 from catix.settings import settings
@@ -101,6 +111,53 @@ def _refresh_key(refresh_token: str) -> str:
     return hashlib.sha256(refresh_token.encode()).hexdigest()
 
 
+_cimd_proxy: ContextVar[str | None] = ContextVar("cimd_proxy", default=None)
+_fastmcp_fetch_targets = ssrf._build_fetch_targets
+
+
+def _cimd_fetch_targets(validated: ssrf.ValidatedURL) -> list[ssrf._FetchTarget]:
+    # FastMCP 4.1 has no per-fetch proxy option. Change only how the already validated
+    # targets are dialed; keep their pinned IP, Host/SNI, TLS and response checks.
+    targets = _fastmcp_fetch_targets(validated)
+    proxy = _cimd_proxy.get()
+    if proxy is None:
+        return targets
+    if not validated.resolved_ips:
+        raise ssrf.SSRFError("The CIMD proxy requires DNS pinning")
+    return [replace(target, proxy_url=proxy) for target in targets]
+
+
+class _ProxiedCIMDClientManager(CIMDClientManager):
+    def __init__(self):
+        raw = settings.proxy.get_secret_value().strip() if settings.proxy is not None else ""
+        try:
+            url = urlsplit(raw)
+            valid = url.scheme in ("http", "https") and bool(url.hostname and url.port)
+        except ValueError:
+            valid = False
+        if raw and not valid:
+            raise ValueError("PROXY for MCP OAuth must be an HTTP(S) CONNECT proxy with a host and port")
+        if fastmcp_settings.ssrf_trust_proxy:
+            raise ValueError("MCP OAuth requires FastMCP SSRF checks; disable FASTMCP_SSRF_TRUST_PROXY")
+        super().__init__(default_scope=SCOPE)
+        self._proxy = raw or None
+        ssrf._build_fetch_targets = _cimd_fetch_targets
+
+    async def get_client(self, client_id_url: str):
+        token = _cimd_proxy.set(self._proxy)
+        try:
+            return await super().get_client(client_id_url)
+        finally:
+            _cimd_proxy.reset(token)
+
+    async def validate_private_key_jwt(self, assertion: str, client, token_endpoint: str) -> bool:
+        token = _cimd_proxy.set(self._proxy)
+        try:
+            return await super().validate_private_key_jwt(assertion, client, token_endpoint)
+        finally:
+            _cimd_proxy.reset(token)
+
+
 class CatixOAuthProvider(OAuthProvider):
     def __init__(self, store: AsyncKeyValue, signing_key: bytes, index: _SessionIndex):
         base = str(settings.public_api_url).rstrip("/")
@@ -116,7 +173,7 @@ class CatixOAuthProvider(OAuthProvider):
         self._refresh = PydanticAdapter(store, _Grant, "catix-mcp-oauth-refresh", raise_on_validation_error=True)
         self._sessions = PydanticAdapter(store, _Session, "catix-mcp-oauth-sessions", raise_on_validation_error=True)
         self._index = index
-        self._cimd = CIMDClientManager(enable_cimd=True, default_scope=SCOPE)
+        self._cimd = _ProxiedCIMDClientManager()
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         if not self._cimd.is_cimd_client_id(client_id):  # the manager would try to fetch whatever it is given

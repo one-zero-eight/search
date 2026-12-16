@@ -1,4 +1,4 @@
-"""TG_PROXY for the userbot (tguserbot/userbot.py): where the network blocks Telegram's data centres, the client goes
+"""PROXY for the userbot (tguserbot/userbot.py): where the network blocks Telegram's data centres, the client goes
 through an HTTP(S) or SOCKS proxy or an MTProxy. Only the arguments are checked here; nothing connects."""
 
 import pytest

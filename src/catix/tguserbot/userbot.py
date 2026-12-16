@@ -81,12 +81,12 @@ _PROXY_TLS = ssl.create_default_context()
 
 
 def proxy_args(url: str | None) -> dict:
-    """TelegramClient arguments for TG_PROXY (see settings.py); {} without a proxy. A malformed value stops the start."""
+    """TelegramClient arguments for PROXY (see settings.py); {} without a proxy. A malformed value stops the start."""
     if not url:
         return {}
     parts = urlsplit(url)
     if not parts.hostname or not parts.port:
-        raise ValueError("TG_PROXY needs a host and a port, e.g. socks5://127.0.0.1:1080")
+        raise ValueError("PROXY needs a host and a port, e.g. socks5://127.0.0.1:1080")
     if parts.scheme == "https":
         return {"connection": ConnectionHttpsProxy, "proxy": {
             "addr": parts.hostname, "port": parts.port,
@@ -98,9 +98,9 @@ def proxy_args(url: str | None) -> dict:
 
         secret = unquote(parts.username or "")
         if not secret:
-            raise ValueError("TG_PROXY: an MTProxy needs its secret, mtproxy://SECRET@host:port")
+            raise ValueError("PROXY: an MTProxy needs its secret, mtproxy://SECRET@host:port")
         if secret.startswith("ee"):
-            raise ValueError("TG_PROXY: fake-TLS MTProxy secrets (ee...) are not supported by Telethon; use a dd... secret or SOCKS5")
+            raise ValueError("PROXY: fake-TLS MTProxy secrets (ee...) are not supported by Telethon; use a dd... secret or SOCKS5")
         return {"connection": ConnectionTcpMTProxyRandomizedIntermediate, "proxy": (parts.hostname, parts.port, secret)}
     if parts.scheme in PROXY_SCHEMES:
         return {"proxy": {
@@ -108,14 +108,14 @@ def proxy_args(url: str | None) -> dict:
             "username": unquote(parts.username) if parts.username else None,
             "password": unquote(parts.password) if parts.password else None,
         }}  # fmt: skip
-    raise ValueError(f"TG_PROXY: unknown scheme {parts.scheme!r}; one of {', '.join(PROXY_SCHEMES)}, mtproxy")
+    raise ValueError(f"PROXY: unknown scheme {parts.scheme!r}; one of {', '.join(PROXY_SCHEMES)}, mtproxy")
 
 
 def _client(**options: object) -> TelegramClient:
     if not settings.tg_api_id or not settings.tg_api_hash:
         sys.exit("Set TG_API_ID and TG_API_HASH in .env (https://my.telegram.org -> API development tools).")
     try:
-        proxy = proxy_args(settings.tg_proxy.get_secret_value() if settings.tg_proxy else None)
+        proxy = proxy_args(settings.proxy.get_secret_value() if settings.proxy else None)
     except ValueError as e:
         sys.exit(str(e))
     settings.tg_session.parent.mkdir(parents=True, exist_ok=True)

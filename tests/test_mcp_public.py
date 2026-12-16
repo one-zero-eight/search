@@ -266,6 +266,101 @@ def _authorize_cimd(app, redirect, client_id=CIMD_URL):
     return asyncio.run(run())
 
 
+def test_cimd_proxy_rejects_non_http_proxy(monkeypatch):
+    from catix.innohassle import mcp_oauth
+
+    monkeypatch.setattr(settings, "proxy", SecretStr("socks5://proxy.example:1080"))
+    with pytest.raises(ValueError, match="PROXY for MCP OAuth must be an HTTP"):
+        mcp_oauth._ProxiedCIMDClientManager()
+
+
+def test_cimd_fetch_and_jwks_validation_use_only_proxy(monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    from fastmcp.server.auth import cimd, ssrf
+    from fastmcp.server.auth.ssrf import SSRFFetchResponse
+
+    from catix.innohassle import mcp_oauth
+
+    proxy = "https://user:password@proxy.example:8443"
+    monkeypatch.setattr(settings, "proxy", SecretStr(proxy))
+
+    async def fetch(url, **kwargs):
+        assert url == CIMD_URL
+        target = mcp_oauth._cimd_fetch_targets(ssrf.ValidatedURL(
+            original_url=url,
+            hostname="client.example",
+            port=443,
+            path="/oauth/client.json",
+            resolved_ips=["93.184.216.34"],
+        ))[0]
+        assert target.proxy_url == proxy
+        assert target.url == "https://93.184.216.34:443/oauth/client.json"
+        return SSRFFetchResponse(
+            content=json.dumps(CIMD_DOC).encode(), status_code=200, headers={}
+        )
+
+    monkeypatch.setattr(cimd, "ssrf_safe_fetch_response", fetch)
+    manager = mcp_oauth._ProxiedCIMDClientManager()
+    assert asyncio.run(manager.get_client(CIMD_URL)) is not None
+    assert mcp_oauth._cimd_proxy.get() is None
+
+    async def validate(*args):
+        assert mcp_oauth._cimd_proxy.get() == proxy
+        return True
+
+    monkeypatch.setattr(manager._assertion_validator, "validate_assertion", validate)
+    client = SimpleNamespace(
+        client_id=CIMD_URL,
+        cimd_document=SimpleNamespace(token_endpoint_auth_method="private_key_jwt"),
+    )
+    assert asyncio.run(manager.validate_private_key_jwt("assertion", client, "https://api.example/token"))
+    assert mcp_oauth._cimd_proxy.get() is None
+
+
+def test_cimd_proxy_only_routes_validated_targets():
+    from fastmcp.server.auth import ssrf
+
+    from catix.innohassle import mcp_oauth
+
+    target = ssrf.ValidatedURL(
+        original_url="https://client.example/oauth/client.json",
+        hostname="client.example",
+        port=443,
+        path="/oauth/client.json",
+        resolved_ips=["93.184.216.34"],
+    )
+
+    direct = mcp_oauth._cimd_fetch_targets(target)
+    assert len(direct) == 1
+    assert direct[0].url == "https://93.184.216.34:443/oauth/client.json"
+    assert direct[0].host_header == "client.example"
+    assert direct[0].sni_hostname == "client.example"
+    assert direct[0].proxy_url is None
+
+    token = mcp_oauth._cimd_proxy.set("https://proxy.example:8443")
+    try:
+        proxied = mcp_oauth._cimd_fetch_targets(target)
+        unpinned = ssrf.ValidatedURL(
+            original_url=target.original_url,
+            hostname=target.hostname,
+            port=target.port,
+            path=target.path,
+            resolved_ips=[],
+        )
+        with pytest.raises(ssrf.SSRFError, match="requires DNS pinning"):
+            mcp_oauth._cimd_fetch_targets(unpinned)
+    finally:
+        mcp_oauth._cimd_proxy.reset(token)
+
+    assert len(proxied) == 1
+    assert proxied[0].url == direct[0].url
+    assert proxied[0].host_header == direct[0].host_header
+    assert proxied[0].sni_hostname == direct[0].sni_hostname
+    assert proxied[0].proxy_url == "https://proxy.example:8443"
+
+
 def test_discovery_advertises_cimd(server):
     async def run():
         async with _client(server) as http:

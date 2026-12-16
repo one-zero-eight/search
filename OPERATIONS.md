@@ -89,7 +89,7 @@ dc exec redis redis-cli                            # Redis
   Юниты: `~/.config/systemd/user/catix-backup.{service,timer}`. Копия лежит на том же диске, что и БД: периодически копируйте её на другую машину. Восстановление: `gunzip -c файл.sql.gz | dc exec -T db psql -U ctx -d ctx`.
 - Обход источника сразу: `dc run --rm docs catix-docs run --source new-pages` (источники: `eduwiki`, `new-pages`, `sites`, `files`).
 - Входы в аккаунты (разово, сессии в томе `catix_data`): `dc run --rm userbot catix-tguserbot login`; MAX: `dc stop maxuserbot && dc run --rm maxuserbot catix-maxuserbot login`.
-- Telegram недоступен с сервера: `TG_PROXY` в `.env` (см. `DEPLOY.md`, раздел 4).
+- Telegram недоступен с сервера: `PROXY` в `.env` (см. `DEPLOY.md`, раздел 4).
 
 ## Быстрая диагностика
 | симптом | куда смотреть |
