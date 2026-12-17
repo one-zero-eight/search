@@ -1,5 +1,6 @@
 """Website group verification uses the caller, never a Telegram/service identity."""
 
+from datetime import datetime
 from types import SimpleNamespace
 
 import httpx
@@ -13,15 +14,31 @@ from tests.test_api import client, kept  # noqa: F401 - isolated auth/chat fixtu
 from tests.test_sources import db, sources_database  # noqa: F401 - disposable SQL only
 
 
+TERMS = "/schedule-assistant/v0/terms/"
+
+
+@pytest.fixture
+def semester(monkeypatch):
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return cls(2026, 12, 27, tzinfo=tz)
+
+    monkeypatch.setattr(upstream, "datetime", Clock)
+    monkeypatch.setattr(upstream.cache, "_redis", lambda: None)
+    return {"id": "fall-2026", "status": "published",
+            "semester": {"start_date": "2026-08-24", "end_date": "2026-12-27"}}
+
+
 @pytest.mark.parametrize("streamed", [False, True])
 @pytest.mark.parametrize("memberships, allowed, study_group", [
     (["B26", "B27"], {1, 2, 3, 4}, None),
-    (["B26"], {1, 2, 4}, "B26"),
+    (["B26-CSE-01"], {1, 2, 4}, "B26-CSE-01"),
     (403, {1}, None),
     ("timeout", {1}, None),
 ])
 def test_ask_uses_all_verified_groups_without_telegram(
-    db, client, kept, monkeypatch, streamed, memberships, allowed, study_group,
+    db, client, kept, monkeypatch, semester, streamed, memberships, allowed, study_group,
 ):
     from catix.innohassle import token
 
@@ -36,8 +53,10 @@ def test_ask_uses_all_verified_groups_without_telegram(
     calls = []
 
     def respond(request):
+        if request.url.path == TERMS:
+            return httpx.Response(200, json=[semester])
         calls.append(request)
-        assert request.url.path == "/schedule-assistant/v0/me/student-groups"
+        assert request.url.path == TERMS + "fall-2026/me/student-groups"
         assert request.headers["Authorization"] == "Bearer good"
         if memberships == "timeout":
             raise httpx.ReadTimeout("private response", request=request)
@@ -85,7 +104,7 @@ def test_ask_uses_all_verified_groups_without_telegram(
     assert len(calls) == 1
 
 
-def test_verification_is_fresh_per_user_and_never_falls_back_or_logs_secrets(monkeypatch, caplog):
+def test_verification_is_fresh_per_user_and_never_falls_back_or_logs_secrets(monkeypatch, caplog, semester):
     responses = iter([
         httpx.Response(200, json=["B26", "B26", "b27"]),
         httpx.Response(200, json=["B28"]),
@@ -96,6 +115,10 @@ def test_verification_is_fresh_per_user_and_never_falls_back_or_logs_secrets(mon
     sent = []
 
     def respond(request):
+        if request.url.path == TERMS:
+            assert "Authorization" not in request.headers
+            return httpx.Response(200, json=[semester])
+        assert request.url.path == TERMS + "fall-2026/me/student-groups"
         sent.append(request.headers["Authorization"])
         return next(responses)
 
@@ -111,6 +134,43 @@ def test_verification_is_fresh_per_user_and_never_falls_back_or_logs_secrets(mon
     assert not any(value in caplog.text for value in ("private-diagnostic", "user-a", "user-b"))
 
 
+def test_membership_uses_the_current_published_semester(monkeypatch, semester):
+    """Regression: the unscoped /me/student-groups route returns 404."""
+    next_term = {"id": "spring-2027", "status": "published",
+                 "semester": {"start_date": "2027-01-11", "end_date": "2027-05-30"}}
+
+    def respond(request):
+        if request.url.path == TERMS:
+            return httpx.Response(200, json=[next_term, semester, dict(semester, id="preview", status="draft")])
+        if request.url.path == TERMS + "spring-2027/me/student-groups":
+            return httpx.Response(200, json=["B26-CSE-02"])
+        if request.url.path == TERMS + "fall-2026/me/student-groups":
+            return httpx.Response(200, json=["B26-CSE-01"])
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(respond), base_url="https://upstream.test/") as transport:
+        monkeypatch.setattr(upstream, "_client", transport)
+        assert groups.website_groups("user") == ["B26-CSE-01"]
+        monkeypatch.setattr(upstream.datetime, "now", lambda tz: datetime(2027, 1, 1, tzinfo=tz))
+        assert groups.website_groups("user") == []
+        monkeypatch.setattr(upstream.datetime, "now", lambda tz: datetime(2027, 1, 11, tzinfo=tz))
+        assert groups.website_groups("user") == ["B26-CSE-02"]
+
+
+@pytest.mark.parametrize("invalid", [{"id": "../other"}, {"semester": None}, {"id": "overlap"}])
+def test_unreliable_semester_does_not_send_credentials(monkeypatch, semester, invalid):
+    def respond(request):
+        assert request.url.path == TERMS and "Authorization" not in request.headers
+        terms = [dict(semester, **invalid)]
+        if invalid.get("id") == "overlap":
+            terms.append(semester)
+        return httpx.Response(200, json=terms)
+
+    with httpx.Client(transport=httpx.MockTransport(respond), base_url="https://upstream.test/") as transport:
+        monkeypatch.setattr(upstream, "_client", transport)
+        assert groups.website_groups("user") == []
+
+
 def test_a_chat_of_several_groups_is_visible_to_each_of_them(db):
     with db() as conn:
         conn.execute("""INSERT INTO chats (chat_id, title, group_codes, requires_verified_group)
@@ -122,13 +182,19 @@ def test_a_chat_of_several_groups_is_visible_to_each_of_them(db):
 def test_a_stream_code_covers_its_groups(db):
     with db() as conn:
         conn.execute("""INSERT INTO chats (chat_id, title, group_codes, requires_verified_group)
-                        VALUES (92, 'Stream', '{B26-CSE}', true), (93, 'Subgroup', '{B26-CSE-01}', true)""")
+                        VALUES (92, 'Stream', '{B26-CSE}', true), (93, 'Subgroup', '{B26-CSE-01}', true),
+                               (94, 'Year', '{B26}', true)""")
     assert {92, 93} <= groups.website_chat_ids(["B26-CSE-01"])
     assert 92 in groups.website_chat_ids(["B26-CSE-02"])
     assert 92 in groups.website_chat_ids(["B26-CSE"])
     assert 93 not in groups.website_chat_ids(["B26-CSE"])
     assert 92 not in groups.website_chat_ids(["B26-CSEX-01"])
     assert 92 not in groups.website_chat_ids(["B26"])
+    assert 94 in groups.website_chat_ids(["B26-CSE-01"])
+    assert 94 in groups.website_chat_ids(["B26-DSAI-04"])
+    assert 94 not in groups.website_chat_ids(["B25-CSE-01"])
+    assert 94 not in groups.website_chat_ids(["M26-CSE-01"])
+    assert 94 not in groups.website_chat_ids([])
 
 
 def test_normalize_codes():

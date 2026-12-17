@@ -168,9 +168,36 @@ MY_CALENDARS = {
 }
 
 
+def _current_term_id() -> str:
+    """Cache only the public catalogue; re-evaluate semester boundaries on every request."""
+    terms = _get("/schedule-assistant/v0/terms/")
+    if not isinstance(terms, list):
+        raise ValueError("Unreadable semester catalogue.")
+    today = datetime.now(settings.tz).date()
+    current = None
+    for term in terms:
+        if not isinstance(term, dict) or term.get("status") != "published":
+            continue
+        try:
+            semester = term["semester"]
+            start = date.fromisoformat(semester["start_date"])
+            end = date.fromisoformat(semester["end_date"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("Unreadable semester dates.") from exc
+        if start <= today <= end:
+            term_id = term.get("id")
+            if current is not None or not isinstance(term_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", term_id):
+                raise ValueError("Ambiguous or invalid current semester.")
+            current = term_id
+    if current is None:
+        raise ValueError("No current published semester.")
+    return current
+
+
 def my_student_groups(token: str) -> list[str]:
     """Verified memberships, not user-selected calendars; never shared-cached."""
-    data = _as_user("GET", "/schedule-assistant/v0/me/student-groups", token).json()
+    term_id = _current_term_id()
+    data = _as_user("GET", f"/schedule-assistant/v0/terms/{term_id}/me/student-groups", token).json()
     if not isinstance(data, list) or any(
         not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}", code)
         or code.lower() == "all" for code in data
