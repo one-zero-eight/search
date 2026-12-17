@@ -110,10 +110,26 @@ class FakeChats:
         chat = self.chats[chat_id]
         return AskChat(chat_id=chat_id, title=chat["title"], created_at=chat["updated"], updated_at=chat["updated"])
 
-    def of_user(self, innohassle_id: str, answering=()) -> list[AskChat]:
-        answered = {a["response"].chat_id for a in self.answers}
+    def of_user(self, innohassle_id: str, answering=(), query: str = "") -> list[AskChat]:
+        def normalize(text: str) -> str:
+            return text.lower().replace("ё", "е")
+
+        words = normalize(query).split()[:chats.SEARCH_WORDS]
+        answered: dict[str, list[str]] = {}
+        for row in self.answers:
+            response = row["response"]
+            texts = answered.setdefault(response.chat_id, [])
+            if words:
+                texts.append(normalize(f"{response.query} {response.answer}"))
         mine = [c for c, chat in self.chats.items()
                 if chat["owner"] == innohassle_id and (c in answered or chat.get("waiting") or c in answering)]
+        if words:
+            def matches(chat_id: str) -> bool:
+                title = normalize(self.chats[chat_id]["title"])
+                texts = answered.get(chat_id, ())
+                return all(word in title or any(word in text for text in texts) for word in words)
+
+            mine = [c for c in mine if matches(c)]
         return [self._chat(c).model_copy(update={"answering": c in answering})
                 for c in sorted(mine, key=lambda c: self.chats[c]["updated"], reverse=True)]
 
@@ -166,6 +182,7 @@ def test_a_search_is_kept_in_its_chat(client, kept, monkeypatch):
     history = client.get(f"/ask/chats/{chat_id}", headers=AUTH).json()
     assert history["answers"][0]["query"] == "/search бот" and history["answers"][0]["search"] is not None
     assert [c["chat_id"] for c in client.get("/ask/chats", headers=AUTH).json()] == [chat_id]
+    assert client.get("/ask/chats", params={"q": "not in this chat"}, headers=AUTH).json() == []
     assert len(kept.searches_since_answer(chat_id)) == 1
     other = kept.start("other", "x")
     assert client.post("/ask/search", json={"query": "/search a", "searched_for": "a", "chat_id": other}, headers=AUTH).status_code == 404
