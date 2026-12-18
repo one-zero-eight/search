@@ -93,7 +93,7 @@ ssh -N -L 3000:localhost:3000 inh-compute     # затем http://localhost:3000
 ## Prometheus (метрики)
 
 В Grafana → **Dashboards → Catix**: `Catix Observability` (Tempo, Grafana, Prometheus), `Catix Infrastructure` (CPU/RAM хоста, Redis, опционально PostgreSQL), `Catix LLM/GPU` (модели и GPU). Для отладки используйте Explore → Prometheus → `up` или `http://localhost:9090/targets`. Метрики хранятся 15 дней вне дампа БД. HTTP-метрики Catix доступны в дашборде `Catix API`.
- 
+
 ### HTTP API
 
 `Catix API` показывает частоту запросов, p95 полной длительности (включая потоковый ответ) и долю HTTP 5xx. Запрос для проверки: `catix_api_http_request_duration_seconds_count{job="catix-api"}`. Метки содержат HTTP-метод, код и шаблон маршрута, без URL-параметров и пользовательских данных.

@@ -1,7 +1,6 @@
 import httpx
 import pytest
 
-from catix.docs import build
 from catix.docs.sources import guide
 from catix.docs.store import Document
 
