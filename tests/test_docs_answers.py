@@ -48,7 +48,7 @@ def test_connecting_catix_mcp_is_answered_from_the_guide(agent):
 
 def test_the_model_catix_runs_on_is_answered_from_the_guide(agent):
     """Asked «какая ты модель?», the agent called no tool and answered that its model is unknown (2026-12-09), although the
-    guide guide/how-it-works says it."""
+    guide/how-it-works on the website documents it."""
     answer = ask(agent, "какая ты модель?")
     assert "search" in answer.tool_names, answer.tool_names
     assert re.search(r"Qwen\s*3\.5", answer.body), answer.body

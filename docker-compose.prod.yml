@@ -132,6 +132,12 @@ services:
       API_HOST: 0.0.0.0
     ports:
       - "0.0.0.0:8004:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/.well-known/oauth-authorization-server', timeout=2).close()"]
+      interval: 5s
+      timeout: 3s
+      start_period: 20s
+      retries: 12
 
   # Reads the sources of the documents on their schedule and serves POST /{section}/parse; writes only to Postgres.
   # A site behind a login (sites.yaml `profile`) needs a Chromium profile a person logged in to, copied to the volume.
@@ -180,6 +186,15 @@ services:
       exec ssh -N -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o ExitOnForwardFailure=yes
       -L 0.0.0.0:8080:localhost:8080 -L 0.0.0.0:8081:localhost:8081 -L 0.0.0.0:8082:localhost:8082
       ${GPU_SSH:-user@gpu-host}"
+
+  tuna:
+    image: yuccastream/tuna:latest
+    command: http api:8000 --subdomain=grand-tundra-5389
+    restart: always
+    depends_on:
+      api: { condition: service_healthy }
+    environment:
+      - TUNA_API_KEY=${TUNA_API_KEY}
 
 volumes:
   pgdata:

@@ -19,7 +19,7 @@ of a site every 6 hours, those it asked for first). Every turn of the loop:
 (like a request); `--build` rebuilds every document from the tables and ends.
 Runs one at a time (an advisory lock of Postgres). Its state (when each job was asked, the scans the admins were told of, when the
 sweep was) is in docs_meta, key 'runner'. Under `--loop` the OCR thread (ocr_worker.py) reads the scans queued, and the guide of the
-repo (sources/guide.py) is synced once at the start; one request at a time to a host across the threads (sources/hosts.py).
+local and website guides (sources/guide.py) are refreshed at startup and each daily full rebuild; one request at a time to a host across the threads (sources/hosts.py).
 OCR: the sources queue scans for the OCR thread and put aside those too long for it (sources/ocr_queue.py); when either grows,
 the admins are told in Telegram, of each scan once.
 """
@@ -118,16 +118,6 @@ def pause(seconds: float) -> None:
     end = time.monotonic() + seconds
     while (left := end - time.monotonic()) > 0 and not parse_requests.waiting():
         time.sleep(min(REQUEST_POLL, left))
-
-
-def sync_guide() -> None:
-    """At the start of the loop: the guide of the repo indexed (sources/guide.py); a failure is logged, the loop goes on."""
-    try:
-        counts = build.sync_guide()
-    except Exception:  # noqa: BLE001 - a broken guide must not stop the crawl
-        traceback.print_exc()
-        return
-    print(f"== guide/: {counts}", flush=True)
 
 
 @dataclass
@@ -384,7 +374,6 @@ def run(args: Namespace) -> None:
     if args.loop:
         from catix.docs import ocr_worker
 
-        sync_guide()
         ocr_worker.start()  # (the OCR queue is read as scans arrive, beside the crawl)
         build.rebuild()
     if args.source:

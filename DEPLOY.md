@@ -323,13 +323,14 @@ photo ID. Скачиваются только разрешённые HTTPS CDN �
 ```bash
 timeout 5 bash -c "</dev/tcp/149.154.167.51/443" && echo ok || echo blocked
 ```
-Тогда userbot ходит через прокси с машины, откуда Telegram открыт, `TG_PROXY` в `.env`:
+Тогда userbot ходит через прокси с машины, откуда Telegram открыт, `PROXY` в `.env`:
 ```
-TG_PROXY=http://user:password@host:3128          # HTTP-прокси (CONNECT)
-TG_PROXY=https://user:password@host:8443         # HTTPS-прокси: к самому прокси по TLS, внутри CONNECT
-TG_PROXY=socks5://user:password@host:1080        # или socks4://
+PROXY=http://user:password@host:3128          # HTTP-прокси (CONNECT)
+PROXY=https://user:password@host:8443         # HTTPS-прокси: к самому прокси по TLS, внутри CONNECT
+PROXY=socks5://user:password@host:1080        # или socks4://
+PROXY=mtproxy://SECRET@host:443               # MTProxy: hex-секрет, обычный или dd...; fake-TLS (ee...) Telethon не умеет
 ```
-TG_PROXY=mtproxy://SECRET@host:443               # MTProxy: hex-секрет, обычный или dd...; fake-TLS (ee...) Telethon не умеет
+`catix-api` также использует `PROXY` для загрузки MCP client metadata и удалённых JWKS, но только если это HTTP(S)-прокси: запросы идут через него лишь при этих OAuth-загрузках. Если `PROXY` задан как SOCKS или MTProxy, MCP OAuth не запустится — для CIMD/JWKS нужен HTTP(S) CONNECT.
 К HTTPS-прокси (TLS до самого прокси) userbot подключается своим классом соединения `ConnectionHttpsProxy`, сертификат прокси проверяется. Прокси должен разрешать CONNECT на порт 443 (дата-центры Telegram слушают 443). Проверить прокси с сервера:
 ```bash
 curl -sS -o /dev/null -w "%{http_code}\n" -x http://user:password@host:3128 https://api.telegram.org   # 302 или 200 — прокси работает

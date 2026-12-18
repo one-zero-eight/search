@@ -82,13 +82,16 @@ class Question:
 
 
 @contextlib.contextmanager
-def question(thread_id: str, user_id: str | None, text: str, name: str = "question", kind: str = "AGENT") -> Iterator[Question]:
-    """`with tracing.question(thread, user, text) as q:` around the agent call. The spans of the run nest under it.
-    The API's search is a root span of its own (`name="search"`, `kind="RETRIEVER"`): its steps nest under it the same way."""
+def question(
+    thread_id: str, user_id: str | None, text: str, name: str = "question", kind: str = "AGENT", *, trace_kind: str | None = None,
+) -> Iterator[Question]:
+    """Create a question root span; optionally attach a product-specific trace kind."""
     if not enabled():
         yield Question()
         return
     attributes = {"openinference.span.kind": kind, "session.id": thread_id, "input.value": text}
+    if trace_kind is not None:
+        attributes["catix.trace.kind"] = trace_kind
     if user_id:
         attributes["user.id"] = user_id
     with _provider.get_tracer("catix").start_as_current_span(name, attributes=attributes) as span:
