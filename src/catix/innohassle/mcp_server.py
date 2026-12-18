@@ -2,11 +2,13 @@
 
 import argparse
 import asyncio
+import json
 import logging
 from collections.abc import Sequence
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import cache as memoize
 from typing import Any
 
 from fastmcp import FastMCP
@@ -16,21 +18,44 @@ from fastmcp.server.dependencies import get_access_token, get_http_request, reso
 from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.server.middleware import Middleware
 from fastmcp.server.transforms.search import BM25SearchTransform
+from fastmcp.telemetry import suppress_fastmcp_telemetry
 from fastmcp.tools.base import Tool, ToolResult
 from fastmcp.tools.function_tool import FunctionTool
+from openinference.instrumentation import TraceConfig
+from opentelemetry.trace import Span, StatusCode
 from pydantic import ValidationError as ModelValidationError
+from starlette.middleware import Middleware as ASGIMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
+from catix.agent import tracing
 from catix.common import cache, logs
 from catix.innohassle import token as token_verifier
-from catix.innohassle.mcp_declarations import invalid_arguments
+from catix.innohassle.mcp_declarations import _redact, invalid_arguments
 from catix.settings import settings
 
 log = logging.getLogger("catix.mcp.server")
 
 _credential: ContextVar[str | None] = ContextVar("catix_mcp_credential", default=None)
 _sport_credential: ContextVar[str | None] = ContextVar("catix_mcp_sport_credential", default=None)
+
+
+class _MCPTraceBoundary:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # FastMCP's native OTel spans would hide Catix's recording HTTP span
+        # when only Catix (not the process-wide provider) exports traces.
+        with suppress_fastmcp_telemetry():
+            await self.app(scope, receive, send)
+
+
+_ADAPTER_HTTP_MIDDLEWARE = (
+    ASGIMiddleware(tracing.HTTPServerMiddleware, propagate=True),
+    ASGIMiddleware(_MCPTraceBoundary),
+)
 
 
 @dataclass(frozen=True)
@@ -61,6 +86,40 @@ def credentials(token: str | None, *, sport_token: str | None = None):
     finally:
         _sport_credential.reset(sport_handle)
         _credential.reset(handle)
+
+
+_TRACE_VALUE_MAX_BYTES = 32 * 1024
+
+
+@memoize
+def _tool_trace_config() -> TraceConfig:
+    return TraceConfig()
+
+
+def _trace_value(span: Span, field: str, value: Any, secrets: tuple[str | None, str | None]) -> None:
+    config = _tool_trace_config()
+    hidden = config.hide_inputs if field == "input" else config.hide_outputs
+    if hidden:
+        return
+    data = json.dumps(_redact(value, secrets), ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="backslashreplace")
+    if len(data) > _TRACE_VALUE_MAX_BYTES:
+        span.set_attribute(f"{field}.value", data[:_TRACE_VALUE_MAX_BYTES].decode("utf-8", errors="ignore"))
+        span.set_attribute(f"{field}.mime_type", "text/plain")
+        span.set_attribute(f"{field}.truncated", True)
+    else:
+        span.set_attribute(f"{field}.value", data.decode("utf-8"))
+        span.set_attribute(f"{field}.mime_type", "application/json")
+
+
+def _trace_result(span: Span | None, result: ToolResult, secrets: tuple[str | None, str | None]) -> ToolResult:
+    if span is not None and span.is_recording():
+        if result.is_error:
+            span.set_status(StatusCode.ERROR)
+        value = result.structured_content
+        if value is None:
+            value = [block.text for block in result.content if block.type == "text"]
+        _trace_value(span, "output", value, secrets)
+    return result
 
 
 class _RequestBoundary(Middleware):
@@ -95,10 +154,24 @@ class _RequestBoundary(Middleware):
     async def on_call_tool(self, context, call_next):
         name, arguments = context.message.name, context.message.arguments
         arguments = {} if arguments is None else arguments
+        try:
+            request = get_http_request()
+        except RuntimeError:
+            token, sport_token = _credential.get(), _sport_credential.get()
+        else:
+            token = None if self.public else request.headers.get("x-innohassle-token")
+            sport_token = request.headers.get("x-sport-token")
+        secrets = (token, sport_token)
+        attributes = {"openinference.span.kind": "TOOL"}
+        dispatches_again = not self.public and name == "call_tool"
         if not self.public:
             if name in {"search_tools", "service_status"}:
-                return await call_next(context)
-            if name == "call_tool":
+                with tracing.operation(f"mcp {name}", attributes=attributes) as span:
+                    if span is not None and span.is_recording() and isinstance(arguments, dict):
+                        inputs = {"query": arguments["query"]} if name == "search_tools" and "query" in arguments else {}
+                        _trace_value(span, "input", inputs, secrets)
+                    return _trace_result(span, await call_next(context), secrets)
+            if dispatches_again:
                 if not isinstance(arguments, dict) or set(arguments) - {"name", "arguments"}:
                     raise ToolError("Invalid account operation arguments; nothing was done.")
                 name, arguments = arguments.get("name"), arguments.get("arguments")
@@ -111,7 +184,6 @@ class _RequestBoundary(Middleware):
         uid = None
         telegram_id = None
         email = None
-        token = sport_token = None
         if self.public:
             access = get_access_token()
             claims = access.claims if access else None
@@ -120,31 +192,24 @@ class _RequestBoundary(Middleware):
                 raise ToolError(SIGN_IN)
             uid = claims["sub"]
             email = claims["email"] if isinstance(claims.get("email"), str) else None
-        else:
+            secrets = (access.token, sport_token)
+            token = sport_token = None
+            attributes.update({"session.id": f"mcp-{uid}", "user.id": uid, "catix.trace.kind": "mcp"})
+        elif token:
             try:
-                request = get_http_request()
-            except RuntimeError:
-                token, sport_token = _credential.get(), _sport_credential.get()
-            else:
-                token = request.headers.get("x-innohassle-token")
-                sport_token = request.headers.get("x-sport-token")
-            if token:
-                try:
-                    claims = await asyncio.to_thread(token_verifier.claims, token)
-                except Exception:
-                    claims = None
-                if not isinstance(claims, dict) or not isinstance(claims.get("uid"), str) or not claims["uid"].strip():
-                    raise ToolError("InNoHassle sign-in is invalid; sign in on the site again.")
-                uid = claims["uid"]
-                telegram_id = claims.get("telegram_id") if type(claims.get("telegram_id")) is int else None
-                email = claims["email"] if isinstance(claims.get("email"), str) else None
-        if self.public:
-            from catix.agent import tracing  # the internal catix-mcp process never loads it
-
-            scope = tracing.question(f"mcp-{uid}", uid, name, name=name, kind="TOOL", trace_kind="mcp")
-        else:
-            scope = nullcontext()
-        with scope:
+                claims = await asyncio.to_thread(token_verifier.claims, token)
+            except Exception:
+                claims = None
+            if not isinstance(claims, dict) or not isinstance(claims.get("uid"), str) or not claims["uid"].strip():
+                raise ToolError("InNoHassle sign-in is invalid; sign in on the site again.")
+            uid = claims["uid"]
+            telegram_id = claims.get("telegram_id") if type(claims.get("telegram_id")) is int else None
+            email = claims["email"] if isinstance(claims.get("email"), str) else None
+        # The search transform re-enters this middleware for the concrete tool.
+        scope = nullcontext() if dispatches_again else tracing.operation(
+            declared.name if self.public else f"mcp {declared.name}", attributes=attributes, allow_root=self.public,
+        )
+        with scope as span:
             if self.public:
                 calls = await asyncio.to_thread(cache.count, f"mcp-calls:{uid}", 60)
                 if calls is not None and calls > settings.public_mcp_calls_per_minute:
@@ -155,15 +220,18 @@ class _RequestBoundary(Middleware):
             handle = _identity.set(_Identity(token, sport_token, uid, telegram_id, email))
             try:
                 if not isinstance(arguments, dict):
-                    return await self._invalid_call(declared, arguments)
+                    return _trace_result(span, await self._invalid_call(declared, arguments), secrets)
+                if span is not None and span.is_recording():
+                    fields = declared.parameters.get("properties", {})
+                    _trace_value(span, "input", {key: value for key, value in arguments.items() if key in fields}, secrets)
                 try:
-                    return await call_next(context)
+                    return _trace_result(span, await call_next(context), secrets)
                 except ValidationError as error:
                     # Only the SDK's tagged argument failure proves execution did not
                     # start. Body/output/dependency failures must never enter this path.
                     if not isinstance(error.__cause__, ModelValidationError):
                         raise ToolError("The operation could not be completed.") from None
-                    return await self._invalid_call(declared, arguments, error.__cause__)
+                    return _trace_result(span, await self._invalid_call(declared, arguments, error.__cause__), secrets)
             finally:
                 _identity.reset(handle)
 
@@ -242,7 +310,9 @@ def public_app() -> StarletteWithLifespan:
     from catix.innohassle import mcp_oauth
 
     auth = mcp_oauth.provider()
-    app = _build(public=True, auth=auth).http_app(path="/mcp", stateless_http=True, json_response=True)
+    app = _build(public=True, auth=auth).http_app(
+        path="/mcp", stateless_http=True, json_response=True, middleware=[ASGIMiddleware(_MCPTraceBoundary)],
+    )
     # `http_app` serves the metadata of the issuer root only; clients also ask the path-aware RFC 8414/9728 URLs.
     served = {route.path for route in app.routes}
     app.router.routes.extend(route for route in auth.get_well_known_routes("/mcp") if route.path not in served)
@@ -268,6 +338,7 @@ def main():
             await root.run_async(
                 transport="http", host=options.host, port=options.port,
                 path="/mcp", stateless_http=True, show_banner=False, uvicorn_config={"log_config": None},
+                middleware=list(_ADAPTER_HTTP_MIDDLEWARE),
             )
 
     asyncio.run(serve())

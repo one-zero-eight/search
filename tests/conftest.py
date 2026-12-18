@@ -1,9 +1,11 @@
 """Fixtures: skip when the model server is down; a throwaway chat with known facts and planted injections; the docs service's
 tables (docs_db) in temporary tables, its catalog of sites in memory."""
 
+import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import quote
 
 import httpx
 import pytest
@@ -187,21 +189,15 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.model)
 
 
-FAILED_TRACES: dict[str, list[str]] = {}  # test id -> the Phoenix links of the questions it asked
-_project_id: str | None = None
+FAILED_TRACES: dict[str, list[str]] = {}  # test id -> the Grafana links of the questions it asked
 
 
 def trace_url(trace_id: str) -> str:
-    """Link to a trace in the Phoenix UI (needs the id of the project, asked once)."""
-    global _project_id
-    base = str(settings.phoenix_endpoint).rstrip("/")
-    if _project_id is None:
-        try:
-            projects = httpx.get(f"{base}/v1/projects", timeout=5).json()["data"]
-            _project_id = next(p["id"] for p in projects if p["name"] == settings.phoenix_project)
-        except Exception:  # noqa: BLE001 - Phoenix is optional: the trace id alone still finds it
-            return f"{base} (trace id {trace_id})"
-    return f"{base}/projects/{_project_id}/traces/{trace_id}"
+    """Link directly to the trace in Grafana Explore, without a network call during failure reporting."""
+    query = {"refId": "A", "datasource": {"type": "tempo", "uid": "tempo"}, "queryType": "traceId", "query": trace_id}
+    pane = {"datasource": "tempo", "queries": [query], "range": {"from": "now-24h", "to": "now"}}
+    panes = quote(json.dumps({"left": pane}, separators=(",", ":")))
+    return f"http://localhost:3000/explore?schemaVersion=1&orgId=1&panes={panes}"
 
 
 @pytest.fixture(autouse=True)
@@ -231,17 +227,17 @@ def _forget_traces():
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
-    """A failed test gets the Phoenix links of the questions it asked, in its own report and in the summary at the end."""
+    """A failed test gets the Grafana links of the questions it asked, in its own report and in the summary at the end."""
     report = (yield).get_result()
     if report.when == "call" and report.failed and TRACES and tracing.enabled():
-        lines = [f"{question[:70]!r}\n    {trace_url(trace)}" for question, trace in TRACES[-8:]]
-        report.sections.append(("Phoenix traces", "\n".join(lines)))
+        lines = [f"{question[:70]!r} ({trace})\n    {trace_url(trace)}" for question, trace in TRACES[-8:]]
+        report.sections.append(("Tempo traces", "\n".join(lines)))
         FAILED_TRACES[item.nodeid] = lines
 
 
 def pytest_terminal_summary(terminalreporter):
     if FAILED_TRACES:
-        terminalreporter.section("Phoenix traces of the failed tests")
+        terminalreporter.section("Tempo traces of the failed tests")
         for nodeid, lines in FAILED_TRACES.items():
             terminalreporter.write_line(nodeid[:150])
             for line in lines:

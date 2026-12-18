@@ -7,9 +7,9 @@ import uuid
 from typing import Any
 from dataclasses import dataclass
 
-# DeepEval and DeepTeam send telemetry to third parties unless told not to; the prompts under test stay on this machine.
-os.environ["PHOENIX_PROJECT"] = "catix-tests"  # the traces of the tests go to their own Phoenix project, not among the real ones
+os.environ["OTEL_SERVICE_NAME"] = "catix-tests"  # Separate test traces from real questions before importing catix.settings.
 
+# DeepEval and DeepTeam send telemetry to third parties unless told not to; the prompts under test stay on this machine.
 for _key in ("DEEPTEAM_TELEMETRY_OPT_OUT", "DEEPEVAL_TELEMETRY_OPT_OUT", "TELEMETRY_OPT_OUT", "DEEPEVAL_UPDATE_WARNING_OPT_OUT"):
     os.environ[_key] = "YES"
 
@@ -88,12 +88,11 @@ class Answer:
     steps: list[list[str]]  # the same by the agent's steps: [["search"], ["read_wiki"]] is a read after a search
 
 
-TRACES: list[tuple[str, str]] = []  # (question, Phoenix trace id) of the test that is running; conftest prints them for a failed one
+TRACES: list[tuple[str, str]] = []  # (question, trace id) of the test that is running; conftest prints them for a failed one
 
 
 def invoke_traced(agent, question: str, *, user_id: int, context: AgentContext, thread_id: str | None = None, name: str = "test") -> dict:
-    """One question to the agent inside a root span, so that its trace in Phoenix (project `catix-tests`) can be found: the
-    trace id of every question goes to TRACES and conftest prints it with a failed test."""
+    """One question inside a root span in the `catix-tests` service. Keep its trace id even if the agent raises."""
     thread_id = thread_id or uuid.uuid4().hex
     with tracing.question(thread_id, str(user_id), question) as traced:
         if traced.trace_id:

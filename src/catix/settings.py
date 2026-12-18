@@ -61,10 +61,9 @@ class Settings(BaseSettings):
     agent_summarize_trigger_tokens: int = Field(13000, gt=0)
     agent_summarize_keep_messages: int = Field(4, ge=2)
 
-    # Arize Phoenix (docker-compose.yml): where the OpenInference spans of the agent go, e.g. http://localhost:6006. Unset = no
-    # tracing (agent/tracing.py).
-    phoenix_endpoint: HttpUrl | None = None
-    phoenix_project: str = "catix"
+    # Full OTLP/HTTP URL, including /v1/traces. Unset disables tracing.
+    otel_exporter_otlp_traces_endpoint: HttpUrl | None = None
+    otel_service_name: str = "catix"
     # How services write their logs (catix/common/logs.py); prod sets json.
     log_format: Literal["console", "json"] = "console"
 
@@ -128,6 +127,7 @@ class Settings(BaseSettings):
     # port reaches the container's own network, not its loopback (on 127.0.0.1 a request to it got an empty reply).
     api_host: str = "127.0.0.1"
     api_port: int = 8000
+    api_metrics_host: str = ""  # Separate listener on :9464; unset disables exposure.
     # The prefix the proxy serves the API under (e.g. /catix/v0 for https://host/catix/v0/users/my-calendar.ics),
     # whether it strips the prefix or passes it on. Empty: the API is at the root of the domain.
     api_root_path: str = Field("", pattern=r"^(/\S*[^/])?$")
@@ -212,12 +212,6 @@ class Settings(BaseSettings):
     embed_workers: int = Field(2, gt=0, description="Parallel embedding requests; ~2-4 saturates the GPU server.")
     embed_batch: int = Field(64, gt=0, description="Messages per embeddings request.")
 
-    # Alerts to the admins in Telegram (worker/health.py): a model, the embeddings or the reranker stop answering,
-    # or more than `alert_queue_max` messages wait for a vector for several checks in a row.
-    alerts: bool = True
-    alert_check_seconds: int = Field(60, gt=0)
-    alert_queue_max: int = Field(500, gt=0)
-
     # Live search in Telegram (live_search.py): chats set to "only search" in /listen are not stored; the userbot searches
     # them with Telegram's own search when a question needs it, `live_search_per_chat` hits per keyword and chat, the best
     # `live_search_results` of them go to the model. The request waits `live_search_timeout` seconds for the userbot.
@@ -242,7 +236,7 @@ class Settings(BaseSettings):
     sites_file: Path = Path("sites.yaml")  # the seed of the catalog of sites: `catix-docs sites catalog import` loads it into Postgres (docs/sources/sites.py)
     timezone: str = "Europe/Moscow"
 
-    @field_validator("innohassle_events_api", "innohassle_clubs_api", mode="before")
+    @field_validator("innohassle_events_api", "innohassle_clubs_api", "otel_exporter_otlp_traces_endpoint", mode="before")
     @classmethod
     def _service_api_root(cls, value):
         if value is None or value == "":

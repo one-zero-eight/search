@@ -2,7 +2,7 @@
 
     GET  /search/search                    cards from the wiki          POST /ask/   the agent, a conversation by chat_id
     POST /search/search/{id}/feedback      likes of the cards           POST /act/   mock (Catix has no actions)
-    POST /ask/{id}/feedback                👍/👎 on an answer (an annotation on its trace in Phoenix)
+    POST /ask/{id}/feedback                vote and optional comment kept with the answer in Postgres
     GET  /ask/chats, /ask/chats/{id}       the user's chats with the assistant, to come back to one (kept in Postgres)
     PATCH /ask/chats/{id}                  the user renames a chat (the model names it by its first question)
     DELETE /ask/chats/{id}                 the user deletes a chat with the agent's memory of it
@@ -26,9 +26,11 @@ from fastapi import FastAPI, Request
 from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.responses import RedirectResponse
 from fastapi.routing import APIRoute
+from prometheus_client import start_http_server
 from starlette.middleware.cors import CORSMiddleware
 
-from catix.api import admin, ask, attachments, mcp_oauth, moodle, parsers, search, sources, users
+from catix.agent import tracing
+from catix.api import admin, ask, attachments, mcp_oauth, metrics, moodle, parsers, search, sources, users
 from catix.common import logs
 from catix.innohassle import mcp_server
 from catix.settings import settings
@@ -106,6 +108,11 @@ async def protect_calendar_export_access_log(request: Request, call_next):
     return await call_next(request)
 
 
+app.add_middleware(tracing.HTTPServerMiddleware, propagate=False)
+if settings.api_metrics_host:
+    app.add_middleware(metrics.HTTPMetrics)
+
+
 @app.get("/", tags=["Root"], include_in_schema=False)
 async def redirect_to_docs(request: Request):
     return RedirectResponse(url=request.url_for("swagger_ui_html"))
@@ -132,4 +139,9 @@ for _route in public_mcp.routes:  # /mcp, the OAuth endpoints and their metadata
 
 def main() -> None:
     logs.setup()
+    if settings.api_metrics_host:
+        try:
+            start_http_server(9464, addr=settings.api_metrics_host, registry=metrics.REGISTRY)
+        except OSError:
+            log.exception("Could not start the private API metrics listener")
     uvicorn.run(app, host=settings.api_host, port=settings.api_port, forwarded_allow_ips="*", log_config=None)

@@ -1,0 +1,63 @@
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+loki.relabel "docker_labels" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__syslog_message_app_name"]
+    regex         = ".+-(api|mcp|worker|tgbot|userbot|maxuserbot|docs|db|redis|migrate|tunnel|grafana|tempo|prometheus|node-exporter|redis-exporter|postgres-exporter)-[0-9]+"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__syslog_message_app_name"]
+    regex         = ".+-(api|mcp|worker|tgbot|userbot|maxuserbot|docs|db|redis|migrate|tunnel|grafana|tempo|prometheus|node-exporter|redis-exporter|postgres-exporter)-[0-9]+"
+    target_label  = "service"
+  }
+}
+
+loki.source.syslog "docker" {
+  listener {
+    address            = "0.0.0.0:1514"
+    protocol           = "udp"
+    max_message_length = 65507
+    udp_queue_size     = 256
+    labels             = { source = "docker" }
+  }
+  relabel_rules = loki.relabel.docker_labels.rules
+  forward_to    = [loki.write.local.receiver]
+}
+
+local.file_match "catix" {
+  path_targets = [{ __path__ = "/var/log/catix/*.log", source = "local" }]
+}
+
+discovery.relabel "catix" {
+  targets = local.file_match.catix.targets
+
+  rule {
+    source_labels = ["__path__"]
+    regex         = "/var/log/catix/(api|mcp|worker|tgbot|tguserbot|maxuserbot|tracing)\\.log"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__path__"]
+    regex         = "/var/log/catix/([^/]+)\\.log"
+    target_label  = "service"
+  }
+  rule {
+    source_labels = ["service"]
+    regex         = "tguserbot"
+    replacement   = "userbot"
+    target_label  = "service"
+  }
+}
+
+loki.source.file "catix" {
+  targets       = discovery.relabel.catix.output
+  forward_to    = [loki.write.local.receiver]
+  tail_from_end = true
+}

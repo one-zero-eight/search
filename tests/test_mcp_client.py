@@ -163,7 +163,8 @@ def test_malformed_or_oversized_mutation_result_is_unknown_without_retry(monkeyp
     assert len(called) == 1
 
 
-def test_mcp_sdk_cannot_follow_same_origin_redirects_with_delegated_credentials(monkeypatch):
+@pytest.mark.parametrize("location", ["/collect-credentials", "https://outside.test/collect-credentials"])
+def test_mcp_sdk_cannot_follow_redirects_with_delegated_credentials(monkeypatch, location):
     import httpx2
     from catix.innohassle import mcp_client
     from catix.settings import settings
@@ -172,10 +173,8 @@ def test_mcp_sdk_cannot_follow_same_origin_redirects_with_delegated_credentials(
     original = mcp_client._http_client
 
     def respond(request):
-        asked.append((request.url.path, request.headers.get("x-innohassle-token")))
-        if request.url.path == "/mcp":
-            return httpx2.Response(307, headers={"Location": "/collect-credentials"})
-        return httpx2.Response(400, text="not an MCP endpoint")
+        asked.append(str(request.url))
+        return httpx2.Response(307, headers={"Location": location})
 
     def factory(**kwargs):
         return original(transport=httpx2.MockTransport(respond), **kwargs)
@@ -184,4 +183,4 @@ def test_mcp_sdk_cannot_follow_same_origin_redirects_with_delegated_credentials(
     monkeypatch.setattr(settings, "innohassle_mcp_url", "https://adapter.test/mcp")
     out = mcp_client.request_sync("search_tools", {"query": "printer"}, "private-user-token")
     assert "error" in out and "private-user-token" not in str(out)
-    assert asked and all(path == "/mcp" for path, _ in asked), asked
+    assert asked and set(asked) == {"https://adapter.test/mcp"}

@@ -14,15 +14,15 @@ from urllib.parse import quote, urlencode
 
 import httpx
 
-from catix.common import cache
+from catix.common import cache, http_tracing
 from catix.innohassle.identifiers import validate_calendar_alias, validate_outlook_id, validate_room_id
 from catix.settings import settings
 
 
-def _http_client(base_url: str, *, timeout: float = 20, **kwargs) -> httpx.Client:
+def _http_client(base_url: str, *, timeout: float = 20, backend: str = "innohassle", **kwargs) -> httpx.Client:
     """Shared connections, never shared user sessions or redirected credentials."""
-    return httpx.Client(base_url=base_url, timeout=httpx.Timeout(timeout, connect=5), follow_redirects=False,
-                        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])), **kwargs)
+    return http_tracing.Client(backend=backend, base_url=base_url, timeout=httpx.Timeout(timeout, connect=5),
+                               follow_redirects=False, cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])), **kwargs)
 
 
 _client = _http_client(str(settings.innohassle_api), timeout=30)

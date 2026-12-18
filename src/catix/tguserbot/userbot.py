@@ -26,6 +26,7 @@ from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote, urlsplit
 
 import redis.asyncio as aioredis
+from opentelemetry.trace import StatusCode
 from python_socks import ProxyError
 from telethon import TelegramClient, errors, events, utils
 from telethon.network.connection import ConnectionTcpFull
@@ -39,6 +40,7 @@ from telethon.tl.types import (
 )
 
 from catix import live_search, userbot_config
+from catix.agent import tracing
 from catix.common import logs
 from catix.db import pg
 from catix.db import store
@@ -634,17 +636,21 @@ async def _serve_search(client: TelegramClient) -> None:
     tasks: set[asyncio.Task] = set()
 
     async def handle(payload: dict) -> None:
-        async with slots:
-            try:
-                answer = await asyncio.wait_for(_search_chats(client, payload), SEARCH_BUDGET)
-            except asyncio.TimeoutError:
-                answer = {"hits": [], "error": "Telegram search took too long"}
-            except Exception as e:  # noqa: BLE001 - the bot is waiting: it gets the problem, not silence
-                print(f"Live search failed: {e!r}", file=sys.stderr)
-                answer = {"hits": [], "error": f"search failed: {type(e).__name__}"}
-        key = live_search.reply_key(payload["id"])
-        await redis_client.rpush(key, json.dumps(answer, ensure_ascii=False))
-        await redis_client.expire(key, 60)
+        headers = {key: payload[key] for key in ("traceparent", "tracestate") if isinstance(payload.get(key), str)}
+        with tracing.consume("userbot handle live search", headers, attributes={"messaging.system": "redis"}) as span:
+            async with slots:
+                try:
+                    answer = await asyncio.wait_for(_search_chats(client, payload), SEARCH_BUDGET)
+                except asyncio.TimeoutError:
+                    answer = {"hits": [], "error": "Telegram search took too long"}
+                except Exception as e:  # noqa: BLE001 - the bot is waiting: it gets the problem, not silence
+                    print(f"Live search failed: {e!r}", file=sys.stderr)
+                    answer = {"hits": [], "error": f"search failed: {type(e).__name__}"}
+            if span is not None and answer.get("error"):
+                span.set_status(StatusCode.ERROR)
+            key = live_search.reply_key(payload["id"])
+            await redis_client.rpush(key, json.dumps(answer, ensure_ascii=False))
+            await redis_client.expire(key, 60)
 
     while True:
         try:

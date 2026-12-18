@@ -1,10 +1,8 @@
-"""Background worker: embeddings, moodle files and health alerts, a separate app that the Telegram and Max bots feed.
+"""Background worker for embeddings and Moodle files. Run: `catix-worker`.
 
-    bots --(ids of stored messages)--> Redis stream --> wakes the embedders of this worker
-
-Embedding threads (embedder.py) turn every stored message into a vector; they read their queue from Postgres and
-are woken by the stream. The bots only store messages, they compute nothing. A moodle-files thread (moodle_reader.py) reads the text of the
-course files users uploaded (moodle_blobs) as they arrive. Run: `catix-worker`.
+The ingestion services publish stored message IDs to a Redis stream to wake the embedding threads
+(embedder.py), which read their queue from Postgres. A separate thread (moodle_reader.py) reads the text
+of Moodle files uploaded through the browser extension as they arrive.
 """
 
 import asyncio
@@ -14,7 +12,6 @@ import threading
 import redis.asyncio as redis
 
 from catix.worker import embedder
-from catix.worker import health
 from catix.worker import moodle_reader
 from catix.common import logs
 from catix.db import pg
@@ -29,8 +26,7 @@ RETRY_SECONDS = 10
 
 
 async def wake_on_new(client: redis.Redis, wake: threading.Event) -> None:
-    """Wake the embedding threads when a bot publishes a message, so a new message gets its vector without waiting
-    for the next poll. (Without Redis they simply poll the queue in the database once a second.)"""
+    """Wake the embedding threads when a message arrives instead of waiting for the next Postgres poll."""
     last = "$"  # Only entries that arrive from now on.
     while True:
         try:
@@ -49,7 +45,6 @@ async def run() -> None:
     stop, wake = threading.Event(), threading.Event()
     embedder.start(stop, wake)
     moodle_reader.start()  # the course files the browser extension uploaded (moodle_files.py)
-    monitoring = asyncio.create_task(health.run())  # Alerts to the admins, independent of Redis.
     if not settings.redis_url:
         log.warning("REDIS_URL is not set: the embedders poll the queue")
         await asyncio.Event().wait()
@@ -63,7 +58,6 @@ async def run() -> None:
     finally:
         tracing.flush()
         stop.set()
-        monitoring.cancel()
         await client.aclose()
         pg.close()
 

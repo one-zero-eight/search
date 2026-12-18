@@ -45,7 +45,7 @@ from catix.agent.api_preflight import ApiPreflightMiddleware
 from catix.innohassle.mcp_access import CONFIRMATION_TOOLS, CREDENTIAL_MODES
 from catix.agent.guardrail import GuardrailMiddleware
 from catix.agent.tools import TOOLS, AgentContext
-from catix.common import dates
+from catix.common import dates, http_tracing
 from catix.common.citations import CitedAnswer
 from catix.db import store
 from catix.settings import settings
@@ -334,7 +334,10 @@ def tool_call_token() -> int | None:
     if not _tool_call_token:
         try:
             body = {"model": settings.llm_model, "prompt": "<tool_call>", "add_special_tokens": False, "content": "<tool_call>", "parse_special": True}
-            tokens = httpx.post(str(settings.llm_route).rstrip("/").removesuffix("/v1") + "/tokenize", json=body, timeout=5).json()["tokens"]
+            with http_tracing.request_span("tokenizer", "POST") as span:
+                response = httpx.post(str(settings.llm_route).rstrip("/").removesuffix("/v1") + "/tokenize", json=body, timeout=5)
+                http_tracing.status(span, response)
+                tokens = response.json()["tokens"]
         except Exception:  # noqa: BLE001 - not up, or no /tokenize: no ban this time
             return None
         _tool_call_token.append(tokens[0] if len(tokens) == 1 and isinstance(tokens[0], int) else None)

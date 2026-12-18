@@ -38,7 +38,7 @@ class FakeChats:
 
     def __init__(self):
         self.chats: dict[str, dict] = {}  # chat_id -> owner, title, checkpoint, updated
-        self.answers: list[dict] = []  # response, span_id, feedback, comment
+        self.answers: list[dict] = []  # response, trace_id, feedback, comment
 
     def start(self, innohassle_id: str, question: str) -> str:
         chat_id = state.new_id()
@@ -74,8 +74,8 @@ class FakeChats:
     def checkpoint(self, chat_id: str) -> str | None:
         return self.chats.get(chat_id, {}).get("checkpoint")
 
-    def save_answer(self, response: AskResponses, span_id: str | None, checkpoint: str | None, title: str | None = None) -> None:
-        self.answers.append({"response": response, "span_id": span_id, "feedback": None, "comment": None})
+    def save_answer(self, response: AskResponses, trace_id: str | None, checkpoint: str | None, title: str | None = None) -> None:
+        self.answers.append({"response": response, "trace_id": trace_id, "feedback": None, "comment": None})
         chat = self.chats[response.chat_id]
         chat.update(checkpoint=checkpoint, updated=datetime.now(timezone.utc), waiting=None)
         if title and chat["title_by"] == "question":
@@ -85,7 +85,7 @@ class FakeChats:
         self.chats[response.chat_id].update(waiting=(checkpoint, interrupts, response), updated=datetime.now(timezone.utc))
 
     def save_search(self, response: AskResponses) -> None:
-        self.answers.append({"response": response, "span_id": None, "feedback": None, "comment": None})
+        self.answers.append({"response": response, "trace_id": None, "feedback": None, "comment": None})
         self.chats[response.chat_id]["updated"] = datetime.now(timezone.utc)
 
     def searches_since_answer(self, chat_id: str) -> list[tuple[int, SearchResponses]]:
@@ -141,15 +141,13 @@ class FakeChats:
         found = self.waiting(chat_id)
         return AskChatHistory(**self._chat(chat_id).model_dump(), answers=answers, waiting=found[2] if found else None)
 
-    def _answer(self, ask_query_id: str) -> dict | None:
-        return next((a for a in self.answers if a["response"].ask_query_id == ask_query_id), None)
-
-    def asked(self, ask_query_id: str) -> tuple[str, str] | None:
-        answer = self._answer(ask_query_id)
-        return None if answer is None else (self.chats[answer["response"].chat_id]["owner"], answer["span_id"])
-
-    def vote(self, ask_query_id: str, feedback: str, comment: str | None) -> None:
-        self._answer(ask_query_id).update(feedback=feedback, comment=comment)  # type: ignore[union-attr]
+    def vote(self, ask_query_id: str, innohassle_id: str, feedback: str, comment: str | None) -> bool:
+        for answer in self.answers:
+            response = answer["response"]
+            if response.ask_query_id == ask_query_id and self.owner(response.chat_id) == innohassle_id:
+                answer.update(feedback=feedback, comment=comment)
+                return True
+        return False
 
 
 @pytest.fixture(autouse=True)
@@ -188,11 +186,11 @@ def test_a_search_is_kept_in_its_chat(client, kept, monkeypatch):
     assert client.post("/ask/search", json={"query": "/search a", "searched_for": "a", "chat_id": other}, headers=AUTH).status_code == 404
 
 
-def answering(answer="answer", span_id=None, checkpoint="cp-1"):
-    """A fake of ask._run: the agent answers `answer` (with `{query}` in it), its trace is `span_id`."""
+def answering(answer="answer", checkpoint="cp-1"):
+    """A fake of ask._run: the agent answers `answer` (with `{query}` in it) without tracing."""
 
     async def _run(query, chat_id, user, events=None, decision=None):
-        return answer.format(query=query), [], [{"role": "user", "content": query}], span_id, checkpoint
+        return answer.format(query=query), [], [{"role": "user", "content": query}], None, checkpoint
 
     return _run
 
@@ -241,8 +239,7 @@ def test_ask_keeps_a_chat_for_its_owner(client, monkeypatch, kept):
 
 
 def test_the_user_comes_back_to_a_chat(client, monkeypatch, kept):
-    monkeypatch.setattr(ask, "_run", answering("answer to {query}", span_id="span-1"))
-    monkeypatch.setattr(ask.tracing, "score_feedback", lambda *args: None)
+    monkeypatch.setattr(ask, "_run", answering("answer to {query}"))
     first = client.post("/ask/", json={"query": "first"}, headers=AUTH).json()
     client.post("/ask/", json={"query": "second", "chat_id": first["chat_id"]}, headers=AUTH)
     other = client.post("/ask/", json={"query": "other"}, headers=AUTH).json()
@@ -271,35 +268,31 @@ def test_ask_needs_a_question(client, path, query):
     assert client.post(path, json={"query": query}, headers=AUTH).status_code == 422
 
 
-def test_feedback_on_an_answer_annotates_its_trace(client, monkeypatch, kept):
-    votes = []
-    monkeypatch.setattr(ask, "_run", answering(span_id="span-1"))
-    monkeypatch.setattr(
-        ask.tracing, "score_feedback", lambda span_id, voter, good, comment=None: votes.append((span_id, voter, good, comment))
-    )
-    ask_id = client.post("/ask/", json={"query": "hi"}, headers=AUTH).json()["ask_query_id"]
-    url = f"/ask/{ask_id}/feedback"
+def test_owner_can_replace_feedback_without_tracing(client, monkeypatch, kept):
+    monkeypatch.setattr(ask, "_run", answering())
+    answer = client.post("/ask/", json={"query": "hi"}, headers=AUTH).json()
+    assert answer["ask_query_id"]
+    url = f"/ask/{answer['ask_query_id']}/feedback"
+
+    def vote_in_history():
+        saved = client.get(f"/ask/chats/{answer['chat_id']}", headers=AUTH).json()["answers"][0]
+        return saved["feedback"], saved["feedback_comment"]
+
+    assert client.post(url, params={"feedback": "like"}).status_code == 401
     assert client.post(url, params={"feedback": "dislike"}, headers=AUTH).json()["status"] == "success"
-    assert client.post(url, params={"feedback": "like"}, headers=AUTH).status_code == 200  # the user changes their mind
-    # then says what they liked: the same vote again, with the comment
+    assert vote_in_history() == ("dislike", None)
     assert client.post(url, params={"feedback": "like"}, json={"comment": " Clear and short \n"}, headers=AUTH).status_code == 200
-    assert client.post(url, params={"feedback": "like"}, json={"comment": "  "}, headers=AUTH).status_code == 200  # blank is none
-    assert votes == [
-        ("span-1", "api:u1", False, None),
-        ("span-1", "api:u1", True, None),
-        ("span-1", "api:u1", True, "Clear and short"),
-        ("span-1", "api:u1", True, None),
-    ]
+    assert vote_in_history() == ("like", "Clear and short")
+    assert client.post(url, params={"feedback": "like"}, json={"comment": "  "}, headers=AUTH).status_code == 200
+    assert vote_in_history() == ("like", None)
     assert client.post(url, params={"feedback": "meh"}, headers=AUTH).status_code == 422
     too_long = {"comment": "x" * (ask.COMMENT_MAX + 1)}
     assert client.post(url, params={"feedback": "like"}, json=too_long, headers=AUTH).status_code == 422
     assert client.post("/ask/nope/feedback", params={"feedback": "like"}, headers=AUTH).status_code == 404
 
-    assert kept.answers[0]["feedback"] == "like" and kept.answers[0]["comment"] is None  # the last vote, for the history
-
-    kept.chats[kept.answers[0]["response"].chat_id]["owner"] = "somebody else"
-    assert client.post(url, params={"feedback": "like"}, headers=AUTH).status_code == 404
-    assert len(votes) == 4
+    kept.chats[answer["chat_id"]]["owner"] = "somebody else"
+    assert client.post(url, params={"feedback": "dislike"}, headers=AUTH).status_code == 404
+    assert kept.answers[0]["feedback"] == "like"
 
 
 def test_the_pause_belongs_to_the_user_and_not_to_a_chat(client, monkeypatch):
@@ -316,7 +309,7 @@ def test_ask_stream_sends_the_work_and_the_final_answer(client, monkeypatch, kep
     async def _run(query, chat_id, user, events, decision=None):
         await events.put(("status", {"phase": "checking"}))
         await events.put(("answer", {"text": "ans"}))
-        return "answer [1]", [AnswerSource(number=1, title="Rules", url="https://example.org/rules", kind="official_document")], [], "span-1", "cp-1"
+        return "answer [1]", [AnswerSource(number=1, title="Rules", url="https://example.org/rules", kind="official_document")], [], None, "cp-1"
 
     monkeypatch.setattr(ask, "_run", _run)
     response = client.post("/ask/stream", json={"query": "hi"}, headers=AUTH)
@@ -325,7 +318,7 @@ def test_ask_stream_sends_the_work_and_the_final_answer(client, monkeypatch, kep
     assert names == ["chat", "status", "answer", "done"]
     assert '"answer": "answer [1]"' in response.text
     done = json.loads(response.text.split("event: done\ndata: ")[1])
-    assert kept.asked(done["ask_query_id"]) == ("u1", "span-1")  # the 👍/👎 on it annotates its trace
+    assert done["ask_query_id"]
     assert kept.checkpoint(done["chat_id"]) == "cp-1"  # kept with the answer: the next question goes on from it
     assert done["sources"][0]["title"] == "Rules" and "search_responses" not in done
     history = client.get(f'/ask/chats/{done["chat_id"]}', headers=AUTH).json()
@@ -695,7 +688,7 @@ def test_an_action_waits_in_the_chat_until_the_user_decides(client, monkeypatch,
         if decision is None:
             source = AnswerSource(number=1, title="Programme", url="https://example.org/archive.zip", kind="eduwiki",
                                   archive_document=ArchiveDocument(page="course-programmes/programme", revision="sha-1", member="2026/course.pdf"))
-            return ask.Waiting("Нужно ваше подтверждение [1]", [source], [], None, "cp-paused", APPROVAL, [{"id": "i1", "actions": 1}])
+            return ask.Waiting("Нужно ваше подтверждение [1]", [source], [], "cp-paused", APPROVAL, [{"id": "i1", "actions": 1}])
         decided.append((query, decision.decision, decision.approval_id, user.token.get_secret_value()))
         return "Забронировано.", [], [], None, "cp-2"
 
@@ -725,7 +718,7 @@ def test_the_sites_sport_token_reaches_the_agent_with_the_question_and_the_decis
     async def _run(query, chat_id, user, events=None, decision=None):
         seen.append(user.sport_token and user.sport_token.get_secret_value())
         if decision is None:
-            return ask.Waiting("Нужно ваше подтверждение", [], [], None, "cp-paused", APPROVAL, [{"id": "i1", "actions": 1}])
+            return ask.Waiting("Нужно ваше подтверждение", [], [], "cp-paused", APPROVAL, [{"id": "i1", "actions": 1}])
         return "Записал.", [], [], None, "cp-2"
 
     monkeypatch.setattr(ask, "_run", _run)

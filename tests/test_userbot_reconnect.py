@@ -3,12 +3,16 @@ grow, instead of exiting into docker's immediate restart. And the bot does not w
 (live_search.py, `request`). Nothing connects: the client and Redis are stand-ins."""
 
 import asyncio
+import contextlib
+import json
 import types
+from queue import Queue
 
 import pytest
 from python_socks import ProxyError
 
 from catix import live_search
+from catix.agent import tracing
 from catix.settings import settings
 from catix.tguserbot import userbot
 
@@ -99,3 +103,64 @@ def test_a_connected_userbot_is_asked(monkeypatch):
     monkeypatch.setattr(settings, "live_search_timeout", 1.0)
     _, problem = live_search.request([-100], ["экзамен"])
     assert fake.pushed == [live_search.REQUESTS] and "did not answer" in problem
+
+
+def test_a_live_search_reply_continues_the_callers_trace(monkeypatch):
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    provider = TracerProvider()
+    exporter = InMemorySpanExporter()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "_provider", provider)
+    monkeypatch.setattr(settings, "redis_url", "redis://stand-in")
+    monkeypatch.setattr(settings, "live_search_timeout", 2)
+
+    async def connected():
+        requests = asyncio.Queue()
+        replies = Queue()
+        loop = asyncio.get_running_loop()
+
+        class Producer(_Redis):
+            def rpush(self, key, value):
+                loop.call_soon_threadsafe(requests.put_nowait, (key, value))
+
+            def blpop(self, keys, timeout):
+                return replies.get(timeout=timeout)
+
+        class Consumer:
+            async def blpop(self, keys, timeout):
+                return await requests.get()
+
+            async def rpush(self, key, value):
+                replies.put_nowait((key, value))
+
+            async def expire(self, key, seconds):
+                pass
+
+        async def search(_client, _payload):
+            return {"hits": []}
+
+        monkeypatch.setattr(live_search.redis, "from_url", lambda *a, **k: Producer(online=True))
+        monkeypatch.setattr(userbot.aioredis, "from_url", lambda *a, **k: Consumer())
+        monkeypatch.setattr(userbot, "_search_chats", search)
+        consumer = asyncio.create_task(userbot._serve_search(None))
+        try:
+            with tracing.question("test", None, "test search") as question:
+                assert await asyncio.to_thread(live_search.request, [-100], ["экзамен"]) == ([], None)
+            assert question.trace_id
+        finally:
+            consumer.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await consumer
+
+    try:
+        asyncio.run(connected())
+        spans = {span.name: span for span in exporter.get_finished_spans()}
+        request, handler = spans["userbot live search"], spans["userbot handle live search"]
+        assert handler.context.trace_id == request.context.trace_id == spans["question"].context.trace_id
+        assert handler.parent.span_id == request.context.span_id
+        assert "экзамен" not in json.dumps(dict(handler.attributes))
+    finally:
+        provider.shutdown()

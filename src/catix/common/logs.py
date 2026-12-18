@@ -5,13 +5,22 @@ import logging
 import sys
 
 import structlog
+from opentelemetry.trace import get_current_span
 
 from catix.settings import settings
+
+
+def _add_trace_id(_logger, _method_name, event):
+    context = get_current_span().get_span_context()
+    if context.is_valid:
+        event["trace_id"] = f"{context.trace_id:032x}"
+    return event
 
 
 def setup() -> None:
     shared = [
         structlog.contextvars.merge_contextvars,
+        _add_trace_id,
         structlog.stdlib.add_log_level,
         structlog.stdlib.add_logger_name,
         structlog.processors.TimeStamper(fmt="iso", utc=True),

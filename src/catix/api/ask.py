@@ -9,7 +9,7 @@ Matched Events reads and calendar-checked Sport recommendations also supply `sig
 POST /ask/{chat_id}/signup/{offer_id} is explicit consent to that exact service target, with no model call.
 A durable unknown claim precedes service I/O; fresh checks and exact enrollment readback determine its receipt.
 The receipt is kept in the answer's JSON and supplied to the next question. External URLs are links, not writes.
-POST /ask/{ask_query_id}/feedback: a 👍/👎 on an answer with an optional comment, an annotation on its trace in Phoenix.
+POST /ask/{ask_query_id}/feedback: the user's vote and optional comment, kept with the answer in Postgres.
 POST /ask/search: a plain search kept in the chat as a turn (no assistant); the next question shows it to the agent.
 
 An answer may have to wait for the user: on the site shared API tools do external actions through MCP (book the music
@@ -75,6 +75,7 @@ from catix.api.schemas import (
 from catix.common.llm_down import UNAVAILABLE, unreachable
 from catix.common.citations import AnswerSource, CitedAnswer
 from catix.common.status import CHECKING, THINKING, TOOL_PHASE, WRITING
+from catix.db import pg
 from catix.settings import settings
 from catix.common.render import partial_text
 
@@ -117,7 +118,7 @@ async def memory():
         settings.database_url,
         min_size=1,
         max_size=2,
-        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row, "cursor_factory": pg.TracedAsyncCursor},
         open=False,
     )
     async with pool:
@@ -132,7 +133,7 @@ async def memory():
 
 questions = QuestionQueue(settings.agent_parallel_questions)
 
-# The answer, its cited sources, the conversation, the root span of the answer's trace (None when tracing is off) and the
+# The answer, its cited sources, the conversation, the trace ID (None when tracing is off) and the
 # checkpoint of the chat's thread after the answer
 Answered = tuple[str, list[AnswerSource], list, str | None, str | None]
 
@@ -145,7 +146,6 @@ class Waiting:
     answer: str
     sources: list[AnswerSource]
     messages: list
-    span_id: str | None
     checkpoint: str
     approval: AskApproval
     interrupts: list[dict]
@@ -446,14 +446,13 @@ async def _answer_in_chat(query, chat_id, user, events, decision, files, manifes
                                 approval=done.approval, attachments=files)  # fmt: skip
         await asyncio.to_thread(chats.save_waiting, response, done.checkpoint, done.interrupts)
         return response
-    answer, sources, messages, span_id, checkpoint = done
+    answer, sources, messages, trace_id, checkpoint = done
     response = AskResponses(
         query=query,
         answer=answer,
         attachments=files,
         chat_id=chat_id,
-        # A vote annotates the trace, including when the answer used private files.
-        ask_query_id=state.new_id() if span_id else None,
+        ask_query_id=state.new_id(),
         sources=sources,
         # After a decision, the booked event is in the service already.
         calendar_events=await calendar_offers(answer, chat_id, sources=sources, origins=getattr(messages, 'calendar_origins', None)) if decision is None else [],
@@ -468,13 +467,13 @@ async def _answer_in_chat(query, chat_id, user, events, decision, files, manifes
         done, _ = await asyncio.wait({naming}, timeout=TITLE_WAIT)
         title = naming.result() if done else None
         naming.cancel()
-    await asyncio.to_thread(chats.save_answer, response, span_id, checkpoint, title)
+    await asyncio.to_thread(chats.save_answer, response, trace_id, checkpoint, title)
     return response
 
 
 @contextlib.contextmanager
 def _logged_cancel(traced: tracing.Question) -> Iterator[None]:
-    """Log why a question was cancelled, with its trace: its spans in Phoenix show only LangGraph's sentinel,
+    """Log why a question was cancelled, with its trace: its spans show only LangGraph's sentinel,
     CancelledError(<object object at ...>), while the message given to Task.cancel (CANCEL_REQUESTED, CHAT_DELETED)
     reaches here; a shutdown gives none."""
     started = time.monotonic()
@@ -576,7 +575,7 @@ async def _run(
                     cited = final_answer(messages, result.get("sources") or {})
                 traced.answer(cited.answer)
                 counts = [{"id": i.id, "actions": len((i.value or {}).get("action_requests") or [None])} for i in paused]
-                return Waiting(cited.answer, cited.sources, _history(result["messages"]), traced.id, checkpoint, approval, counts)
+                return Waiting(cited.answer, cited.sources, _history(result["messages"]), checkpoint, approval, counts)
             cited = final_answer(result["messages"], result.get("sources") or {})
             if not cited.answer:
                 cited = CitedAnswer(answer="Не получилось сформулировать ответ.")
@@ -586,7 +585,7 @@ async def _run(
     history.signup_offers, history.signup_targets = signup.collect(result['messages'], cited.answer) if decision is None else ([], {})
     history.guardrail = stopped_by(result["messages"][-1])
     history.paused_until = pause_end_of(result["messages"][-1])
-    return cited.answer, cited.sources, history, traced.id, after.config["configurable"]["checkpoint_id"]
+    return cited.answer, cited.sources, history, traced.trace_id, after.config["configurable"]["checkpoint_id"]
 
 
 async def calendar_offers(answer: str, chat_id: str, *, sources: list[AnswerSource] | None = None, origins: dict | None = None) -> list[CalendarEventOffer]:
@@ -899,20 +898,16 @@ async def add_user_feedback(
     feedback: Literal["like", "dislike"],
     comment: str | None = Body(None, embed=True, max_length=COMMENT_MAX),
 ):
-    """A 👍 (`like`) or 👎 (`dislike`) on an answer, as under the answers of the Telegram bot: the annotation `user-feedback` on
-    the answer's trace in Phoenix, and the user's `comment` on what they liked or not is its explanation. A second vote of the
-    user (the same one with a comment, or another) replaces the first. An answer has an `ask_query_id` only when tracing is on.
-    The chat's history (GET /ask/chats/{chat_id}) shows the vote with its comment."""
-    asked = await asyncio.to_thread(chats.asked, ask_query_id)
-    if asked is None or asked[0] != user.innohassle_id:
-        raise HTTPException(status_code=404, detail="Ask query not found or user has no access to it")
+    """Save a `like` or `dislike` and an optional `comment` on an answer in the user's chat.
+    Each submission replaces the previous vote and comment in the chat's history (GET /ask/chats/{chat_id})."""
     comment = (comment or "").strip() or None
     try:
-        await asyncio.to_thread(tracing.score_feedback, asked[1], f"api:{user.innohassle_id}", feedback == "like", comment)
-        await asyncio.to_thread(chats.vote, ask_query_id, feedback, comment)
+        saved = await asyncio.to_thread(chats.vote, ask_query_id, user.innohassle_id, feedback, comment)
     except Exception as e:
         log.exception("could not save the feedback")
         raise HTTPException(status_code=502, detail="The feedback could not be saved") from e
+    if not saved:
+        raise HTTPException(status_code=404, detail="Ask query not found or user has no access to it")
     return {"status": "success", "ask_query_id": ask_query_id}
 
 
@@ -1013,7 +1008,7 @@ async def rename_chat(
 async def delete_chat(user: VerifiedDep, chat_id: str):
     """Delete a chat of the user: its questions and answers with the user's votes, and the agent's memory of it. A question
     of the chat being answered or waiting for its turn is cancelled first (its request ends as by POST /ask/{chat_id}/cancel).
-    A question sent with this `chat_id` afterwards starts a new chat. The answers' traces stay in Phoenix, and the events
+    A question sent with this `chat_id` afterwards starts a new chat. Exported traces stay in Tempo, and the events
     the user added to their calendar stay there."""
     if await asyncio.to_thread(chats.owner, chat_id) != user.innohassle_id:
         raise HTTPException(status_code=404, detail="Chat not found or user has no access to it")

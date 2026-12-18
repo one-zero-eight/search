@@ -15,14 +15,14 @@ cp .env.example .env          # заполнить; пароли: openssl rand -
 docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml ps
 ```
-Поднимутся `db`, `redis`, `migrate` (схема БД, повторяемо), `docs` (источники документов, см. 2a), `mcp`, `tgbot`, `userbot`, `maxuserbot`, `worker`, `api`, `phoenix` (трейсы, раздел 6a). Оба userbot включены по умолчанию, без профилей; перед чтением чатов нужен однократный интерактивный вход в соответствующий аккаунт (раздел 4). Логи: `docker compose -f docker-compose.prod.yml logs -f tgbot`.
+Поднимутся `db`, `redis`, `migrate`, `docs`, `mcp`, `userbot`, `maxuserbot`, `worker`, `api` и стек наблюдаемости. Оба userbot включены по умолчанию; перед чтением чатов нужен однократный интерактивный вход (раздел 4). Telegram Bot API (`catix-tgbot`) не запускается Compose; его можно запустить отдельно, если нужны функции самого бота. При обновлении остановите прежний контейнер `tgbot` по его имени. Логи: `docker compose -f docker-compose.prod.yml logs -f api`.
 
 Один `Dockerfile` собирается в профили (`--target`), и у каждого сервиса свой образ: в нём только то, чем сервис пользуется (в образах нет git и uv).
 
 | профиль (образ) | сервисы | что внутри сверх Python |
 | --- | --- | --- |
 | `core` | `migrate`, `mcp` | ничего |
-| `ocr` | `tgbot`, `userbot`, `maxuserbot` | Tesseract (`rus+eng`) |
+| `ocr` | `userbot`, `maxuserbot` | Tesseract (`rus+eng`) |
 | `api` | `api` | Java и Poppler (`opendataloader-pdf`, `pdfplumber`: вложения), libarchive |
 | `worker` | `worker` | Java, Poppler, Tesseract, LibreOffice (файлы Moodle) |
 | `docs` | `docs` | всё перечисленное и Chromium (`playwright`: сайты со скриптами) |
@@ -32,7 +32,7 @@ docker compose -f docker-compose.prod.yml ps
 
 `mcp` — отдельный HTTP-сервер инструментов. Он собирает каталог при старте, доступен приложениям как `http://mcp:8010/mcp` и не публикует порт наружу. API и боты ждут его `/health`. Подтверждения выполняет клиент Catix по списку имён инструментов; сервер проверяет пользовательские credentials и аргументы, но не требует билетов или Redis для согласия. Другой клиент с действительными credentials может вызвать изменение напрямую. Для обновления инструментов перезапускайте также `mcp`; при изменении клиентского списка подтверждений — приложения. Логи: `docker compose -f docker-compose.prod.yml logs -f mcp`. Локально вне Docker сервер запускается командой `uv run catix-mcp` на `127.0.0.1:8010`, а `scripts/catix.sh up` управляет им вместе с приложениями.
 
-Проверка: Telegram-бот отвечает на `/start`, в логе `tgbot` строка `Running as @...`. `/start` включает получение существующих уведомлений об изменениях расписания; учебную группу пользователь настраивает на сайте. При запуске бот обновляет меню, убирая старые пользовательские и административные команды, в том числе из администраторских меню. Авторизованные администраторы по-прежнему вызывают операции вручную; `/id` доступна только им.
+Проверка сайта и MCP не требует Telegram-бота. Не настраивайте токен бота только ради алертов: Grafana может отправлять Telegram-уведомления напрямую через Contact points, без отдельного процесса бота.
 
 Сайт — единственный пользовательский интерфейс ассистента и личного календаря; CLI остаётся для диагностики. Telegram-бот и пользовательские аккаунты Telegram/MAX собирают сообщения настроенных источников, но не запускают агента для личных сообщений, упоминаний, ответов или inline-запросов. Telegram сохраняет календарные уведомления; MAX userbot ничего не отправляет и полностью игнорирует личные диалоги и команды. Агент сайта, MCP и извлечение изменений расписания продолжают работать.
 
@@ -86,7 +86,7 @@ docker compose -f docker-compose.prod.yml run --rm docs catix-docs run --source 
 - **Обычный Docker:** `LLM_ROUTE=http://host.docker.internal:8080/v1` (и так же 8081, 8082). Имя уже прописано в `docker-compose.prod.yml` (`extra_hosts`). llama-серверы должны слушать не только 127.0.0.1 (`--host 0.0.0.0` или адрес `docker0`).
 - **Rootless Docker** (`docker info` показывает `rootless`): `host.docker.internal` (172.17.0.1) ведёт в сеть rootlesskit, а не на хост, и даёт `Connection refused`. Нужен IP машины в локальной сети (`ip -4 addr`, интерфейс вроде `eth0`), например `LLM_ROUTE=http://10.1.1.27:8080/v1`; llama-серверы с `--host 0.0.0.0`.
 
-Проверка из контейнера (после правки `.env` — `docker compose -f docker-compose.prod.yml up -d --force-recreate tgbot worker`):
+Проверка из контейнера (после правки `.env` — `docker compose -f docker-compose.prod.yml up -d --force-recreate api worker`):
 ```bash
 docker compose -f docker-compose.prod.yml exec worker python -c "import httpx; print([httpx.get(f'http://10.1.1.27:{p}/health').text for p in (8080, 8081, 8082)])"
 ```
@@ -148,7 +148,7 @@ docker compose -f docker-compose.prod.yml up -d userbot
 5. Запустите `listen` и обновлённый Telegram-бот (профиль MAX больше не нужен):
 
    ```bash
-   docker compose -f docker-compose.prod.yml up -d maxuserbot tgbot
+   docker compose -f docker-compose.prod.yml up -d maxuserbot
    # локально: uv run catix-maxuserbot listen (или scripts/catix.sh up)
    ```
 
@@ -207,7 +207,7 @@ Hermetic-проверки не заменяют live MAX. Реальные QR/2F
 ### Подключение групп и режимы топиков
 
 Перед запуском новой версии примените `db/schema.sql` новым кодом (`catix-db init`,
-в Compose — сервис `migrate`), затем обновите `tgbot` и `userbot`. Схема применяется повторно;
+в Compose — сервис `migrate`), затем обновите `userbot`. Схема применяется повторно;
 существующие настройки сохраняют прежнее поведение. Не оставляйте старый userbot с новой
 админкой: он не понимает ограничения поиска по топикам.
 
@@ -280,13 +280,13 @@ Hermetic-проверки не заменяют live MAX. Реальные QR/2F
 Перед развёртыванием примените схему новым кодом (`catix-db init`, в Compose — сервис
 `migrate`): она создаёт `proposed_chats` и удаляет `source_requests`, `source_request_lease` и
 `source_request_join_intents` вместе с ещё не обработанными заявками; подключённые чаты остаются
-в `chats` и `userbot_listen`. Затем обновите `api`, `tgbot`, `userbot`, `worker`, `maxuserbot`, если он
+в `chats` и `userbot_listen`. Затем обновите `api`, `userbot`, `worker`, `maxuserbot`, если он
 запущен, и website. Все читатели доступа должны использовать новую проверку; не смешивайте старые
 процессы с новым API.
 
 ### Фоновое распознавание изображений в чатах
 
-Перед обновлением `tgbot`, `maxuserbot` и `userbot` примените схему новым кодом (`catix-db init`,
+Перед обновлением `maxuserbot` и `userbot` примените схему новым кодом (`catix-db init`,
 в Compose — сервис `migrate`). OCR работает внутри этих клиентов, но не в обработчике сообщения:
 постоянная `image_queue` в Postgres обслуживается по одной задаче для всех клиентов вместе.
 Chat OCR использует только локальный Tesseract (`rus+eng`), не `LLM_ROUTE` / `LLM_MODEL` и не
@@ -369,25 +369,34 @@ DEEPSEEK_PROXY=             # необязательно; HTTP-прокси ви
 - Обновление: `git pull && docker compose -f docker-compose.prod.yml up -d --build` (схема применяется сама; вики обновляется отдельно, раздел 2a).
 - Резервная копия БД: на сервере inh-compute её делает systemd-таймер `catix-backup.timer` (раз в сутки, 03:00), дампы в `~/backups/catix`, хранятся 5 последних; см. `OPERATIONS.md`. Вручную: `scripts/backup.sh <каталог>` (число копий — `KEEP`, по умолчанию 14). Восстановление: `gunzip -c файл.sql.gz | docker compose -f docker-compose.prod.yml exec -T db psql -U ctx -d ctx`.
 - Состояние: `docker compose -f docker-compose.prod.yml exec worker catix-db status`.
-- Алерты: воркер каждую минуту проверяет `/health` моделей, эмбеддингов и реранкера и длину очереди эмбеддингов; о проблеме (после двух неудачных проверок подряд), напоминании каждые 6 часов и восстановлении пишет всем администраторам бота в Telegram. Отключить: `ALERTS=false`.
+- Алерты: **Grafana → Alerting → Alert rules → Catix**. Подключение целей и получателей — в `OPERATIONS.md`. Воркер не опрашивает сервисы и не отправляет алерты.
 - Очередь вопросов: агент отвечает на `AGENT_PARALLEL_QUESTIONS` вопросов сразу (по умолчанию 4), остальные ждут по очереди, по кругу между пользователями. В личке Telegram ожидающий видит «⏳ … Перед вами: N». На 1Cat-vLLM 12 вопросов разом по 4 отвечены за 106–111 с, по одному за 136 с, среднее ожидание почти то же (`experiments/load_agent.py`). Вызовы модели несут приоритет своего вопроса (`LLM_PRIORITY`, по умолчанию включён; vLLM запущен с `--scheduling-policy priority`): раньше начатый вопрос и любой вопрос бота обслуживаются раньше фоновой работы.
-- Трассировка запросов агента: Phoenix, раздел 6a.
+- Трассировка запросов агента: Tempo и Grafana Explore, раздел 6a.
 - Все секреты только в `.env` на сервере (в git он не попадает). Перед бетой перевыпустить токены, которые использовались в разработке.
 
-## 6a. Phoenix (трейсы агента)
-Phoenix показывает каждый вопрос целиком: вызовы модели, помощников и инструментов, шаги поиска (`embed`, `hybrid` с `bm25` и `vector`, `rerank`) со временем, а также оценки 👍/👎 пользователей (они хранятся как аннотации к трейсам, поэтому без Phoenix теряются).
+## 6a. Tempo (трейсы агента)
 
-Диалоги с вложениями тоже записываются полностью: вопросы, ответы и извлечённый текст документов/изображений, включая последующие вопросы. Исходные байты файлов и base64 изображений в трейс не отправляются. Доступ к Phoenix даёт доступ к этому тексту; удаление чата не удаляет его трассы. Обычные логи приложения по-прежнему скрывают аргументы инструментов файлового диалога.
+Нужен Docker Compose 2.20+ для подключения конфигурации из `observability/`. Приложения отправляют спаны по OTLP/HTTP на `http://tempo:4318/v1/traces`. В Grafana Explore выберите Tempo и ищите по ID трейса или `{ resource.service.name = "catix-api" }`.
 
-1. Phoenix входит в `docker compose -f docker-compose.prod.yml up -d` и запускается вместе с приложениями. Адрес `PHOENIX_ENDPOINT=http://phoenix:6006` всем приложениям передаёт сам compose (`x-env` в `docker-compose.prod.yml`): `phoenix` — имя сервиса в docker-сети. Значение из `.env` (там `http://localhost:6006` для разработки) не действует, `localhost` в контейнере — сам контейнер. Проект трейсов задаёт `PHOENIX_PROJECT` в `.env` (по умолчанию `catix`).
-2. В логе `tgbot` при старте строка `phoenix tracing on (http://phoenix:6006/, project catix)`.
-3. Интерфейс без входа по паролю, поэтому порт 6006 открыт только на localhost сервера. Открыть со своей машины через SSH-туннель:
-   ```bash
-   ssh -N -L 6006:localhost:6006 server
-   ```
-   и в браузере `http://localhost:6006`, проект `catix`.
+Один трейс начинается с HTTP-запроса, включает вызовы модели и инструментов и продолжается в отдельном MCP-процессе и в Telegram userbot при живом поиске через Redis. Для PostgreSQL, Redis и внешних API видны операции со стороны клиента; внутренние шаги сторонних сервисов и сервера модели не трассируются. На публичном входе Catix сам назначает ID трейса; W3C Trace Context передаётся только доверенным получателям внутри Catix. Новые инфраструктурные спаны не записывают сырые URL, заголовки, SQL или тела запросов.
 
-Трейсы лежат в той же базе PostgreSQL (`db`), в отдельной схеме `phoenix`: Phoenix сам создаёт её и сам делает миграции при старте, поэтому `scripts/backup.sh` сохраняет их вместе с остальной базой. Трейсы старше 30 дней Phoenix удаляет сам; срок задаёт `PHOENIX_RETENTION_DAYS` в `.env`. Удалить все трейсы: `docker compose -f docker-compose.prod.yml rm -sf phoenix`, затем `docker compose -f docker-compose.prod.yml exec db psql -U ctx -d ctx -c 'DROP SCHEMA phoenix CASCADE'` и `docker compose -f docker-compose.prod.yml up -d phoenix`. Выключить трейсы: убрать `PHOENIX_ENDPOINT` из `x-env` в `docker-compose.prod.yml` и перезапустить приложения.
+В спане `mcp <имя>` доступны `input.value` (аргументы инструмента) и `output.value` (структурированный результат или текст). Токены доступа текущего вызова маскируются, двоичные вложения и транспортные метаданные не записываются. Каждое поле ограничено 32 КиБ; у обрезанного текста есть атрибут `input.truncated` или `output.truncated`. Чтобы исключить значения из спанов MCP, задайте `OPENINFERENCE_HIDE_INPUTS=true` и/или `OPENINFERENCE_HIDE_OUTPUTS=true` и перезапустите API и MCP.
+
+Токены доступны в атрибутах спанов модели; встроенного расчёта стоимости и аннотаций к ответам, как в Phoenix, нет. Оценки сайта сохраняются в PostgreSQL.
+
+```bash
+ssh -N -L 3000:localhost:3000 server
+```
+
+Откройте `http://localhost:3000` и войдите как `admin`. Начальный случайный пароль для первого входа:
+
+```bash
+docker compose -f docker-compose.prod.yml exec grafana cat /var/lib/grafana/initial-admin-password
+```
+
+Смените пароль при первом входе. Не публикуйте порты Grafana и Tempo наружу: трейсы содержат вопросы, ответы и извлечённый текст вложений. Удаление чата не удаляет его трейсы. Обычные логи по-прежнему скрывают аргументы инструментов файлового диалога.
+
+Tempo хранит трейсы 30 дней в своём Docker-томе; `scripts/backup.sh` этот том не копирует. При обновлении с Phoenix остановите старый сервис командой `docker compose -f docker-compose.prod.yml up -d --build --remove-orphans`, если в этом Compose-проекте нет других сервисов вне файла. Старые трейсы остаются в схеме PostgreSQL `phoenix`; автоматически в Tempo они не переносятся. Схема не удаляется.
 
 ## 7. Перед приглашением тестеров
 Сообщить им, что бот и userbot сохраняют сообщения чатов, куда добавлены (приветствия и мусор отбрасываются), и что бота можно убрать из чата.

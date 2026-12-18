@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import redis
+from opentelemetry.trace import SpanKind, StatusCode
 
 from catix.agent import tracing
 from catix.db import pg
@@ -27,7 +28,7 @@ log = logging.getLogger("catix.live_search")
 
 REQUESTS = "catix:search:requests"
 REQUEST_TTL = 30  # Seconds: a request older than this is not worth answering (nobody waits any more).
-ONLINE = "catix:userbot:online"  # Set by the userbot while it is connected to Telegram (also read by worker/health.py).
+ONLINE = "catix:userbot:online"  # Set by the userbot while it is connected to Telegram.
 ONLINE_TTL = 60  # Seconds the key outlives the userbot's last word: it refreshes it more often than this.
 MAX_KEYWORDS = 5
 STOPWORDS = {
@@ -73,15 +74,29 @@ def request(chat_ids: list[int], words: list[str], date_from: str | None = None,
         "id": request_id, "chat_ids": chat_ids, "keywords": words, "per_chat": settings.live_search_per_chat,
         "date_from": date_from, "date_to": date_to, "sent": time.time(),
     }
-    try:
-        if not client.exists(ONLINE):
-            return [], "the userbot is not connected to Telegram right now, live search is unavailable"
-        client.rpush(REQUESTS, json.dumps(payload))
-        answer = client.blpop([reply_key(request_id)], timeout=max(1, int(timeout)))
-    except redis.RedisError as e:
-        return [], f"Redis is not available: {e}"
-    if answer is None:
-        return [], "the userbot did not answer in time (it may be down)"
+    with tracing.operation("userbot live search", kind=SpanKind.CLIENT, attributes={"rpc.system": "catix.redis"}) as span:
+        try:
+            if not client.exists(ONLINE):
+                if span is not None:
+                    span.set_attribute("error.type", "userbot_offline")
+                    span.set_status(StatusCode.ERROR)
+                return [], "the userbot is not connected to Telegram right now, live search is unavailable"
+            if span is not None:
+                headers: dict[str, str] = {}
+                tracing.inject(headers)
+                payload.update(headers)
+            client.rpush(REQUESTS, json.dumps(payload))
+            answer = client.blpop([reply_key(request_id)], timeout=max(1, int(timeout)))
+        except redis.RedisError as e:
+            if span is not None:
+                span.set_attribute("error.type", type(e).__name__)
+                span.set_status(StatusCode.ERROR)
+            return [], f"Redis is not available: {e}"
+        if answer is None:
+            if span is not None:
+                span.set_attribute("error.type", "timeout")
+                span.set_status(StatusCode.ERROR)
+            return [], "the userbot did not answer in time (it may be down)"
     data = json.loads(answer[1])
     hits = [Hit(**{**h, "date": datetime.fromisoformat(h["date"])}) for h in data.get("hits", [])]
     return hits, data.get("error")

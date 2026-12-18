@@ -19,7 +19,9 @@ from collections.abc import Callable
 from typing import Any
 
 import redis
+from opentelemetry.trace import SpanKind
 
+from catix.agent import tracing
 from catix.settings import settings
 
 log = logging.getLogger("catix.cache")
@@ -30,6 +32,11 @@ DOWN_SECONDS = 30.0
 _client: redis.Redis | None = None
 _lock = threading.Lock()
 _down_until = 0.0
+
+
+def _operation(command: str):
+    return tracing.operation(f"redis {command}", kind=SpanKind.CLIENT,
+                             attributes={"db.system.name": "redis", "db.operation.name": command})
 
 
 def _redis() -> redis.Redis | None:
@@ -53,7 +60,8 @@ def get(key: str) -> tuple[bool, Any]:
     if (r := _redis()) is None:
         return False, None
     try:
-        raw = r.get(PREFIX + key)
+        with _operation("GET"):
+            raw = r.get(PREFIX + key)
     except redis.RedisError as e:
         _failed(e)
         return False, None
@@ -65,7 +73,8 @@ def put(key: str, value: Any, ttl: float) -> Any:
     raw = json.dumps(value, ensure_ascii=False)
     if ttl > 0 and (r := _redis()) is not None:
         try:
-            r.set(PREFIX + key, raw, ex=max(1, round(ttl)))
+            with _operation("SET"):
+                r.set(PREFIX + key, raw, ex=max(1, round(ttl)))
         except redis.RedisError as e:
             _failed(e)
     return json.loads(raw)
@@ -79,7 +88,8 @@ def count(key: str, seconds: int) -> int | None:
         pipe = r.pipeline()
         pipe.incr(PREFIX + key)
         pipe.expire(PREFIX + key, seconds, nx=True)
-        return int(pipe.execute()[0])
+        with _operation("MULTI"):
+            return int(pipe.execute()[0])
     except redis.RedisError as e:
         _failed(e)
         return None
@@ -96,6 +106,7 @@ def drop(*keys: str) -> None:
     if not keys or (r := _redis()) is None:
         return
     try:
-        r.delete(*(PREFIX + key for key in keys))
+        with _operation("DEL"):
+            r.delete(*(PREFIX + key for key in keys))
     except redis.RedisError as e:
         _failed(e)

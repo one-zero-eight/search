@@ -1,6 +1,6 @@
-"""What the agent did with the last questions, from their traces in Phoenix: no question is asked again.
+"""What the agent did with the last questions, from their traces in local Tempo: no question is asked again.
 
-    uv run python experiments/trace_stats.py [N] [--trace ID] [--project NAME]
+    uv run python experiments/trace_stats.py [N] [--trace ID] [--service NAME] [--hours HOURS]
 
 For each question (a `question` span): its time, the model calls of the agent, the tools it ran (search rounds, the empty ones,
 reads that gave text), the tool results that were an error or a refusal ("No more reading", a repeated call), the calls the
@@ -8,117 +8,135 @@ guard made the report (its order to answer in the model's input), the calls aske
 (`again`), and how long the last model call took (it writes the answer). Then the totals: where the time goes, how often the
 agent searched round after round, which questions the screen stopped.
 
-`--trace ID` prints one question's tool calls in order, with what each found.
+Search the last 24 hours by default. `--trace ID` bypasses the time window and prints the tool calls in order, with what each
+found. Use `--service catix-tests` for test traces.
 """
 
 import argparse
 import json
+import re
 import statistics
 import sys
+import time
 from collections import Counter
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import httpx
 
-PHOENIX = "http://localhost:6006"
+TEMPO = "http://localhost:3200"
 FORCED = ("You have used your tool budget",)  # core.FINAL_HINT: the guard's order to answer
 AGAIN = ("That tool call was not made",)  # core.NOT_MADE_HINT / UNKNOWN_TOOL_HINT: asked again after a call written as text
 SCREEN = ("С этим я помогать не буду", "I won't help with that", "Я помогаю только с вопросами", "I only help with questions",
           "Такие задачи я не выполняю", "I don't do tasks like that")  # guardrail.REFUSALS
 
 
-def gql(query: str, **variables) -> dict:
-    r = httpx.post(f"{PHOENIX}/graphql", json={"query": query, "variables": variables}, timeout=120).json()
-    if "errors" in r:
-        sys.exit(r["errors"])
-    return r["data"]
+def questions(client: httpx.Client, service: str, n: int, hours: int) -> list[str]:
+    # Without a time interval Tempo only searches live data. The hint orders results before applying the limit.
+    end = int(time.time()) + 1
+    query = f'{{ resource.service.name = {json.dumps(service)} && span:name = "question" }} with (most_recent=true)'
+    response = client.get("/api/search", params={"q": query, "limit": n, "start": end - hours * 3600, "end": end})
+    response.raise_for_status()
+    return [trace["traceID"] for trace in response.json().get("traces", [])]
 
 
-def project_id(name: str) -> str:
-    return next(p["id"] for p in httpx.get(f"{PHOENIX}/v1/projects", timeout=10).json()["data"] if p["name"] == name)
+@dataclass(slots=True)
+class Span:
+    id: str
+    parent: str | None
+    name: str
+    start_ns: int
+    seconds: float
+    attrs: dict[str, str]
+
+    def when(self, fmt: str) -> str:
+        return datetime.fromtimestamp(self.start_ns // 10**9, UTC).strftime(fmt)
 
 
-def questions(project: str, n: int) -> list[str]:
-    data = gql("""query($id: ID!, $n: Int!, $f: String) { node(id: $id) { ... on Project {
-        spans(first: $n, filterCondition: $f, sort: {col: startTime, dir: desc}) { edges { node { context { traceId } } } } } } }""",
-               id=project, n=n, f="name == 'question'")
-    return [e["node"]["context"]["traceId"] for e in data["node"]["spans"]["edges"]]
+def _strings(record: dict) -> dict[str, str]:
+    """The OpenInference fields we read are string-valued OTLP attributes, including JSON tool outputs."""
+    return {a["key"]: a["value"]["stringValue"] for a in record.get("attributes", []) if "stringValue" in a["value"]}
 
 
-def spans_of(project: str, trace: str) -> list[dict]:
-    data = gql("""query($id: ID!, $t: ID!) { node(id: $id) { ... on Project { trace(traceId: $t) { spans(first: 1000) { edges { node {
-        spanId parentId name spanKind startTime latencyMs attributes input { value } output { value } } } } } } } }""", id=project, t=trace)
-    spans = [e["node"] for e in data["node"]["trace"]["spans"]["edges"]]
-    for s in spans:
-        if isinstance(s["attributes"], str):
-            s["attributes"] = json.loads(s["attributes"] or "{}")
-    return sorted(spans, key=lambda s: s["startTime"])
+def spans_of(client: httpx.Client, service: str, trace: str) -> list[Span]:
+    response = client.get(f"/api/traces/{trace}")
+    response.raise_for_status()
+    data = response.json()
+    spans = []
+    # Tempo's trace-by-ID API returns all services. Older versions name the resourceSpans list "batches".
+    for batch in data.get("resourceSpans", data.get("batches", [])):
+        if _strings(batch["resource"]).get("service.name") != service:
+            continue
+        for scope in batch.get("scopeSpans", []):
+            for span in scope.get("spans", []):
+                start = int(span["startTimeUnixNano"])
+                seconds = (int(span["endTimeUnixNano"]) - start) / 10**9
+                spans.append(Span(span["spanId"], span.get("parentSpanId"), span["name"], start, seconds, _strings(span)))
+    if not spans:
+        raise ValueError(f"no spans for service {service!r} in trace {trace}")
+    spans.sort(key=lambda s: s.start_ns)
+    return spans
 
 
-def tool_result(span: dict) -> dict | None:
+def tool_result(span: Span) -> dict | None:
     """The JSON a tool gave the model, or None (text); its artifact, unseen by the model, as `artifact`."""
     try:
-        out = json.loads((span.get("output") or {}).get("value") or "{}")
-        data = out["update"]["messages"][0]["data"] if "update" in out else {"content": out}
+        out = json.loads(span.attrs["output.value"])
+        data = out["update"]["messages"][0]["data"] if isinstance(out, dict) and "update" in out else {"content": out}
         content = json.loads(data["content"]) if isinstance(data["content"], str) else data["content"]
-        return {**content, "artifact": data["artifact"]} if isinstance(content, dict) and data.get("artifact") else content
     except (KeyError, IndexError, TypeError, ValueError):
         return None
+    if not isinstance(content, dict):
+        return None
+    if data.get("artifact"):
+        content["artifact"] = data["artifact"]
+    return content
 
 
-def _parents(span: dict, by_id: dict) -> list[dict]:
-    out = []
-    while span.get("parentId") in by_id:
-        span = by_id[span["parentId"]]
-        out.append(span)
-    return out
+def _guardrail(span: Span, by_id: dict[str, Span]) -> bool:
+    while span.name != "guardrail":
+        if not span.parent or span.parent not in by_id:
+            return False
+        span = by_id[span.parent]
+    return True
 
 
-def summary(spans: list[dict]) -> dict:
-    by_id = {s["spanId"]: s for s in spans}
-    root = next((s for s in spans if s["name"] == "question"), spans[0])
-    answer = ((root.get("output") or {}).get("value") or "")
-    out = {"when": root["startTime"][:16].replace("T", " "), "question": (root.get("input") or {}).get("value") or "",
-           "seconds": (root["latencyMs"] or 0) / 1000, "screened": answer.startswith(SCREEN), "calls": 0, "rounds": 0, "empty": 0,
-           "reads": 0, "errors": [], "forced": 0, "again": 0, "final": 0.0, "tools": []}
-    llm = [s for s in spans if s["spanKind"] == "llm" and s["name"] != "guardrail"
-           and not any(p["name"] == "guardrail" for p in _parents(s, by_id))]  # (not the screen's own call)
-    for s in llm:
-        out["calls"] += 1
-        given = json.dumps(s["attributes"].get("llm", {}).get("input_messages", ""), ensure_ascii=False)
-        if any(hint in given for hint in AGAIN):
-            out["again"] += 1
-        elif any(hint in given for hint in FORCED):
-            out["forced"] += 1
-    if llm:
-        out["final"] = (llm[-1]["latencyMs"] or 0) / 1000
-
-    def turn(span: dict) -> str | None:
-        """The model call that made a tool call: the last one that started before it. (Parallel calls of one turn do not share
-        a parent span: each runs in a node of its own.)"""
-        before = [c for c in llm if c["startTime"] < span["startTime"]]
-        return before[-1]["spanId"] if before else None
-
-    rounds: set = set()
+def summary(spans: list[Span]) -> dict:
+    by_id = {s.id: s for s in spans}
+    root = next((s for s in spans if s.name == "question"), spans[0])
+    out = {"when": root.when("%Y-%m-%d %H:%M"), "question": root.attrs.get("input.value", ""),
+           "seconds": root.seconds, "screened": root.attrs.get("output.value", "").startswith(SCREEN),
+           "calls": 0, "rounds": 0, "empty": 0, "reads": 0, "errors": [], "forced": 0, "again": 0, "final": 0.0, "tools": []}
+    rounds = set()
     for s in spans:
-        if s["spanKind"] != "tool":
+        kind = s.attrs.get("openinference.span.kind")
+        if kind == "LLM" and not _guardrail(s, by_id):
+            out["calls"] += 1
+            out["final"] = s.seconds
+            # OpenInference flattens the messages into llm.input_messages.<index>.message.content etc.
+            messages = [v for k, v in s.attrs.items() if k.startswith("llm.input_messages.")]
+            if any(hint in message for message in messages for hint in AGAIN):
+                out["again"] += 1
+            elif any(hint in message for message in messages for hint in FORCED):
+                out["forced"] += 1
+        if kind != "TOOL":
             continue
-        name = s["name"]
         res = tool_result(s)
-        total = res.get("total") if isinstance(res, dict) else None
-        out["tools"].append((s["startTime"][11:19], name, (s.get("input") or {}).get("value", ""), res))
-        if name == "search":
-            rounds.add(turn(s))
-            out["empty"] += total == 0 or (res.get("artifact") or {}).get("relevant") == []  # (none about the question)
-        if name == "read_wiki" and isinstance(res, dict) and res.get("pieces"):
+        out["tools"].append((s.when("%H:%M:%S"), s.name, s.attrs.get("input.value", ""), res))
+        if s.name == "search":
+            # Parallel calls of one turn have different parents but follow the same model call.
+            rounds.add(out["calls"])
+            if res is not None and (res.get("total") == 0 or (res.get("artifact") or {}).get("relevant") == []):
+                out["empty"] += 1
+        if s.name == "read_wiki" and res and res.get("pieces"):
             out["reads"] += 1
-        if isinstance(res, dict) and res.get("error"):
-            out["errors"].append(f"{name}: {str(res['error'])[:60]}")
+        if res and res.get("error"):
+            out["errors"].append(f"{s.name}: {str(res['error'])[:60]}")
     out["rounds"] = len(rounds)
     return out
 
 
-def show_trace(project: str, trace: str) -> None:
-    s = summary(spans_of(project, trace))
+def show_trace(s: dict) -> None:
     print(f"{s['when']}  {s['seconds']:.1f} s  «{s['question'][:100]}»  model calls {s['calls']}")
     for when, name, args, res in s["tools"]:
         if isinstance(res, dict):
@@ -133,17 +151,26 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("n", nargs="?", type=int, default=50)
     ap.add_argument("--trace")
-    ap.add_argument("--project", default="catix")
+    ap.add_argument("--service", default="catix-api", help="service that ran the agent (default: catix-api)")
+    ap.add_argument("--hours", type=int, default=24, help="search window in hours (default: 24)")
     args = ap.parse_args()
-    project = project_id(args.project)
-    if args.trace:
-        return show_trace(project, args.trace)
+    if args.n <= 0 or args.hours <= 0:
+        ap.error("N and --hours must be positive")
+    if args.trace is not None and not re.fullmatch(r"[0-9a-fA-F]{1,32}", args.trace):
+        ap.error("--trace must be a hexadecimal trace id")
     rows = []
-    for trace in questions(project, args.n):
+    with httpx.Client(base_url=TEMPO, timeout=120, trust_env=False) as client:
         try:
-            rows.append((trace, summary(spans_of(project, trace))))
-        except (KeyError, StopIteration, IndexError) as e:
-            print(f"{trace}: not read ({type(e).__name__})", file=sys.stderr)
+            if args.trace:
+                return show_trace(summary(spans_of(client, args.service, args.trace)))
+            traces = questions(client, args.service, args.n, args.hours)
+        except (httpx.HTTPError, ValueError) as e:
+            sys.exit(f"Tempo: {e}")
+        for trace in traces:
+            try:
+                rows.append((trace, summary(spans_of(client, args.service, trace))))
+            except (httpx.HTTPError, KeyError, ValueError) as e:
+                print(f"{trace}: not read ({e})", file=sys.stderr)
     print(f"{'when':16} {'s':>5} {'calls':>5} {'final':>5}  search rounds / empty / reads  forced  again  errors  question")
     for trace, s in rows:
         searched = "SCREENED" if s["screened"] else f"{s['rounds']}/{s['empty']}/{s['reads']}"

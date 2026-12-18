@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 import time
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -22,6 +23,7 @@ from catix.db import docs as doc_store
 from catix.db import store
 from catix.innohassle import mcp_oauth, mcp_server
 from catix.settings import settings
+from tests.test_mcp_http_client import exported_spans  # noqa: F401
 
 EMAIL = "alice@innopolis.university"
 VERIFIER = "v" * 64
@@ -471,28 +473,54 @@ def test_calls_are_limited_per_account(server, monkeypatch):
     assert found == ["x"]
 
 
-def test_mcp_traces_use_the_tool_name_and_record_a_rate_limit_error(server, monkeypatch):
-    from opentelemetry.sdk.trace import TracerProvider
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
-        InMemorySpanExporter,
-    )
+def test_large_tool_payload_is_truncated_only_in_the_trace(server, monkeypatch, exported_spans):
+    token = sign_in(server)["access_token"]
+    monkeypatch.setattr(doc_store, "find_page", lambda name: None)
+    page = "ё" * 17_000
+    result = call(server, "read_wiki", {"page": page}, token=token)
+    assert page in result.structured_content["error"]
+
+    span, = exported_spans()
+    for field in ("input", "output"):
+        assert span.attributes[f"{field}.truncated"] is True
+        assert span.attributes[f"{field}.mime_type"] == "text/plain"
+        assert len(span.attributes[f"{field}.value"].encode("utf-8")) <= 32 * 1024
+
+
+@pytest.mark.parametrize(("flag", "hidden", "visible"), [
+    ("OPENINFERENCE_HIDE_INPUTS", "input", "output"),
+    ("OPENINFERENCE_HIDE_OUTPUTS", "output", "input"),
+])
+def test_mcp_honors_payload_privacy_flags(server, monkeypatch, exported_spans, flag, hidden, visible):
+    monkeypatch.setenv(flag, "true")
+    monkeypatch.setattr(doc_store, "find_page", lambda name: None)
+    mcp_server._tool_trace_config.cache_clear()
+    try:
+        call(server, "read_wiki", {"page": "missing-page"}, token=sign_in(server)["access_token"])
+    finally:
+        mcp_server._tool_trace_config.cache_clear()
+
+    span, = exported_spans()
+    assert f"{hidden}.value" not in span.attributes
+    assert f"{visible}.value" in span.attributes
+
+
+def test_mcp_traces_use_the_tool_name_and_record_a_rate_limit_error(server, monkeypatch, exported_spans):
     from opentelemetry.trace import StatusCode
 
     from catix.agent import tracing
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider(shutdown_on_exit=False)
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
-    monkeypatch.setattr(tracing, "_provider", provider)
     monkeypatch.setattr(settings, "public_mcp_calls_per_minute", 1)
     monkeypatch.setattr(doc_store, "find_page", lambda name: None)
 
     token = sign_in(server)["access_token"]
-    assert not call(server, "read_wiki", {"page": "x"}, token=token).is_error
+    result = call(server, "read_wiki", {"page": "x"}, token=token)
+    assert not result.is_error
     assert call(server, "read_wiki", {"page": "x"}, token=token).is_error
 
-    success, refused = (span for span in exporter.get_finished_spans() if span.parent is None)
+    success, refused = (span for span in exported_spans() if span.parent is None)
+    assert json.loads(success.attributes["input.value"]) == {"page": "x"}
+    assert json.loads(success.attributes["output.value"]) == result.structured_content
     for span in (success, refused):
         assert span.name == "read_wiki"
         assert span.attributes["openinference.span.kind"] == "TOOL"
@@ -503,7 +531,7 @@ def test_mcp_traces_use_the_tool_name_and_record_a_rate_limit_error(server, monk
     assert refused.status.status_code == StatusCode.ERROR
     with tracing.question("ordinary-chat", "alice", "question") as question:
         question.answer("answer")
-    chat_span = next(span for span in exporter.get_finished_spans() if span.name == "question")
+    chat_span = next(span for span in exported_spans() if span.name == "question")
     assert chat_span.attributes["openinference.span.kind"] == "AGENT"
     assert "catix.trace.kind" not in chat_span.attributes
 

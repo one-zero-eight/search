@@ -11,7 +11,7 @@ from catix.common import cache
 from catix.innohassle.client import _check_response, _http_client
 from catix.settings import settings
 
-_client = _http_client(str(settings.sport_api))
+_client = _http_client(str(settings.sport_api), backend="sport")
 SHARED_TTL = 3600  # seconds
 
 

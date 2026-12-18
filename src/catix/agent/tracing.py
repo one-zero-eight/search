@@ -1,43 +1,138 @@
-"""Tracing in Arize Phoenix (docker-compose.yml, one container): `run_config` is the config for every agent call, `question` is
-the root span of one question, and the users' 👍/👎 on an answer are annotations on that span (`score_feedback`).
+"""OTLP tracing: `run_config` is the config for every agent call, `question` is the root span of one question.
 
 The LangChain/LangGraph runs are traced by the OpenInference instrumentation, which sees every run in the process: model calls,
 tools, middleware. The root span groups them under one entry with the question, the answer, the session and the user. `span`
 adds the steps inside a tool (BM25, vectors, the reranker), so that a trace shows where a search spends its time. Without
-PHOENIX_ENDPOINT everything here does nothing.
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT no spans are exported.
 """
 
 import contextlib
 import contextvars
 import json
 import logging
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
+
+from opentelemetry import trace
+from opentelemetry.context import Context
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
+from opentelemetry.util.types import Attributes
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from catix.settings import settings
 
 log = logging.getLogger("catix.tracing")
 
 _provider = None
-_client = None
 _private: contextvars.ContextVar[bool] = contextvars.ContextVar("catix_private_files", default=False)
-if settings.phoenix_endpoint:
-    from openinference.instrumentation.langchain import LangChainInstrumentor
-    from phoenix.otel import register
+_wire = TraceContextTextMapPropagator()
+_step: contextvars.ContextVar[trace.Span | None] = contextvars.ContextVar("catix_step", default=None)
+_HTTP_METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "DELETE", "CONNECT", "OPTIONS", "TRACE", "PATCH"})
 
-    _provider = register(
-        project_name=settings.phoenix_project,
-        endpoint=f"{str(settings.phoenix_endpoint).rstrip('/')}/v1/traces",
-        batch=True,
-        auto_instrument=False,
-        set_global_tracer_provider=False,
-    )
-    LangChainInstrumentor().instrument(tracer_provider=_provider)
+
+def _setup(endpoint: str, service_name: str):
+    from openinference.instrumentation.langchain import LangChainInstrumentor
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+    provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
+    provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
+    LangChainInstrumentor().instrument(tracer_provider=provider)
+    return provider
+
+
+if settings.otel_exporter_otlp_traces_endpoint:
+    _provider = _setup(str(settings.otel_exporter_otlp_traces_endpoint), settings.otel_service_name)
 
 
 def enabled() -> bool:
     return _provider is not None
+
+
+@contextlib.contextmanager
+def _infrastructure(name: str, kind: trace.SpanKind, context: Context, attributes: Attributes, *, step: bool = False):
+    # Infrastructure spans never record exception messages or stack traces, which can include credentials or payloads.
+    with _provider.get_tracer("catix").start_as_current_span(
+        name, context=context, kind=kind, attributes=attributes, record_exception=False, set_status_on_exception=False,
+    ) as current:
+        token = _step.set(current if step else None)
+        try:
+            yield current
+        except Exception as error:
+            current.set_attribute("error.type", type(error).__name__)
+            current.set_status(trace.StatusCode.ERROR)
+            raise
+        finally:
+            _step.reset(token)
+
+
+@contextlib.contextmanager
+def operation(name: str, *, kind: trace.SpanKind = trace.SpanKind.INTERNAL, attributes: Attributes = None,
+              allow_root: bool = False):
+    """Time an operation under the active trace, unless this instrumented entry point can start a trace itself."""
+    parent = _parent()
+    if parent is None and not (allow_root and enabled()):
+        yield None
+        return
+    context = trace.set_span_in_context(parent) if parent is not None else Context()
+    with _infrastructure(name, kind, context, attributes, step=True) as current:
+        yield current
+
+
+def inject(headers: dict[str, str]) -> None:
+    """Pass W3C trace context, not baggage, to a trusted Catix peer."""
+    if (parent := _parent()) is not None:
+        _wire.inject(headers, context=trace.set_span_in_context(parent))
+
+
+@contextlib.contextmanager
+def consume(name: str, headers: Mapping[str, str], *, attributes: Attributes = None):
+    """Continue a request received on a private queue; old messages without context still work."""
+    if enabled():
+        context = _wire.extract(headers, context=Context())
+        if trace.get_current_span(context).get_span_context().is_valid:
+            with _infrastructure(name, trace.SpanKind.CONSUMER, context, attributes) as current:
+                yield current
+            return
+    yield None
+
+
+class HTTPServerMiddleware:
+    """Instrument ASGI from request arrival through the last body chunk, including SSE."""
+
+    def __init__(self, app: ASGIApp, *, propagate: bool):
+        self.app = app
+        self.propagate = propagate
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if not enabled() or scope["type"] != "http" or scope["path"] == "/health":
+            await self.app(scope, receive, send)
+            return
+        context = Context()
+        if self.propagate:
+            headers = {key.decode("ascii"): value.decode("latin1") for key, value in scope["headers"]
+                       if key in (b"traceparent", b"tracestate")}
+            context = _wire.extract(headers, context=context)
+        method = scope["method"] if scope["method"] in _HTTP_METHODS else "_OTHER"
+        with _infrastructure(method, trace.SpanKind.SERVER, context, {"http.request.method": method}) as current:
+            async def response(message: Message) -> None:
+                if message["type"] == "http.response.start":
+                    status = message["status"]
+                    current.set_attribute("http.response.status_code", status)
+                    if status >= 500:
+                        current.set_status(trace.StatusCode.ERROR)
+                await send(message)
+
+            try:
+                await self.app(scope, receive, response)
+            finally:
+                # The route template is safe to export, unlike the path (e.g. calendar credentials) or query.
+                route = getattr(scope.get("route"), "path", None)
+                if route:
+                    current.set_attribute("http.route", route)
+                    current.update_name(f"{method} {route}")
 
 
 def is_private() -> bool:
@@ -47,7 +142,7 @@ def is_private() -> bool:
 
 @contextlib.contextmanager
 def private(active: bool = True) -> Iterator[None]:
-    """Mark a file conversation so application logs can redact content; Phoenix tracing remains enabled."""
+    """Mark a file conversation so application logs can redact content; tracing remains enabled."""
     if not active or is_private():
         yield
         return
@@ -70,10 +165,9 @@ def run_config(thread_id: str, user_id: str | None = None, name: str | None = No
 
 @dataclass
 class Question:
-    """The root span of one question. `id` is what a 👍/👎 refers to (None when tracing is off)."""
+    """The root span of one question. The trace ID is absent when tracing is off."""
 
-    id: str | None = None
-    trace_id: str | None = None  # The whole trace in Phoenix (the tests print it for a failed test)
+    trace_id: str | None = None
     _span: object | None = field(default=None, repr=False)
 
     def answer(self, text: str) -> None:
@@ -96,10 +190,7 @@ def question(
         attributes["user.id"] = user_id
     with _provider.get_tracer("catix").start_as_current_span(name, attributes=attributes) as span:
         context = span.get_span_context()
-        yield Question(id=format(context.span_id, "016x"), trace_id=format(context.trace_id, "032x"), _span=span)
-
-
-_step: contextvars.ContextVar = contextvars.ContextVar("catix_step", default=None)
+        yield Question(trace_id=format(context.trace_id, "032x"), _span=span)
 
 
 def _parent():
@@ -107,11 +198,13 @@ def _parent():
     OpenInference spans of LangChain runs are not the current OpenTelemetry span, so a step would hang off the question."""
     if not enabled():
         return None
+    step = _step.get()
+    if step is not None and step.is_recording():
+        return step
     import langchain_core.runnables.config  # noqa: F401 - get_current_span reads it as an attribute, which needs the import
     from openinference.instrumentation.langchain import get_current_span
-    from opentelemetry import trace
 
-    for candidate in (_step.get(), get_current_span(), trace.get_current_span()):
+    for candidate in (get_current_span(), trace.get_current_span()):
         if candidate is not None and candidate.is_recording():
             return candidate
     return None
@@ -127,8 +220,6 @@ def span(name: str, kind: str = "CHAIN", input: object = None, **attributes) -> 
     if parent is None:
         yield lambda _: None
         return
-    from opentelemetry import trace
-
     attrs = {"openinference.span.kind": kind, **{k: v for k, v in attributes.items() if v is not None}}
     if input is not None:
         attrs["input.value"] = input if isinstance(input, str) else json.dumps(input, ensure_ascii=False, default=str)
@@ -146,11 +237,14 @@ def carry(fn: Callable) -> Callable:
     """`fn` that runs inside the current step in another thread: a thread pool does not carry the context, and the steps
     run there would hang off nothing."""
     parent = _parent()
+    if parent is None:
+        return fn
 
     def run(*args, **kwargs):
         token = _step.set(parent)
         try:
-            return fn(*args, **kwargs)
+            with trace.use_span(parent, record_exception=False, set_status_on_exception=False):
+                return fn(*args, **kwargs)
         finally:
             _step.reset(token)
 
@@ -160,80 +254,11 @@ def carry(fn: Callable) -> Callable:
 def log_status() -> None:
     """Say at startup (after logging is configured) whether and where traces go."""
     if enabled():
-        log.info("phoenix tracing on (%s, project %s)", settings.phoenix_endpoint, settings.phoenix_project)
+        log.info("OTLP tracing on (%s, service %s)", settings.otel_exporter_otlp_traces_endpoint, settings.otel_service_name)
     else:
-        log.warning("tracing is off: set PHOENIX_ENDPOINT (docker compose up -d phoenix, http://localhost:6006)")
+        log.info("tracing is off: set OTEL_EXPORTER_OTLP_TRACES_ENDPOINT to enable it")
 
 
 def flush() -> None:
     if _provider is not None:
         _provider.force_flush()
-
-
-MODELS = "{ generativeModels(first: 1000) { edges { node { id name kind } } } }"
-CREATE = "mutation($input: CreateModelMutationInput!) { createModel(input: $input) { model { id } } }"
-UPDATE = "mutation($input: UpdateModelMutationInput!) { updateModel(input: $input) { model { id } } }"
-
-
-def price_model(name: str, prices: dict[str, float]) -> None:
-    """The model's prices (USD per 1M tokens: input, cache_read, output) in Phoenix, which then shows the cost of each call
-    and trace. A model Phoenix has no price for (a new one, a local one) shows none."""
-    if not enabled() or not prices:
-        return
-    import re
-
-    import httpx
-
-    def gql(query: str, variables: dict | None = None) -> dict:
-        r = httpx.post(f"{str(settings.phoenix_endpoint).rstrip('/')}/graphql", json={"query": query, "variables": variables or {}}, timeout=10)
-        r.raise_for_status()
-        if r.json().get("errors"):
-            raise RuntimeError(r.json()["errors"][0]["message"])
-        return r.json()["data"]
-
-    costs = [{"tokenType": t, "kind": "COMPLETION" if t == "output" else "PROMPT", "costPerMillionTokens": float(v)} for t, v in prices.items()]
-    model = {"name": name, "namePattern": re.escape(name), "costs": costs}
-    try:
-        mine = [e["node"] for e in gql(MODELS)["generativeModels"]["edges"] if e["node"]["name"] == name and e["node"]["kind"] == "CUSTOM"]
-        if mine:
-            gql(UPDATE, {"input": {"id": mine[0]["id"], **model}})
-        else:
-            gql(CREATE, {"input": model})
-    except Exception as e:  # noqa: BLE001 - the costs are a convenience: the run goes on without them
-        log.warning("could not set the prices of %s in Phoenix: %s", name, e)
-
-
-def _phoenix_client():
-    global _client
-    if _client is None:
-        from phoenix.client import Client
-
-        _client = Client(base_url=str(settings.phoenix_endpoint).rstrip("/"))
-    return _client
-
-
-def score_feedback(span_id: str, voter: str, good: bool, comment: str | None = None) -> None:
-    """A thumbs up (1) or down (0) of `voter` (`tg:<Telegram id>` in the bot, `api:<InNoHassle id>` in the API) on the answer
-    whose root span is `span_id`, with the voter's `comment` on what they liked or not as its explanation; the same voter
-    changing their mind or adding a comment replaces the earlier vote (same `identifier`). The span reaches Phoenix a few
-    seconds after the answer, so an early vote waits a bit."""
-    if not enabled():
-        return
-    last: Exception | None = None
-    for attempt in range(3):
-        try:
-            _phoenix_client().spans.add_span_annotation(
-                annotation_name="user-feedback",
-                annotator_kind="HUMAN",
-                span_id=span_id,
-                label="👍" if good else "👎",
-                score=1.0 if good else 0.0,
-                explanation=comment,
-                identifier=voter,
-                sync=True,
-            )
-            return
-        except Exception as e:  # noqa: BLE001 - usually "the span is not there yet"
-            last = e
-            time.sleep(3)
-    raise last  # type: ignore[misc]

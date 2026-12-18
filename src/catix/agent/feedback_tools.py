@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from catix.agent.approval import WAITING_FOR_USER
 from catix.agent.calendar_approval import _calendar_business_args
+from catix.common import http_tracing
 from catix.settings import settings
 
 log = logging.getLogger("catix.feedback")
@@ -40,7 +41,10 @@ def _sender(runtime) -> tuple[str | None, str | None]:
 
 
 def _submit(data: dict) -> httpx.Response:
-    return httpx.post(settings.feedback_form_url, data=data, timeout=TIMEOUT, follow_redirects=False)
+    with http_tracing.request_span("feedback form", "POST") as span:
+        response = httpx.post(settings.feedback_form_url, data=data, timeout=TIMEOUT, follow_redirects=False)
+        http_tracing.status(span, response)
+        return response
 
 
 @tool(args_schema=LeaveFeedbackArgs)

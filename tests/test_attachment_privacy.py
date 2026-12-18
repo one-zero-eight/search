@@ -1,4 +1,4 @@
-"""File conversations have full Phoenix traces, but redact ordinary application logs."""
+"""File conversations have full OTLP traces, but redact ordinary application logs."""
 
 from types import SimpleNamespace
 
@@ -19,7 +19,7 @@ def test_private_scope_keeps_tracing_enabled_and_marks_private_context(monkeypat
     assert tracing.enabled()
     with private(True):
         assert tracing.is_private()
-        assert tracing.enabled(), "private file conversations should still export Phoenix traces"
+        assert tracing.enabled(), "private file conversations should still export traces"
         assert not context.get_value(_SUPPRESS_INSTRUMENTATION_KEY)
         with private(False):
             assert tracing.is_private(), "nested nonprivate code must not clear its parent's privacy marker"
@@ -67,7 +67,7 @@ def test_private_question_exports_manual_and_langchain_spans(traced_files):
 
     spans = traced_files.get_finished_spans()
     root = next(item for item in spans if item.name == "question")
-    assert question.id == f"{root.context.span_id:016x}"
+    assert question.trace_id == f"{root.context.trace_id:032x}"
     assert root.attributes["session.id"] == session
     assert root.attributes["user.id"] == "owner-test"
     assert root.attributes["input.value"] == "private question sentinel"

@@ -1,0 +1,12 @@
+apiVersion: 1
+
+providers:
+  - name: catix
+    orgId: 1
+    folder: Catix
+    folderUid: catix
+    type: file
+    updateIntervalSeconds: 30
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

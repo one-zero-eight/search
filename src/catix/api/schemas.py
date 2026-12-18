@@ -274,7 +274,7 @@ class AskResponses(BaseModel):
     chat_id: str | None = None
     "Assigned chat index"
     ask_query_id: str | None = None
-    "Assigned ask query index"
+    "Feedback ID for a completed answer. Absent for searches, pending approvals and some historical answers."
     sources: list[AnswerSource] = []
     "Numbered sources cited by the answer, in citation order."
     calendar_events: list[CalendarEventOffer] = []

@@ -35,7 +35,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.limit <= 0:
         parser.error("--limit must be positive")
-    settings.phoenix_endpoint = None
+    settings.otel_exporter_otlp_traces_endpoint = None
     from catix.db import docs as doc_store, pg
     from catix.docs.quality import QUESTIONS, relevant
 

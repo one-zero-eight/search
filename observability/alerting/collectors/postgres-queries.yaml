@@ -1,0 +1,7 @@
+# Optional postgres-exporter query; grant the exporter role SELECT on this queue only.
+catix_embedding_queue:
+  query: SELECT count(*) AS messages FROM public.embedding_queue
+  metrics:
+    - messages:
+        usage: GAUGE
+        description: Chat messages waiting for an embedding, including any batch being processed.

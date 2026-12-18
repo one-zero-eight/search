@@ -1,0 +1,208 @@
+apiVersion: 1
+
+# Use Grafana's existing notification policies and contact points.
+groups:
+  - orgId: 1
+    name: Catix health
+    folder: Catix
+    interval: 1m
+    rules:
+      - uid: catix-prometheus-target-down
+        title: Prometheus target down
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 300, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              expr: up
+              instant: true
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: math
+              expression: '$A == 0'
+        noDataState: NoData
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Prometheus cannot scrape {{ $labels.job }} at {{ $labels.instance }}'
+          description: Check the target service and the last scrape error in Prometheus Targets.
+
+      - uid: catix-api-http-5xx
+        title: Catix API HTTP 5xx rate high
+        condition: C
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              expr: sum(increase(catix_api_http_request_duration_seconds_count{job="catix-api"}[10m]))
+              instant: true
+              range: false
+          - refId: B
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 600, to: 0}
+            model:
+              refId: B
+              datasource: {type: prometheus, uid: prometheus}
+              expr: sum(increase(catix_api_http_request_duration_seconds_count{job="catix-api",status=~"5.."}[10m])) or vector(0)
+              instant: true
+              range: false
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              refId: C
+              datasource: {type: __expr__, uid: __expr__}
+              type: math
+              expression: '$A >= 20 && $B >= 0.05 * $A'
+        # Scrape outages are covered by the target-down rule, not by this traffic-based rule.
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Catix API: {{ printf "%.0f" $values.B.Value }} HTTP 5xx of {{ printf "%.0f" $values.A.Value }} requests in 10m'
+          description: The HTTP 5xx share stayed at or above 5% for 2 minutes, with at least 20 requests per 10-minute window. Use Catix API and Loki to identify the failing routes.
+          __dashboardUid__: catix-api
+          __panelId__: "4"
+
+      - uid: catix-model-http-unhealthy
+        title: Model HTTP health check failing
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 300, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              # A missing result in a successful scrape is a probe failure. A failed
+              # scrape is reported as Prometheus target down, not as a model outage.
+              expr: >-
+                probe_success{job="model-health"}
+                or on (job, instance, model) (1 - up{job="model-health"})
+              instant: true
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: math
+              expression: '$A == 0'
+        # Only deployment-configured HTTP targets are monitored.
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.model }} health check failed at {{ $labels.instance }}'
+          description: The probe did not get HTTP 200 from the configured model health endpoint or the scrape lacked probe_success.
+
+      - uid: catix-embedding-backlog
+        title: Message embedding backlog high (PostgreSQL metrics)
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 300, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              expr: catix_embedding_queue_messages{job="postgres"}
+              instant: true
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: math
+              expression: '$A > 500'
+        # Optional exporter; a configured target missing the gauge has its own alert below.
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ printf "%.0f" $values.A.Value }} chat messages await embeddings'
+          description: The PostgreSQL message embedding queue remains above 500 entries. Check the embedding model and worker logs.
+
+      - uid: catix-embedding-backlog-no-metric
+        title: Message embedding backlog metric missing (PostgreSQL metrics)
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 300, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              expr: >-
+                (up{job="postgres"}
+                unless on (job, instance) catix_embedding_queue_messages{job="postgres"})
+                or on (job, instance) (0 * up{job="postgres"})
+              instant: true
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: math
+              expression: '$A == 1'
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'PostgreSQL exporter at {{ $labels.instance }} is missing the embedding queue metric'
+          description: Prometheus reached the exporter, but the queue metric is absent. Check the database connection, privileges and exporter query configuration.
+
+      - uid: catix-userbot-heartbeat
+        title: Telegram userbot heartbeat missing (opt-in)
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: prometheus
+            relativeTimeRange: {from: 300, to: 0}
+            model:
+              refId: A
+              datasource: {type: prometheus, uid: prometheus}
+              # Redis exporter omits the key series after TTL expiry. A zero from
+              # the opted-in scrape target keeps healthy evaluations distinct from No Data.
+              expr: >-
+                ((redis_up{job="redis-heartbeat"} == 1)
+                unless on (job, instance) redis_key_size{job="redis-heartbeat",db="db0",key="catix:userbot:online"})
+                or on (job, instance) (0 * up{job="redis-heartbeat"})
+              instant: true
+              range: false
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: math
+              expression: '$A == 1'
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'Telegram userbot heartbeat is missing from Redis at {{ $labels.instance }}'
+          description: Redis is reachable but the userbot has not refreshed its heartbeat. Check that the account listener is running and connected to Telegram.

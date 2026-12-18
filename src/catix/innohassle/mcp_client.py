@@ -10,6 +10,7 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from contextvars import copy_context
+from functools import partial
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from time import perf_counter
 from urllib.parse import urlsplit
@@ -22,9 +23,12 @@ from mcp.types import REQUEST_TIMEOUT
 import jsonschema  # noqa: F401
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
+from opentelemetry import baggage, context
+from opentelemetry.trace import SpanKind, StatusCode
 
-from catix.settings import settings
+from catix.agent import tracing
 from catix.innohassle.mcp_access import CREDENTIAL_MODES, CONFIRMATION_TOOLS
+from catix.settings import settings
 
 log = logging.getLogger("catix.mcp.client")
 TIMEOUT = 40
@@ -67,13 +71,42 @@ async def _reject_redirect(response: httpx2.Response) -> None:
         raise httpx2.HTTPStatusError("MCP redirects are refused.", request=response.request, response=response)
 
 
-def _http_client(**kwargs):
+class _AdapterClient(httpx2.AsyncClient):
+    def __init__(self, endpoint: httpx2.URL, trace_context: context.Context, **kwargs):
+        super().__init__(**kwargs)
+        self._endpoint = endpoint
+        self._trace_context = trace_context
+
+    async def send(self, request: httpx2.Request, **kwargs) -> httpx2.Response:
+        if request.url != self._endpoint:
+            raise httpx2.RequestError("MCP requests must stay on the configured adapter endpoint.", request=request)
+        # The SDK dispatches from background tasks and may replace the
+        # caller's recording span with its own non-recording span.
+        handle = context.attach(self._trace_context)
+        try:
+            with tracing.operation("MCP HTTP", kind=SpanKind.CLIENT) as span:
+                if span is not None:
+                    span.set_attribute("http.request.method", request.method)
+                    carrier: dict[str, str] = {}
+                    tracing.inject(carrier)
+                    request.headers.update(carrier)
+                response = await super().send(request, **kwargs)
+                if span is not None:
+                    span.set_attribute("http.response.status_code", response.status_code)
+                    if response.status_code >= 400:
+                        span.set_status(StatusCode.ERROR)
+                return response
+        finally:
+            context.detach(handle)
+
+
+def _http_client(*, endpoint: httpx2.URL, trace_context: context.Context, **kwargs):
     # The transport may suggest redirects/cookies: delegated credentials must never follow them.
     hooks = {key: list(value) for key, value in kwargs.pop("event_hooks", {}).items()}
     hooks["response"] = [_reject_redirect, *hooks.get("response", [])]
     kwargs["event_hooks"] = hooks
-    kwargs.update(follow_redirects=False, cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])))
-    return httpx2.AsyncClient(**kwargs)
+    kwargs.update(follow_redirects=False, trust_env=False, cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])))
+    return _AdapterClient(endpoint, trace_context, **kwargs)
 
 
 @asynccontextmanager
@@ -81,9 +114,19 @@ async def _connection(token: str | None, *, sport_token: str | None = None):
     url = str(settings.innohassle_mcp_url)
     validate_url(url)
     headers = {key: value for key, value in {"X-Innohassle-Token": token, "X-Sport-Token": sport_token}.items() if value}
-    transport = StreamableHttpTransport(url, headers=headers, httpx_client_factory=_http_client)
-    async with Client(transport, timeout=TIMEOUT, cache=False) as client:
-        yield client
+    # The MCP SDK also runs the global propagators on JSON-RPC metadata.
+    # Clear baggage before it captures the context for its background tasks.
+    trace_context = baggage.clear()
+    transport = StreamableHttpTransport(
+        url, headers=headers,
+        httpx_client_factory=partial(_http_client, endpoint=httpx2.URL(url), trace_context=trace_context),
+    )
+    handle = context.attach(trace_context)
+    try:
+        async with Client(transport, timeout=TIMEOUT, cache=False) as client:
+            yield client
+    finally:
+        context.detach(handle)
 
 
 def _data(result):

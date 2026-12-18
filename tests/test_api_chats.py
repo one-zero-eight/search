@@ -66,19 +66,23 @@ def test_a_chat_keeps_its_answers_and_votes(owner):
                                   clauses=["4.2"], sections=["Exams"], official=True,
                                   based_on=[CitationLink(title="Rules", url="https://example.org/rules")],
                                   archive_document=ArchiveDocument(page="course-programmes/programme", revision="sha-1", member="2026/course.pdf"))]
-    chats.save_answer(first, "span-1", "cp-1")
-    chats.save_answer(answer(chat_id, "second"), None, "cp-2")  # tracing was off: nothing to vote on
+    trace_id = uuid.uuid4().hex
+    chats.save_answer(first, trace_id, "cp-1")
+    chats.save_answer(answer(chat_id, "second", ask_query_id=f"{chat_id}-2"), None, "cp-2")
     assert chats.checkpoint(chat_id) == "cp-2"
     assert [c.chat_id for c in chats.of_user(owner)] == [chat_id]  # a chat without an answer is not listed
     assert chats.of_user(owner)[0].title == "Когда пересдача?"
 
-    assert chats.asked(f"{chat_id}-1") == (owner, "span-1") and chats.asked("nope") is None
-    chats.vote(f"{chat_id}-1", "dislike", "wrong date")
+    assert chats.vote(f"{chat_id}-1", owner, "dislike", "wrong date")
+    assert chats.vote(f"{chat_id}-2", owner, "like", None)
+    assert not chats.vote(f"{chat_id}-2", "somebody else", "dislike", "not mine")
+    with pg.connection() as conn:
+        assert pg.column(conn, "SELECT trace_id FROM api_answers WHERE chat_id = %s ORDER BY id", (chat_id,)) == [trace_id, None]
     history = chats.history(chat_id, owner)
     assert history is not None and history.title == "Когда пересдача?"
     assert [(a.answer, a.feedback, a.feedback_comment, a.messages) for a in history.answers] == [
         ("first", "dislike", "wrong date", []),
-        ("second", None, None, []),
+        ("second", "like", None, []),
     ]
     assert history.answers[0].sources == first.sources
     assert history.answers[1].sources == []
@@ -92,13 +96,14 @@ def test_a_chat_keeps_its_answers_and_votes(owner):
 def test_a_deleted_chat_goes_with_its_answers(owner):
     chat_id = chats.start(owner, "удалить")
     kept = chats.start(owner, "оставить")
-    chats.save_answer(answer(chat_id, "first", ask_query_id=f"{chat_id}-1"), "span-1", "cp-1")
+    chats.save_answer(answer(chat_id, "first", ask_query_id=f"{chat_id}-1"), None, "cp-1")
     chats.save_answer(answer(kept, "kept"), None, "cp-2")
-    chats.vote(f"{chat_id}-1", "like", None)
+    assert chats.vote(f"{chat_id}-1", owner, "like", None)
 
     assert not chats.delete(chat_id, "somebody else") and chats.owner(chat_id) == owner
     assert chats.delete(chat_id, owner)
-    assert chats.owner(chat_id) is None and chats.history(chat_id, owner) is None and chats.asked(f"{chat_id}-1") is None
+    assert chats.owner(chat_id) is None and chats.history(chat_id, owner) is None
+    assert not chats.vote(f"{chat_id}-1", owner, "dislike", None)
     with pg.connection() as conn:
         assert pg.scalar(conn, "SELECT count(*) FROM api_answers WHERE chat_id = %s", (chat_id,)) == 0
     assert [c.chat_id for c in chats.of_user(owner)] == [kept]

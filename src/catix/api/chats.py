@@ -56,8 +56,8 @@ def needs_title(chat_id: str) -> bool:
         return bool(pg.scalar(conn, "SELECT title_by = 'question' FROM api_chats WHERE chat_id = %s", (chat_id,)))
 
 
-def save_answer(response: AskResponses, span_id: str | None, checkpoint: str | None, title: str | None = None) -> None:
-    """Keep an answer in its chat (`response.chat_id`), with the root span of its trace (what a vote annotates) and the
+def save_answer(response: AskResponses, trace_id: str | None, checkpoint: str | None, title: str | None = None) -> None:
+    """Keep an answer in its chat (`response.chat_id`), with its optional trace ID and the
     checkpoint of the agent's thread after it, which the next question goes on from. `title` is the model's name of the
     chat: it is taken only while the chat is named by its question."""
     kept = response.model_dump(mode="json", exclude={"messages", "feedback", "feedback_comment"})
@@ -65,8 +65,8 @@ def save_answer(response: AskResponses, span_id: str | None, checkpoint: str | N
         kept['_signup_targets'] = response._signup_targets
     with pg.connection() as conn:
         conn.execute(
-            "INSERT INTO api_answers (chat_id, ask_query_id, span_id, response) VALUES (%s, %s, %s, %s)",
-            (response.chat_id, response.ask_query_id, span_id, Jsonb(kept)),
+            "INSERT INTO api_answers (chat_id, ask_query_id, trace_id, response) VALUES (%s, %s, %s, %s)",
+            (response.chat_id, response.ask_query_id, trace_id, Jsonb(kept)),
         )
         conn.execute(
             "UPDATE api_chats SET checkpoint = %s, waiting_checkpoint = NULL, waiting = NULL, updated_at = now() WHERE chat_id = %s",
@@ -200,14 +200,14 @@ def history(chat_id: str, innohassle_id: str) -> AskChatHistory | None:
     return AskChatHistory(**chat, answer_count=len(answers), answers=answers, waiting=waiting_for)
 
 
-def asked(ask_query_id: str) -> tuple[str, str] | None:
-    """(the InNoHassle id of the chat's owner, the root span of the answer's trace) of an answer; None when there is none."""
+def vote(ask_query_id: str, innohassle_id: str, feedback: str, comment: str | None) -> bool:
+    """Replace the vote and comment only if the answer belongs to this user."""
     with pg.connection() as conn:
-        row = conn.execute(
-            "SELECT c.innohassle_id, a.span_id FROM api_answers a JOIN api_chats c USING (chat_id) WHERE a.ask_query_id = %s",
-            (ask_query_id,),
-        ).fetchone()
-    return None if row is None else (row["innohassle_id"], row["span_id"])
+        return conn.execute(
+            """UPDATE api_answers a SET feedback = %s, comment = %s
+               FROM api_chats c WHERE a.chat_id = c.chat_id AND a.ask_query_id = %s AND c.innohassle_id = %s""",
+            (feedback, comment, ask_query_id, innohassle_id),
+        ).rowcount > 0
 
 
 def _signup_row(conn, chat_id, owner, offer_id):
@@ -274,9 +274,3 @@ def signup_receipts(chat_id: str, owner: str) -> list[dict]:
                                ORDER BY a.id''', (chat_id, owner)).fetchall()
     return [{key: item.get(key) for key in ('id', 'service', 'title', 'booking_title', 'starts_at', 'ends_at', 'all_day', 'location', 'status', 'message')}
             for row in rows for item in row['offers'] or [] if item.get('status') in {'confirmed', 'refused', 'unknown'}]
-
-
-def vote(ask_query_id: str, feedback: str, comment: str | None) -> None:
-    """The user's 👍/👎 on an answer with what they said of it; it replaces the one before."""
-    with pg.connection() as conn:
-        conn.execute("UPDATE api_answers SET feedback = %s, comment = %s WHERE ask_query_id = %s", (feedback, comment, ask_query_id))

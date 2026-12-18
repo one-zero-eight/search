@@ -48,7 +48,7 @@ def test_local_up_waits_for_http_before_starting_callers():
     result = _launcher("up")
     assert result.returncode == 0, result.stderr
     assert re.findall(r"^START (.+)$", result.stdout, re.M) == [
-        "catix-mcp", "catix-tgbot", "catix-worker", "catix-api",
+        "catix-mcp", "catix-worker", "catix-api",
     ]
     failed = _launcher("up", ready=False)
     assert failed.returncode != 0

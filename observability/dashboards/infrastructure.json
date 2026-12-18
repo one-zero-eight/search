@@ -1,0 +1,124 @@
+{
+  "uid": "catix-infrastructure",
+  "title": "Catix Infrastructure",
+  "description": "Host resources, Redis, and PostgreSQL. Exporter scrape health is separate from connectivity to the monitored database.",
+  "tags": ["catix", "infrastructure"],
+  "schemaVersion": 39,
+  "editable": false,
+  "refresh": "30s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "Exporter and database health",
+      "description": "Scrape checks show whether Prometheus can scrape the exporter. Database checks show whether the exporter can reach Redis or Postgres. Missing checks are not reported as healthy.",
+      "type": "stat",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "Down", "color": "red", "index": 0}, "1": {"text": "Up", "color": "green", "index": 1}}}]}},
+      "options": {"graphMode": "none", "textMode": "value_and_name", "colorMode": "value"},
+      "targets": [
+        {"refId": "A", "expr": "up{job=~\"node|redis|postgres\"}", "legendFormat": "{{job}} scrape · {{instance}}", "instant": true, "range": false},
+        {"refId": "B", "expr": "redis_up{job=\"redis\"} or pg_up{job=\"postgres\"}", "legendFormat": "{{job}} database · {{instance}}", "instant": true, "range": false}
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Host CPU non-idle time",
+      "description": "Fraction of time spent outside idle mode, averaged over the host's logical CPUs. Includes I/O wait.",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 4, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+      "targets": [
+        {"refId": "A", "expr": "1 - avg by (instance) (rate(node_cpu_seconds_total{job=\"node\",mode=\"idle\"}[$__rate_interval]))", "legendFormat": "{{instance}}", "interval": "30s", "range": true}
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Host RAM in use",
+      "description": "Total RAM minus the kernel's estimate of RAM available to applications, as a fraction of total RAM.",
+      "type": "timeseries",
+      "gridPos": {"x": 8, "y": 4, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "min": 0, "max": 1}},
+      "targets": [
+        {"refId": "A", "expr": "1 - node_memory_MemAvailable_bytes{job=\"node\"} / node_memory_MemTotal_bytes{job=\"node\"}", "legendFormat": "{{instance}}", "range": true}
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Host load average",
+      "description": "Average number of runnable tasks and tasks in uninterruptible sleep over 1, 5, and 15 minutes. This is a task count, not a CPU percentage.",
+      "type": "timeseries",
+      "gridPos": {"x": 16, "y": 4, "w": 8, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "node_load1{job=\"node\"}", "legendFormat": "{{instance}} · 1 min", "range": true},
+        {"refId": "B", "expr": "node_load5{job=\"node\"}", "legendFormat": "{{instance}} · 5 min", "range": true},
+        {"refId": "C", "expr": "node_load15{job=\"node\"}", "legendFormat": "{{instance}} · 15 min", "range": true}
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Redis memory",
+      "description": "Memory used by Redis. The configured maxmemory limit is shown only when nonzero; zero means no Redis limit is configured.",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "redis_memory_used_bytes{job=\"redis\"}", "legendFormat": "{{instance}} · used", "range": true},
+        {"refId": "B", "expr": "redis_memory_max_bytes{job=\"redis\"} > 0", "legendFormat": "{{instance}} · limit", "range": true}
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Redis commands processed",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "rate(redis_commands_processed_total{job=\"redis\"}[$__rate_interval])", "legendFormat": "{{instance}}", "interval": "30s", "range": true}
+      ]
+    },
+    {
+      "id": 7,
+      "title": "PostgreSQL connections",
+      "description": "Current connections, including idle sessions, reported by pg_stat_database.",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 20, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "pg_stat_database_numbackends{job=\"postgres\",datname!=\"\"}", "legendFormat": "{{instance}} · {{datname}}", "range": true}
+      ]
+    },
+    {
+      "id": 8,
+      "title": "PostgreSQL transaction outcomes",
+      "description": "Committed and rolled-back transactions per second, summed across databases on each exporter target.",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 20, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "suffix: txn/s", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (instance) (rate(pg_stat_database_xact_commit{job=\"postgres\",datname!=\"\"}[$__rate_interval]))", "legendFormat": "{{instance}} · commits", "interval": "30s", "range": true},
+        {"refId": "B", "expr": "sum by (instance) (rate(pg_stat_database_xact_rollback{job=\"postgres\",datname!=\"\"}[$__rate_interval]))", "legendFormat": "{{instance}} · rollbacks", "interval": "30s", "range": true}
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Messages awaiting embeddings",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 28, "w": 24, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "catix_embedding_queue_messages{job=\"postgres\"}", "legendFormat": "{{instance}}", "range": true}
+      ]
+    }
+  ]
+}

@@ -17,7 +17,9 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 
 import redis
+from opentelemetry.trace import SpanKind
 
+from catix.agent import tracing
 from catix.settings import settings
 
 PREFIX = "ctx:docs:parse"
@@ -98,14 +100,15 @@ def submit(section: str, source: str, sites: list[str], parsing: bool = True, ur
                       parsing=parsing, url=url, created_at=now())
     try:
         r = connect()
-        if (same := r.get(request.waiting_key())) and (old := _get(r, same)) and old.status == "queued":
-            return old
-        request.id = str(r.incr(NEXT))
-        with r.pipeline() as pipe:
-            pipe.hset(request.key(), mapping=request.fields())
-            pipe.set(request.waiting_key(), request.id, ex=KEEP)
-            pipe.rpush(QUEUED, request.id)
-            pipe.execute()
+        with tracing.operation("redis docs enqueue", kind=SpanKind.CLIENT, attributes={"db.system.name": "redis"}):
+            if (same := r.get(request.waiting_key())) and (old := _get(r, same)) and old.status == "queued":
+                return old
+            request.id = str(r.incr(NEXT))
+            with r.pipeline() as pipe:
+                pipe.hset(request.key(), mapping=request.fields())
+                pipe.set(request.waiting_key(), request.id, ex=KEEP)
+                pipe.rpush(QUEUED, request.id)
+                pipe.execute()
     except redis.RedisError as e:
         raise Unavailable(f"the queue (Redis) does not answer: {e}") from e
     return request
@@ -114,7 +117,10 @@ def submit(section: str, source: str, sites: list[str], parsing: bool = True, ur
 def get(request_id: str) -> Request | None:
     """The request, or None when there is none (or it finished more than KEEP ago). Raises Unavailable without Redis."""
     try:
-        return _get(connect(), request_id)
+        r = connect()
+        with tracing.operation("redis docs status", kind=SpanKind.CLIENT,
+                               attributes={"db.system.name": "redis", "db.operation.name": "HGETALL"}):
+            return _get(r, request_id)
     except redis.RedisError as e:
         raise Unavailable(f"the queue (Redis) does not answer: {e}") from e
 

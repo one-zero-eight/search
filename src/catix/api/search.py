@@ -33,6 +33,7 @@ from catix.api.schemas import (
     SearchResponses,
     Sources,
 )
+from catix.common import http_tracing
 from catix.db import docs as doc_store
 from catix.db import rerank as joint_rerank
 from catix.db import store
@@ -185,9 +186,8 @@ async def search_by_query(
 
 
 async def searched(user: UserTokenData, query: str, sources: list[InfoSources], limit: int = LIMIT, filters: doc_store.Filters | None = None) -> SearchResponses:
-    """The cards found for `query`, with a trace of its own in Phoenix (the query, the cards' titles and links, the steps of the search)."""
+    """Return the cards for `query`, tracing the search steps and the cards' titles and links when enabled."""
     started = time.monotonic()
-    # A trace of its own in Phoenix: the query, the cards found (title and link), and the steps of the search under it.
     with tracing.question("api-search", user.innohassle_id, query, name="search", kind="RETRIEVER") as traced:
         responses = await find(user, query, sources, limit, filters)
         traced.answer(json.dumps([{"title": r.source.display_name, "url": getattr(r.source, "url", None) or getattr(r.source, "link", None)} for r in responses], ensure_ascii=False))
@@ -236,22 +236,24 @@ async def download(url: str, stays: Callable[[str, str], bool]) -> httpx.Respons
         for _ in range(DOWNLOAD_REDIRECTS + 1):
             if not stays(url, original):
                 raise HTTPException(status_code=502, detail="The address moved off its site")
-            async with http.stream("GET", url) as response:
-                if response.is_redirect:
-                    url = urljoin(url, response.headers.get("location", ""))
-                    continue
-                if response.status_code != 200:
-                    raise HTTPException(status_code=502, detail=f"The site answered {response.status_code}")
-                declared = response.headers.get("content-length", "")
-                if declared.isdigit() and int(declared) > DOWNLOAD_MAX_BYTES:
-                    raise HTTPException(status_code=502, detail="The answer is too big")
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body += chunk
-                    if len(body) > DOWNLOAD_MAX_BYTES:
+            with http_tracing.request_span("document", "GET") as span:
+                async with http.stream("GET", url) as response:
+                    http_tracing.status(span, response)
+                    if response.is_redirect:
+                        url = urljoin(url, response.headers.get("location", ""))
+                        continue
+                    if response.status_code != 200:
+                        raise HTTPException(status_code=502, detail=f"The site answered {response.status_code}")
+                    declared = response.headers.get("content-length", "")
+                    if declared.isdigit() and int(declared) > DOWNLOAD_MAX_BYTES:
                         raise HTTPException(status_code=502, detail="The answer is too big")
-                return httpx.Response(200, content=bytes(body), headers={"content-type": response.headers.get("content-type", "")},
-                                      request=httpx.Request("GET", url))
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        body += chunk
+                        if len(body) > DOWNLOAD_MAX_BYTES:
+                            raise HTTPException(status_code=502, detail="The answer is too big")
+                    return httpx.Response(200, content=bytes(body), headers={"content-type": response.headers.get("content-type", "")},
+                                          request=httpx.Request("GET", url))
     raise HTTPException(status_code=502, detail="Too many redirects")
 
 

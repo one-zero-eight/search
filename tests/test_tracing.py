@@ -1,109 +1,81 @@
-"""Tracing in Phoenix (agent/tracing.py), without the agent or the model: a LangChain run inside `tracing.question` becomes a
-trace with the question span as its root, the session and the user on it, and a user's 👍/👎 is an annotation on that span
-that a second vote of the same user replaces. Needs the Phoenix container (`docker compose up -d phoenix`)."""
+"""Exercise the configured OTLP/HTTP exporter without a running Tempo or model."""
 
-import time
-import uuid
+import os
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from queue import SimpleQueue
+from threading import Thread
 
-import httpx
-import pytest
-from deepeval import assert_test
-from deepeval.test_case import LLMTestCase
-from langchain_core.runnables import RunnableLambda
-from phoenix.client import Client
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+
+
+def test_question_and_langchain_spans_reach_otlp():
+    received = SimpleQueue()
+
+    class Receiver(BaseHTTPRequestHandler):
+        def do_POST(self):
+            received.put((self.path, self.rfile.read(int(self.headers['Content-Length']))))
+            self.send_response(200)
+            self.end_headers()
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Receiver) as server:
+        thread = Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True)
+        thread.start()
+        try:
+            run = subprocess.run(
+                [sys.executable, '-c', '''
+from concurrent.futures import ThreadPoolExecutor
 
 from catix.agent import tracing
-from catix.settings import settings
-from tests.helpers import ContainsAll
+from langchain_core.runnables import RunnableLambda
+from opentelemetry.trace import get_current_span
 
+def uppercase(text):
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        def work():
+            # OTel-only consumers see the LangChain context too, not just Catix's span helpers.
+            parent = get_current_span().get_span_context()
+            with tracing.operation('thread-work') as operation:
+                assert operation.get_span_context().trace_id == parent.trace_id
+                return text.upper()
+        return pool.submit(tracing.carry(work)).result()
 
-@pytest.fixture(scope="module")
-def phoenix():
-    if not tracing.enabled():
-        pytest.skip("PHOENIX_ENDPOINT is not set")
-    base = str(settings.phoenix_endpoint).rstrip("/")
-    try:
-        httpx.get(f"{base}/healthz", timeout=3).raise_for_status()
-    except httpx.HTTPError:
-        pytest.skip(f"Phoenix does not answer at {base} (docker compose up -d phoenix)")
-    return Client(base_url=base)
-
-
-def traced_run(user: str = "4242") -> tuple[str, str]:
-    """One fake question: a LangChain run inside the question span. Returns the span id and the session."""
-    session = "test-" + uuid.uuid4().hex[:8]
-    with tracing.question(session, user, "когда мидтерм?") as traced:
-        RunnableLambda(lambda x: x.upper()).invoke("ответ", tracing.run_config(session, user, name="fake-agent"))
-        traced.answer("Мидтерм в среду")
-    assert traced.id
-    tracing.flush()
-    return traced.id, session
-
-
-def spans_of(client: Client, span_id: str, wait: float = 20) -> list[dict]:
-    """The spans of the trace of `span_id`, once Phoenix has them."""
-    deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
-        try:
-            spans = client.spans.get_spans(project_identifier=settings.phoenix_project, limit=1000)
-        except httpx.HTTPStatusError:  # 404 until the first span of a new project has arrived
-            time.sleep(1)
-            continue
-        trace = next((s["context"]["trace_id"] for s in spans if s["context"]["span_id"] == span_id), None)
-        if trace:
-            return [s for s in spans if s["context"]["trace_id"] == trace]
-        time.sleep(1)
-    pytest.fail("the trace did not reach Phoenix")
-
-
-def test_a_question_is_one_trace_with_session_user_and_text(phoenix):
-    span_id, session = traced_run()
-    spans = spans_of(phoenix, span_id)
-    root = next(s for s in spans if s["context"]["span_id"] == span_id)
-    attributes = root["attributes"]
-    assert root["name"] == "question" and root.get("parent_id") in (None, "")
-    assert attributes["session.id"] == session and attributes["user.id"] == "4242"
-    assert_test(
-        LLMTestCase(input=attributes["input.value"], actual_output=attributes["output.value"]),
-        [ContainsAll(["Мидтерм в среду"], name="AnswerRecorded")],
+with tracing.question('synthetic-chat', 'synthetic-user', 'A question') as question:
+    result = RunnableLambda(uppercase, name='uppercase-answer').invoke(
+        'An answer', tracing.run_config('synthetic-chat', 'synthetic-user')
     )
-    assert any(s.get("parent_id") == span_id for s in spans), "the LangChain run is not under the question span"
-
-
-def test_private_file_question_reaches_phoenix_with_nested_runs(phoenix):
-    session = "private-test-" + uuid.uuid4().hex[:8]
-    with tracing.private():
-        with tracing.question(session, "synthetic-private-user", "synthetic private document question") as traced:
-            RunnableLambda(lambda x: str(x).upper()).invoke(
-                "synthetic private tool text", tracing.run_config(session, "synthetic-private-user")  # pyright: ignore[reportArgumentType]
+    question.answer(result)
+tracing.flush()
+print(question.trace_id)
+'''],
+                env={
+                    **{k: v for k, v in os.environ.items() if not k.startswith('OTEL_')},
+                    'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT': f'http://127.0.0.1:{server.server_port}/v1/traces',
+                    'OTEL_SERVICE_NAME': 'test-otlp-export',
+                },
+                capture_output=True, text=True, timeout=15, check=True,
             )
-            with tracing.span("synthetic-file-read", "TOOL", input="synthetic file text") as output:
-                output("synthetic extracted answer")
-            traced.answer("synthetic file answer")
-    assert traced.id
-    tracing.flush()
-    spans = spans_of(phoenix, traced.id)
-    root = next(s for s in spans if s["context"]["span_id"] == traced.id)
-    assert root["attributes"]["session.id"] == session
-    assert root["attributes"]["user.id"] == "synthetic-private-user"
-    assert root["attributes"]["input.value"] == "synthetic private document question"
-    assert root["attributes"]["output.value"] == "synthetic file answer"
-    assert any(s["name"] == "synthetic-file-read" and s.get("parent_id") == traced.id for s in spans)
-    assert any(s.get("parent_id") == traced.id and s["name"] != "synthetic-file-read" for s in spans)
-    tracing.score_feedback(traced.id, "api:synthetic-private-user", False, "Synthetic file feedback")
-    annotations = phoenix.spans.get_span_annotations(span_ids=[traced.id], project_identifier=settings.phoenix_project)
-    assert [(a["identifier"], a["result"]["score"], a["result"].get("explanation")) for a in annotations] == [
-        ("api:synthetic-private-user", 0.0, "Synthetic file feedback")]
+        finally:
+            server.shutdown()
+            thread.join()
 
-
-def test_feedback_is_an_annotation_and_a_second_vote_replaces_the_first(phoenix):
-    span_id, _ = traced_run()
-    spans_of(phoenix, span_id)
-    tracing.score_feedback(span_id, "tg:4242", True)
-    tracing.score_feedback(span_id, "tg:4242", False)  # the same user changes their mind
-    tracing.score_feedback(span_id, "tg:4343", True)  # someone else keeps theirs
-    tracing.score_feedback(span_id, "api:u1", False)
-    tracing.score_feedback(span_id, "api:u1", False, "Не тот корпус")  # then says what was wrong with the answer
-    annotations = phoenix.spans.get_span_annotations(span_ids=[span_id], project_identifier=settings.phoenix_project)
-    votes = {a["identifier"]: (a["result"]["label"], a["result"]["score"], a["result"].get("explanation")) for a in annotations}
-    assert votes == {"tg:4242": ("👎", 0.0, None), "tg:4343": ("👍", 1.0, None), "api:u1": ("👎", 0.0, "Не тот корпус")}
+    resources = []
+    while not received.empty():
+        path, body = received.get_nowait()
+        assert path == '/v1/traces'
+        resources.extend(ExportTraceServiceRequest.FromString(body).resource_spans)
+    spans = {span.name: span for resource in resources for scope in resource.scope_spans for span in scope.spans}
+    root = spans['question']
+    child = spans['uppercase-answer']
+    assert root.trace_id.hex() == run.stdout.strip()
+    assert child.trace_id == root.trace_id
+    assert child.parent_span_id == root.span_id
+    assert spans['thread-work'].parent_span_id == child.span_id
+    attributes = {attr.key: attr.value.string_value for attr in root.attributes}
+    assert attributes['session.id'] == 'synthetic-chat'
+    assert attributes['user.id'] == 'synthetic-user'
+    assert attributes['input.value'] == 'A question'
+    assert attributes['output.value'] == 'AN ANSWER'
+    assert {attr.value.string_value for resource in resources for attr in resource.resource.attributes
+            if attr.key == 'service.name'} == {'test-otlp-export'}

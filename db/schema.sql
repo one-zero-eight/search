@@ -461,13 +461,14 @@ ALTER TABLE api_chats ADD COLUMN IF NOT EXISTS title_by text NOT NULL DEFAULT 'q
 CREATE TABLE IF NOT EXISTS api_answers (
     id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     chat_id      text NOT NULL REFERENCES api_chats (chat_id) ON DELETE CASCADE,
-    ask_query_id text UNIQUE,                        -- what a 👍/👎 names; none when tracing is off
-    span_id      text,                               -- the root span of the answer's trace in Phoenix: what the vote annotates
+    ask_query_id text UNIQUE,                        -- feedback key; NULL for plain searches and some historical answers
     response     jsonb NOT NULL,                     -- AskResponses without `messages` (the agent's own history)
     feedback     text,                               -- the user's last vote, 'like' or 'dislike'
     comment      text,                               -- and what they said of it
     created_at   timestamptz NOT NULL DEFAULT now()
 );
+-- Full OpenTelemetry trace ID when traced. Keep any legacy span_id untouched: it cannot identify a trace.
+ALTER TABLE api_answers ADD COLUMN IF NOT EXISTS trace_id text;
 CREATE INDEX IF NOT EXISTS api_answers_chat_idx ON api_answers (chat_id, id);
 UPDATE api_answers SET response = response - 'guardrail' WHERE response->>'guardrail' = 'small_talk';  -- the small talk label was removed
 -- A question whose answer waits for the user's decision on actions in InNoHassle (HumanInTheLoopMiddleware, api/ask.py): the

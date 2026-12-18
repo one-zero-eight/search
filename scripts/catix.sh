@@ -3,7 +3,7 @@
 #   scripts/catix.sh up [--tunnel]   docker (db, redis) -> schema -> SSH tunnel to the GPU server -> model check -> apps
 #   scripts/catix.sh down            stops the apps (docker and the SSH tunnel stay)
 #   scripts/catix.sh status          what runs and what answers
-#   scripts/catix.sh logs [app]      follows a log (mcp, tgbot, maxuserbot, worker, api, tguserbot; default: all)
+#   scripts/catix.sh logs [app]      follows a log (mcp, maxuserbot, worker, api, tguserbot, tracing; default: all)
 # --tunnel also starts a `tuna` tunnel (tuna.am) to the HTTP API (catix-api, API_PORT) for the calendar
 # (https://<address>/users/my-calendar.ics) and prints the address.
 # TUNA_SUBDOMAIN (environment or .env) pins the address: your permanent free domain, shown by tuna on start, e.g. grand-tundra-5389.
@@ -13,7 +13,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 LOGS=data/logs
-APPS=(catix-mcp catix-tgbot catix-worker catix-api)
+APPS=(catix-mcp catix-worker catix-api)
 USERBOT=catix-tguserbot
 USERBOT_SESSION=data/telegram.session
 MAX_ACCOUNT=catix-maxuserbot
@@ -43,15 +43,28 @@ check_models() {
 start_app() { # start_app <command> [args...]
   local app=$1; shift
   if running "$app"; then ok "$app already running"; return; fi
-  nohup uv run --quiet "$app" "$@" > "$(logfile "$app")" 2>&1 &
+  local -a env_overrides=("OTEL_SERVICE_NAME=$app")
+  if [ "$app" = catix-api ]; then
+    local gateway
+    gateway=$(docker network inspect ctx_default --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null) || gateway=
+    if [ -n "$gateway" ]; then
+      env_overrides+=("API_METRICS_HOST=$gateway")
+      printf '[{"targets":["%s:9464"],"labels":{"metrics_job":"catix-api"}}]\n' "$gateway" > observability/targets/api.json.tmp
+      chmod 644 observability/targets/api.json.tmp  # Prometheus reads this as a separate user.
+      mv observability/targets/api.json.tmp observability/targets/api.json
+    fi
+  fi
+  nohup env "${env_overrides[@]}" uv run --quiet "$app" "$@" > "$(logfile "$app")" 2>&1 &
   sleep 4
   if running "$app"; then ok "$app started (log: $(logfile "$app"))"; else bad "$app exited, see $(logfile "$app")"; fi
 }
 
 up() {
-  echo "1/5 docker (postgres, redis, phoenix)"
+  echo "1/5 docker (postgres, redis, tempo, prometheus, grafana, loki, alloy)"
   docker compose up -d --wait db redis > /dev/null && ok "db, redis healthy"
-  docker compose up -d phoenix > /dev/null && ok "phoenix (traces: http://localhost:6006)"
+  # Even a slow or failed image pull must not hold up the apps.
+  nohup docker compose up -d tempo prometheus grafana node-exporter redis-exporter blackbox-exporter loki alloy > "$LOGS/tracing.log" 2>&1 &
+  echo "  Starting monitoring in the background (Grafana: http://localhost:3000; log: $LOGS/tracing.log)"
 
   echo "2/5 database schema"
   uv run --quiet catix-db init 2>&1 | grep -v WARNING | tail -1
@@ -120,7 +133,10 @@ down() {
 }
 
 status() {
-  echo "docker:"; docker compose ps --format '  {{.Service}}: {{.Status}}' db redis phoenix
+  echo "docker:"; docker compose ps --format '  {{.Service}}: {{.Status}}' db redis tempo prometheus grafana node-exporter redis-exporter blackbox-exporter loki alloy
+  if curl -fsS -m 5 http://localhost:3200/ready > /dev/null 2>&1; then ok "Tempo ready"; else bad "Tempo not ready (see $LOGS/tracing.log)"; fi
+  if curl -fsS -m 5 http://localhost:9090/-/ready > /dev/null 2>&1; then ok "Prometheus (http://localhost:9090)"; else bad "Prometheus not ready (see $LOGS/tracing.log)"; fi
+  if curl -fsS -m 5 http://localhost:3000/api/health > /dev/null 2>&1; then ok "Grafana (http://localhost:3000)"; else bad "Grafana not ready (see $LOGS/tracing.log)"; fi
   echo "models:"; check_models || true
   echo "apps:"
   for app in "${APPS[@]}"; do if running "$app"; then ok "$app"; else bad "$app is not running"; fi; done
@@ -134,7 +150,7 @@ status() {
 }
 
 logs() {
-  if [ -n "${1:-}" ]; then tail -f "$LOGS/$1.log"; else tail -f "$LOGS"/{mcp,tgbot,maxuserbot,worker,api,tguserbot}.log 2> /dev/null; fi
+  if [ -n "${1:-}" ]; then tail -f "$LOGS/$1.log"; else tail -f "$LOGS"/{mcp,maxuserbot,worker,api,tguserbot,tracing}.log 2> /dev/null; fi
 }
 
 case "${1:-}" in

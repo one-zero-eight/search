@@ -27,7 +27,7 @@ def test_upload_and_reopen_with_real_agent(monkeypatch):
     monkeypatch.setattr(ask.groups, "website_groups", lambda *a: [])
     monkeypatch.setattr(ask.titles, "name", lambda query: "Attachment test")
 
-    async def no_offers(answer, origins=None):
+    async def no_offers(answer, chat_id, *, sources=None, origins=None):
         return []
 
     monkeypatch.setattr(ask, "calendar_offers", no_offers)
@@ -53,8 +53,7 @@ def test_upload_and_reopen_with_real_agent(monkeypatch):
             first = response.json()
             assert "18" in first["answer"] and "ноябр" in first["answer"] and "16:45" in first["answer"], first["answer"]
             assert first["attachments"] == [file] and first["approval"] is None
-            from catix.agent import tracing
-            assert (first["ask_query_id"] is not None) == tracing.enabled(), "private file traces should retain the feedback identifier when tracing is enabled"
+            assert first["ask_query_id"]
 
             image = Image.new("RGB", (900, 350), "white")
             draw = ImageDraw.Draw(image)

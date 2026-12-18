@@ -1,17 +1,20 @@
 """Postgres connection pool and the embeddings client."""
 
+import contextlib
 import math
 import threading
 from collections.abc import Mapping, Sequence
-from typing import Any, LiteralString, TypeVar, cast
+from typing import Any, LiteralString, Self, TypeVar, cast
 
 import httpx
+from opentelemetry.trace import SpanKind
 from pgvector.psycopg import register_vector
-from psycopg import Connection
+from psycopg import AsyncCursor, Connection, Cursor, Error
 from psycopg.rows import class_row, dict_row
 from psycopg_pool import ConnectionPool
 
 from catix.agent import tracing
+from catix.common import http_tracing
 from catix.settings import settings
 
 T = TypeVar("T")
@@ -20,6 +23,40 @@ Params = Sequence[Any] | Mapping[str, Any] | None
 _pool: ConnectionPool | None = None
 _lock = threading.Lock()
 _http = httpx.Client(timeout=120, limits=httpx.Limits(max_connections=32))
+
+
+@contextlib.contextmanager
+def _query(command: str):
+    with tracing.operation(f"postgresql {command}", kind=SpanKind.CLIENT,
+                           attributes={"db.system.name": "postgresql", "db.operation.name": command}) as span:
+        try:
+            yield
+        except Error as error:
+            if span is not None and error.sqlstate is not None:
+                span.set_attribute("db.response.status_code", error.sqlstate)
+            raise
+
+
+class _TracedCursor(Cursor[Any]):
+    def execute(self, query, params=None, *, prepare=None, binary=None) -> Self:
+        with _query("execute"):
+            return super().execute(query, params, prepare=prepare, binary=binary)
+
+    def executemany(self, query, params_seq, *, returning=False) -> None:
+        with _query("executemany"):
+            super().executemany(query, params_seq, returning=returning)
+
+
+class TracedAsyncCursor(AsyncCursor[Any]):
+    """Instrument calls from the API's async checkpoint pool without including checkpoint data."""
+
+    async def execute(self, query, params=None, *, prepare=None, binary=None) -> Self:
+        with _query("execute"):
+            return await super().execute(query, params, prepare=prepare, binary=binary)
+
+    async def executemany(self, query, params_seq, *, returning=False) -> None:
+        with _query("executemany"):
+            await super().executemany(query, params_seq, returning=returning)
 
 
 def pool() -> ConnectionPool:
@@ -32,7 +69,7 @@ def pool() -> ConnectionPool:
                 settings.database_url,
                 min_size=1,
                 max_size=12,
-                kwargs={"row_factory": dict_row},
+                kwargs={"row_factory": dict_row, "cursor_factory": _TracedCursor},
                 configure=register_vector,
                 open=False,
             )
@@ -100,46 +137,45 @@ def embed(texts: list[str], *, query: bool = False) -> list[list[float]]:
     verify_embedder(endpoint, model)
     prefix = settings.embeddings_query_prefix if query else ""
     texts = [prefix + (text[: settings.embeddings_max_chars].strip() or " ") for text in texts]
-    with tracing.span("embed", "EMBEDDING", input=texts, **{"embedding.model_name": model}):
-        response = _http.post(
-            f"{endpoint}/embeddings",
-            json={"input": texts, "model": model},
-        )
+    with http_tracing.request_span("embeddings", "POST", kind="EMBEDDING", model=model) as span:
+        response = _http.post(f"{endpoint}/embeddings", json={"input": texts, "model": model})
+        http_tracing.status(span, response)
         response.raise_for_status()
-    data = sorted(response.json()["data"], key=lambda item: item["index"])
-    if [item["index"] for item in data] != list(range(len(texts))):
-        raise ValueError("Embeddings response must contain exactly one vector per input")
-    vectors = [item["embedding"] for item in data]
-    if any(len(vector) != 1024 or not all(math.isfinite(value) for value in vector) or not any(vector) for vector in vectors):
-        raise ValueError("Expected finite, nonzero 1024-dimensional embeddings")
-    return vectors
+        data = sorted(response.json()["data"], key=lambda item: item["index"])
+        if [item["index"] for item in data] != list(range(len(texts))):
+            raise ValueError("Embeddings response must contain exactly one vector per input")
+        vectors = [item["embedding"] for item in data]
+        if any(len(vector) != 1024 or not all(math.isfinite(value) for value in vector) or not any(vector) for vector in vectors):
+            raise ValueError("Expected finite, nonzero 1024-dimensional embeddings")
+        return vectors
 
 
 def verify_embedder(route: str, model: str) -> None:
-    response = _http.get(f"{route.rstrip('/')}/models")
-    response.raise_for_status()
-    models = {name for item in response.json()["data"] for name in [item["id"], *item.get("aliases", [])]}
-    expected = {model, "ggml-org/bge-m3-Q8_0-GGUF"} if model == "bge-m3" else {model}
-    if not expected.intersection(models):
-        raise ValueError(f"Configured model {model!r} is not served by {route}: {sorted(models)}")
+    with http_tracing.request_span("embeddings models", "GET") as span:
+        response = _http.get(f"{route.rstrip('/')}/models")
+        http_tracing.status(span, response)
+        response.raise_for_status()
+        models = {name for item in response.json()["data"] for name in [item["id"], *item.get("aliases", [])]}
+        expected = {model, "ggml-org/bge-m3-Q8_0-GGUF"} if model == "bge-m3" else {model}
+        if not expected.intersection(models):
+            raise ValueError(f"Configured model {model!r} is not served by {route}: {sorted(models)}")
 
 
 def rerank(query: str, documents: list[str]) -> list[float]:
     """Relevance of every document to the query from the reranker server (llama.cpp --reranking), in the same order."""
     if not documents:
         return []
-    with tracing.span("rerank request", "RERANKER", input=query, **{"reranker.model_name": settings.reranker_model,
-                                                                      "reranker.query": query, "documents": len(documents),
-                                                                      "document_chars": sum(map(len, documents))}):
+    with http_tracing.request_span("reranker", "POST", kind="RERANKER", model=settings.reranker_model) as span:
         response = _http.post(
             f"{str(settings.reranker_route).rstrip('/')}/rerank",
             json={"model": settings.reranker_model, "query": query, "documents": documents, "raw_scores": True},  # (Infinity: logits, as llama.cpp gives)
         )
+        http_tracing.status(span, response)
         response.raise_for_status()
-    results = sorted(response.json()["results"], key=lambda item: item["index"])
-    if [item["index"] for item in results] != list(range(len(documents))):
-        raise ValueError("Reranker response must score every document exactly once")
-    scores = [item["relevance_score"] for item in results]
-    if not all(math.isfinite(score) for score in scores):
-        raise ValueError("Reranker returned non-finite scores")
-    return scores
+        results = sorted(response.json()["results"], key=lambda item: item["index"])
+        if [item["index"] for item in results] != list(range(len(documents))):
+            raise ValueError("Reranker response must score every document exactly once")
+        scores = [item["relevance_score"] for item in results]
+        if not all(math.isfinite(score) for score in scores):
+            raise ValueError("Reranker returned non-finite scores")
+        return scores

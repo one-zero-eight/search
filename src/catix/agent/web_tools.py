@@ -29,7 +29,7 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from catix.agent.sources import Collector
-from catix.common import cache
+from catix.common import cache, http_tracing
 from catix.settings import settings
 
 log = logging.getLogger("catix.web")
@@ -67,7 +67,7 @@ def enabled() -> bool:
 def _client() -> httpx.Client:
     """Through DEEPSEEK_PROXY when it is set, else the environment's usual HTTP route."""
     proxy = settings.deepseek_proxy.get_secret_value() if settings.deepseek_proxy else None
-    return httpx.Client(base_url=DEEPSEEK, proxy=proxy, timeout=TIMEOUT)
+    return http_tracing.Client(backend="deepseek", base_url=DEEPSEEK, proxy=proxy, timeout=TIMEOUT)
 
 
 def official(url: str) -> bool:

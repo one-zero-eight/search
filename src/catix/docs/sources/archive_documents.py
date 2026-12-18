@@ -18,6 +18,7 @@ import httpx
 
 from psycopg.types.json import Jsonb
 
+from catix.common import http_tracing
 from catix.db import pg
 from catix.docs import notes
 from catix.docs.sources import archives, hosts
@@ -119,22 +120,24 @@ def download(url: str, destination: Path) -> dict:
         if crawl.provider(url) is None:
             raise archives.ArchiveError("unsafe", f"untrusted archive URL: {url}")
         hosts.turn(url)
-        with httpx.stream("GET", url, headers=regulations.HEADERS, timeout=60, follow_redirects=False) as response:
-            if response.is_redirect:
-                url = urljoin(url, response.headers.get("location", ""))
-                continue
-            response.raise_for_status()
-            declared = response.headers.get("content-length", "")
-            if declared.isdigit() and int(declared) > archives.MAX_ARCHIVE_BYTES:
-                raise archives.ArchiveError("limit", "archive download exceeds the byte limit")
-            size, started = 0, time.monotonic()
-            with destination.open("wb") as output:
-                for chunk in response.iter_bytes(65536):
-                    size += len(chunk)
-                    if size > archives.MAX_ARCHIVE_BYTES or time.monotonic() - started > archives.TIMEOUT:
-                        raise archives.ArchiveError("limit", "archive download exceeds its byte or time limit")
-                    output.write(chunk)
-            return regulations.signature(response.headers)
+        with http_tracing.request_span("document archive", "GET") as span:
+            with httpx.stream("GET", url, headers=regulations.HEADERS, timeout=60, follow_redirects=False) as response:
+                http_tracing.status(span, response)
+                if response.is_redirect:
+                    url = urljoin(url, response.headers.get("location", ""))
+                    continue
+                response.raise_for_status()
+                declared = response.headers.get("content-length", "")
+                if declared.isdigit() and int(declared) > archives.MAX_ARCHIVE_BYTES:
+                    raise archives.ArchiveError("limit", "archive download exceeds the byte limit")
+                size, started = 0, time.monotonic()
+                with destination.open("wb") as output:
+                    for chunk in response.iter_bytes(65536):
+                        size += len(chunk)
+                        if size > archives.MAX_ARCHIVE_BYTES or time.monotonic() - started > archives.TIMEOUT:
+                            raise archives.ArchiveError("limit", "archive download exceeds its byte or time limit")
+                        output.write(chunk)
+                return regulations.signature(response.headers)
     raise archives.ArchiveError("unsafe", "too many archive redirects")
 
 

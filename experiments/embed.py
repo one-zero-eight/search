@@ -28,7 +28,7 @@ def table(title: str, names: list[str], score) -> None:
 
 
 def main() -> None:
-    settings.phoenix_endpoint = None
+    settings.otel_exporter_otlp_traces_endpoint = None
     from catix.db import pg
 
     names = list(TEXTS)

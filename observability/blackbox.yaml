@@ -1,0 +1,12 @@
+# Use only operator-configured /health URLs in Prometheus. The exporter's /probe
+# endpoint accepts arbitrary targets and must not be published or proxied.
+modules:
+  model_health:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      valid_status_codes: [200]
+      follow_redirects: false
+      preferred_ip_protocol: ip4
+      body_size_limit: 64KB

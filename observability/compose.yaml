@@ -1,0 +1,155 @@
+# Included by both Compose projects. Tempo has no authentication; never publish these ports on a public interface.
+# UDP is best-effort: a collector outage does not block or prevent app startup.
+x-observability-logs: &logs
+  driver: syslog
+  options:
+    syslog-address: "udp://127.0.0.1:1514"
+    syslog-format: rfc5424
+    tag: "{{.Name}}"
+    mode: non-blocking
+
+services:
+  tempo:
+    image: grafana/tempo:3.1.2
+    restart: unless-stopped
+    logging: *logs
+    command: ["-config.file=/etc/tempo.yaml"]
+    ports:
+      - "127.0.0.1:4318:4318" # OTLP/HTTP
+      - "127.0.0.1:3200:3200" # trace queries
+    volumes:
+      - ./tempo.yaml:/etc/tempo.yaml:ro
+      - tempodata:/var/tempo
+
+  grafana:
+    image: grafana/grafana:13.4.0
+    restart: unless-stopped
+    logging: *logs
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+       - ./datasources.yaml:/etc/grafana/provisioning/datasources/tempo.yaml:ro
+       - ./dashboard-provider.yaml:/etc/grafana/provisioning/dashboards/dashboard-provider.yaml:ro
+       - ./alerting/catix.yaml:/etc/grafana/provisioning/alerting/catix.yaml:ro
+       - ./dashboards:/var/lib/grafana/dashboards:ro
+       - grafanadata:/var/lib/grafana
+    # Generate private per-volume secrets on first boot, never in the apps' shared .env or in logs.
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        for file in /var/lib/grafana/initial-admin-password /var/lib/grafana/secret-key; do
+          if [ ! -s "$$file" ]; then cat /proc/sys/kernel/random/uuid > "$$file"; fi
+        done
+        exec /run.sh
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /var/lib/grafana/initial-admin-password
+      GF_SECURITY_SECRET_KEY__FILE: /var/lib/grafana/secret-key
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    restart: unless-stopped
+    logging: *logs
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=15d"]
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yml:ro
+      - ./targets:/etc/prometheus/targets:ro
+      - prometheusdata:/prometheus
+    networks: [default, node-metrics]
+
+  loki:
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/catix.yaml"]
+    volumes:
+      - ./loki.yaml:/etc/loki/catix.yaml:ro
+      - lokidata:/loki
+
+  alloy:
+    image: grafana/alloy:v1.23.0
+    restart: unless-stopped
+    command: ["run", "--storage.path=/var/lib/alloy", "--disable-reporting", "/etc/alloy/logs.alloy"]
+    ports:
+      - "127.0.0.1:1514:1514/udp"
+    volumes:
+      - ./logs.alloy:/etc/alloy/logs.alloy:ro
+      - ../data/logs:/var/log/catix:ro
+      - alloydata:/var/lib/alloy
+
+  blackbox-exporter:
+    image: prom/blackbox-exporter:v0.27.0
+    restart: unless-stopped
+    command: ["--config.file=/etc/blackbox_exporter/catix.yaml"]
+    volumes:
+      - ./blackbox.yaml:/etc/blackbox_exporter/catix.yaml:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # These CPU, memory and load counters come from the Linux kernel even in a PID namespace.
+  # No host procfs, sysfs, root filesystem, or Docker socket needs to be mounted.
+  node-exporter:
+    image: prom/node-exporter:v1.13.1
+    restart: unless-stopped
+    command: ["--collector.disable-defaults", "--collector.cpu", "--collector.meminfo", "--collector.loadavg"]
+    networks: [node-metrics]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.100.0
+    restart: unless-stopped
+    environment:
+      REDIS_ADDR: redis://redis:6379
+      REDIS_EXPORTER_DISABLE_SCRAPE_ENDPOINT: "true"
+      REDIS_EXPORTER_CHECK_SINGLE_KEYS: "db0=catix:userbot:online"
+      REDIS_EXPORTER_DISABLE_EXPORTING_KEY_VALUES: "true"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Provision postgres_metrics with CONNECT on ctx and pg_monitor, without write grants.
+  postgres-exporter:
+    profiles: [postgres-metrics]
+    image: quay.io/prometheuscommunity/postgres-exporter:v0.21.1
+    restart: unless-stopped
+    command:
+      - --config.file=
+      - --datasource.uri=db:5432/ctx?sslmode=disable
+      - --datasource.pass-file=/run/secrets/postgres_metrics_password
+      - --extend.query-path=/etc/postgres-exporter/queries.yaml
+    environment:
+      DATA_SOURCE_USER: postgres_metrics
+    user: "65534:65534"
+    secrets: [postgres_metrics_password]
+    volumes:
+      - ./alerting/collectors/postgres-queries.yaml:/etc/postgres-exporter/queries.yaml:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+networks:
+  node-metrics:
+    internal: true
+
+secrets:
+  postgres_metrics_password:
+    # Only needed with postgres-metrics. The file must be readable by the exporter's UID 65534.
+    file: ${POSTGRES_METRICS_PASSWORD_FILE:-../secrets/postgres-metrics-password}
+
+volumes:
+  prometheusdata:
+  lokidata:
+  alloydata:
+  tempodata:
+  grafanadata:

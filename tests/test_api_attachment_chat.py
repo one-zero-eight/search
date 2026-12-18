@@ -46,8 +46,6 @@ def test_attachment_manifest_follows_question_into_history(client, monkeypatch, 
         return [item]
 
     from catix.agent import tracing
-    feedback_calls = []
-    monkeypatch.setattr(tracing, "score_feedback", lambda *args: feedback_calls.append(args))
 
     async def answer(query, chat_id, user, events=None, decision=None, **kwargs):
         assert tracing.is_private()
@@ -58,7 +56,7 @@ def test_attachment_manifest_follows_question_into_history(client, monkeypatch, 
         text = "В файле указан дедлайн."
         with tracing.question(kept.thread_of(chat_id), user.innohassle_id, query) as traced:
             traced.answer(text)
-        return text, [], [], traced.id, "cp-file"
+        return text, [], [], traced.trace_id, "cp-file"
 
     monkeypatch.setattr(store, "bind", bind)
     monkeypatch.setattr(store, "list_for_chat", lambda owner, chat_id: [item])
@@ -76,7 +74,7 @@ def test_attachment_manifest_follows_question_into_history(client, monkeypatch, 
     span = next(span for span in traced_files.get_finished_spans() if span.name == "question")
     assert span.attributes["input.value"] == "Какой дедлайн?"
     assert span.attributes["output.value"] == body["answer"]
-    assert feedback_calls == [(f"{span.context.span_id:016x}", "api:u1", False, "Wrong deadline")]
+    assert kept.answers[0]["trace_id"] == f"{span.context.trace_id:032x}"
     history = client.get(f"/ask/chats/{body['chat_id']}", headers=AUTH).json()
     assert history["answers"][0]["feedback"] == "dislike"
     assert history["answers"][0]["feedback_comment"] == "Wrong deadline"
@@ -98,9 +96,6 @@ def test_private_model_errors_are_not_logged_or_returned(client, monkeypatch, ca
 
 def test_approval_resume_retains_files_and_followups_remain_private(client, monkeypatch, kept):
     from catix.agent import tracing
-    monkeypatch.setattr(tracing, "_provider", object())
-    feedback_calls = []
-    monkeypatch.setattr(tracing, "score_feedback", lambda *args: feedback_calls.append(args))
     from catix.api.schemas import AskAction, AskApproval
 
     item = ask.attachments.AttachmentInfo(id="a" * 32, filename="event.png", media_type="image/png", size_bytes=100, pages=1)
@@ -112,10 +107,10 @@ def test_approval_resume_retains_files_and_followups_remain_private(client, monk
         assert tracing.is_private()
         seen.append(kwargs["current_attachment_ids"])
         if len(seen) == 1:
-            return ask.Waiting("В файле указана встреча.", [], [], None, "cp-wait",
+            return ask.Waiting("В файле указана встреча.", [], [], "cp-wait",
                                AskApproval(id="cp-wait", actions=[AskAction(name="add_to_ai_calendar", description="Добавить встречу")]),
                                [{"id": "interrupt", "actions": 1}])
-        return "Ответ", [], [], "phoenix-span-followup", "cp-done"
+        return "Ответ", [], [], None, "cp-done"
 
     monkeypatch.setattr(ask, "_run", answer)
     stream = events(client.post("/ask/stream", json={"query": "Добавь встречу с картинки", "attachment_ids": [item.id]}, headers=AUTH))
@@ -131,7 +126,6 @@ def test_approval_resume_retains_files_and_followups_remain_private(client, monk
     assert followup.json()["ask_query_id"]
     feedback = client.post(f"/ask/{followup.json()['ask_query_id']}/feedback?feedback=like", json={"comment": "Useful summary"}, headers=AUTH)
     assert feedback.status_code == 200
-    assert feedback_calls == [("phoenix-span-followup", "api:u1", True, "Useful summary")]
     history = client.get(f"/ask/chats/{chat_id}", headers=AUTH).json()
     assert history["answers"][-1]["feedback"] == "like"
     assert history["answers"][-1]["feedback_comment"] == "Useful summary"

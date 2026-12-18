@@ -1,0 +1,98 @@
+{
+  "uid": "catix-observability",
+  "title": "Catix Observability",
+  "description": "Follow Grafana traffic, Tempo trace ingestion and searches, and Prometheus scrape and storage workload.",
+  "tags": ["catix", "observability"],
+  "schemaVersion": 39,
+  "editable": false,
+  "refresh": "30s",
+  "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "Observability scrape health",
+      "description": "Whether Prometheus could scrape each service. If Prometheus itself is unreachable, Grafana cannot retrieve the status.",
+      "type": "stat",
+      "gridPos": {"x": 0, "y": 0, "w": 24, "h": 4},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"mappings": [{"type": "value", "options": {"0": {"text": "Down", "color": "red", "index": 0}, "1": {"text": "Up", "color": "green", "index": 1}}}]}},
+      "options": {"graphMode": "none", "textMode": "value_and_name", "colorMode": "value"},
+      "targets": [
+        {"refId": "A", "expr": "up{job=~\"grafana|tempo|prometheus\"}", "legendFormat": "{{job}} · {{instance}}", "instant": true, "range": false}
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Grafana HTTP responses",
+      "description": "HTTP responses per second by status code, aggregated over Grafana routes.",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "reqps", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (status_code) (rate(grafana_http_request_duration_seconds_count{job=\"grafana\"}[$__rate_interval]))", "legendFormat": "HTTP {{status_code}}", "interval": "30s", "range": true}
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Grafana p95 HTTP latency",
+      "description": "95th percentile HTTP response duration per Grafana target. A target with no observations has no latency value.",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 4, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "histogram_quantile(0.95, sum by (instance, le) (rate(grafana_http_request_duration_seconds_bucket{job=\"grafana\"}[$__rate_interval]))) >= 0", "legendFormat": "{{instance}}", "interval": "30s", "range": true}
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Tempo span ingestion",
+      "description": "Spans received by the distributor and spans dropped by Tempo, split by reason. Drop series may be absent until the first discard.",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "suffix: spans/s", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum(rate(tempo_distributor_spans_received_total{job=\"tempo\"}[$__rate_interval]))", "legendFormat": "Received", "interval": "30s", "range": true},
+        {"refId": "B", "expr": "sum by (reason) (rate(tempo_discarded_spans_total{job=\"tempo\"}[$__rate_interval]))", "legendFormat": "Discarded · {{reason}}", "interval": "30s", "range": true}
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Tempo frontend query rate",
+      "description": "Query requests handled by Tempo's query frontend. Generate traffic by searching traces in Explore.",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "suffix: queries/s", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "sum by (instance) (rate(tempo_query_frontend_queries_total{job=\"tempo\"}[$__rate_interval]))", "legendFormat": "{{instance}}", "interval": "30s", "range": true}
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Prometheus scrape duration",
+      "description": "Time taken by the slowest target in each scrape job.",
+      "type": "timeseries",
+      "gridPos": {"x": 0, "y": 20, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max by (job) (scrape_duration_seconds)", "legendFormat": "{{job}}", "range": true}
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Prometheus head series",
+      "description": "Time series in each Prometheus instance's active TSDB head block, not the total number of series retained on disk.",
+      "type": "timeseries",
+      "gridPos": {"x": 12, "y": 20, "w": 12, "h": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "prometheus_tsdb_head_series{job=\"prometheus\"}", "legendFormat": "{{instance}}", "range": true}
+      ]
+    }
+  ]
+}

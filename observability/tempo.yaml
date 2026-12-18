@@ -1,0 +1,41 @@
+# Single binary: all state (including the WAL) lives under /var/tempo.
+target: all
+usage_report:
+  reporting_enabled: false
+
+server:
+  http_listen_port: 3200
+  # Leave room for internal query responses carrying a whole trace.
+  grpc_server_max_recv_msg_size: 67108864
+  grpc_server_max_send_msg_size: 67108864
+querier:
+  frontend_worker:
+    grpc_client_config:
+      max_send_msg_size: 67108864
+
+distributor:
+  # Prompts, tool results and completions often exceed the 2 KiB attribute default.
+  max_attribute_bytes: 1048576
+  receivers:
+    otlp:
+      protocols:
+        http:
+          endpoint: 0.0.0.0:4318
+          max_request_body_size: 67108864
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+overrides:
+  defaults:
+    compaction:
+      block_retention: 720h # 30 days
+    global:
+      max_bytes_per_trace: 33554432 # 32 MiB for multi-step agent runs
+    ingestion:
+      burst_size_bytes: 67108864
