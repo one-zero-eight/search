@@ -89,8 +89,10 @@ groups:
               datasource: {type: loki, uid: loki}
               queryType: instant
               expr: >-
-                sum(count_over_time({source=~"docker|local", service=~"mcp|.+-mcp-[0-9]+"}
-                |= "upstream_http_failure backend=" [5m])) or vector(0)
+                sum by (upstream, failure) (count_over_time({source=~"docker|local", service=~"mcp|.+-mcp-[0-9]+"}
+                |= "upstream_http_failure backend="
+                | regexp `upstream_http_failure backend=(?P<upstream>[a-z][a-z0-9_-]*) (?P<failure>exception=[A-Za-z][A-Za-z0-9_]*|status=5[0-9]{2})\b`
+                | upstream != "" | failure != "" [5m]))
           - refId: B
             datasourceUid: __expr__
             model:
@@ -104,8 +106,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: Catix MCP could not reach an upstream HTTP API or received a 5xx
-          description: Check MCP logs for upstream_http_failure in the last 5 minutes. The event includes the backend, exception type or HTTP status, and trace ID when available.
+          summary: 'Catix MCP → {{ $labels.upstream }}: {{ $labels.failure | reReplaceAll "^status=" "HTTP " | reReplaceAll "^exception=" "" }}'
+          description: '{{ printf "%.0f" $values.A.Value }} failed requests in 5 minutes. In Loki, search MCP logs for `upstream_http_failure backend={{ $labels.upstream }} {{ $labels.failure }}` to find the trace IDs.'
 
       - uid: catix-model-http-unhealthy
         title: Model HTTP health check failing
