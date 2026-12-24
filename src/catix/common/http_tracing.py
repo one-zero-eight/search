@@ -1,5 +1,6 @@
 """Client tracing with bounded backend names; no request data or context propagation."""
 
+import logging
 from contextlib import contextmanager
 
 import httpx
@@ -7,6 +8,7 @@ from opentelemetry.trace import Span, SpanKind, StatusCode
 
 from catix.agent import tracing
 
+log = logging.getLogger("catix.http")
 _METHODS = frozenset({"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"})
 
 
@@ -36,17 +38,32 @@ class Client(httpx.Client):
         super().__init__(**kwargs)
         self._backend = backend
 
+    @contextmanager
+    def _operation(self, method: str):
+        with request_span(self._backend, method) as span:
+            try:
+                yield span
+            except httpx.RequestError as error:
+                # The exception text and traceback can include the request URL or upstream data.
+                log.error("upstream_http_failure backend=%s exception=%s", self._backend, type(error).__name__)
+                raise
+
+    def _response_status(self, span: Span | None, response: httpx.Response) -> None:
+        status(span, response, refuse_redirects=True)
+        if response.is_server_error:
+            log.error("upstream_http_failure backend=%s status=%d", self._backend, response.status_code)
+
     def send(self, request: httpx.Request, *, stream: bool = False, **kwargs) -> httpx.Response:
         if stream:  # Covered by the streaming context manager below.
             return super().send(request, stream=True, **kwargs)
-        with request_span(self._backend, request.method) as span:
+        with self._operation(request.method) as span:
             response = super().send(request, **kwargs)
-            status(span, response, refuse_redirects=True)
+            self._response_status(span, response)
             return response
 
     @contextmanager
     def stream(self, method: str, url: httpx.URL | str, **kwargs):
-        with request_span(self._backend, method) as span:
+        with self._operation(method) as span:
             with super().stream(method, url, **kwargs) as response:
-                status(span, response, refuse_redirects=True)
+                self._response_status(span, response)
                 yield response

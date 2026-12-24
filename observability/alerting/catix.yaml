@@ -77,6 +77,36 @@ groups:
           __dashboardUid__: catix-api
           __panelId__: "4"
 
+      - uid: catix-mcp-upstream-http-failure
+        title: Catix MCP upstream HTTP failure
+        condition: B
+        data:
+          - refId: A
+            datasourceUid: loki
+            relativeTimeRange: {from: 300, to: 0}
+            model:
+              refId: A
+              datasource: {type: loki, uid: loki}
+              queryType: instant
+              expr: >-
+                sum(count_over_time({source=~"docker|local", service=~"mcp|.+-mcp-[0-9]+"}
+                |= "upstream_http_failure backend=" [5m])) or vector(0)
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              refId: B
+              datasource: {type: __expr__, uid: __expr__}
+              type: math
+              expression: '$A > 0'
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels:
+          severity: warning
+        annotations:
+          summary: Catix MCP could not reach an upstream HTTP API or received a 5xx
+          description: Check MCP logs for upstream_http_failure in the last 5 minutes. The event includes the backend, exception type or HTTP status, and trace ID when available.
+
       - uid: catix-model-http-unhealthy
         title: Model HTTP health check failing
         condition: B

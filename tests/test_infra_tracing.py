@@ -1,5 +1,7 @@
 """Backend failures remain useful in traces without exporting user or service data."""
 
+import logging
+
 import httpx
 import pytest
 import redis
@@ -10,7 +12,7 @@ from opentelemetry.trace import SpanKind, StatusCode
 
 from catix.agent import tracing
 from catix.common import cache
-from catix.innohassle import actions, client as backend
+from catix.innohassle import actions, client as backend, sport
 
 
 @pytest.fixture
@@ -46,7 +48,39 @@ def test_domain_http_error_exports_status_not_credentials_or_payload(traces, mon
         assert secret not in child.to_json()
 
 
-def test_streamed_domain_timeout_is_part_of_the_same_http_span(traces, monkeypatch):
+@pytest.mark.parametrize("outcome", ["timeout", 503, 403, 200])
+def test_sport_logs_dependency_failures_without_request_details(monkeypatch, caplog, outcome):
+    """Regression for the reported ERROR on GET sport with no corresponding error log."""
+    def reply(request: httpx.Request) -> httpx.Response:
+        if outcome == "timeout":
+            raise httpx.ReadTimeout("private-timeout-diagnostic", request=request)
+        return httpx.Response(outcome, json={"detail": "private-response-body"})
+
+    with backend._http_client("https://sport.test/", backend="sport", transport=httpx.MockTransport(reply)) as client:
+        monkeypatch.setattr(sport, "_client", client)
+        if outcome == "timeout":
+            with pytest.raises(httpx.ReadTimeout):
+                sport.me("private-sport-token")
+        elif outcome == 200:
+            sport.me("private-sport-token")
+        else:
+            with pytest.raises(backend.ServiceError) as exc:
+                sport.me("private-sport-token")
+            assert exc.value.status == outcome
+
+    errors = [r for r in caplog.records if r.name == "catix.http" and r.levelno >= logging.ERROR]
+    if outcome in (403, 200):
+        assert not errors
+    else:
+        error, = errors
+        assert "upstream_http_failure backend=sport" in error.getMessage()
+        assert ("exception=ReadTimeout" if outcome == "timeout" else "status=503") in error.getMessage()
+        assert error.exc_info is None
+        for private in ("private-timeout-diagnostic", "private-response-body", "private-sport-token", "/users/me"):
+            assert private not in error.getMessage()
+
+
+def test_streamed_domain_timeout_is_part_of_the_same_http_span(traces, monkeypatch, caplog):
     tracer, exporter = traces
 
     class InterruptedBody(httpx.SyncByteStream):
@@ -66,6 +100,10 @@ def test_streamed_domain_timeout_is_part_of_the_same_http_span(traces, monkeypat
     assert child.status.status_code is StatusCode.ERROR
     assert child.attributes["http.response.status_code"] == 200
     assert "private-stream-diagnostics" not in child.to_json()
+    errors = [r for r in caplog.records if r.name == "catix.http" and r.levelno >= logging.ERROR]
+    error, = errors
+    assert "exception=ReadTimeout" in error.getMessage()
+    assert "private-stream-diagnostics" not in error.getMessage()
 
 
 def test_redis_connect_failure_is_traced_only_inside_a_request(traces, monkeypatch):
