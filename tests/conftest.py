@@ -169,11 +169,11 @@ def shared_cache(monkeypatch):
 
 
 @pytest.fixture
-def mcp_http_protocol(monkeypatch):
-    """Opt-in HTTP protocol harness and shared approval store, never runtime fallback."""
-    from tests.mcp_helpers import install_http_adapter
+def mcp_local_protocol(monkeypatch):
+    """Isolate in-process MCP catalogues for graph tests."""
+    from tests.mcp_helpers import isolate_mcp_catalogues
 
-    return install_http_adapter(monkeypatch)
+    return isolate_mcp_catalogues(monkeypatch)
 
 
 def pytest_configure(config):

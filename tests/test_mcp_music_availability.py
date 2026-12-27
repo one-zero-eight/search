@@ -112,7 +112,7 @@ def test_booking_rechecks_fresh_occupancy_instead_of_cached_free_time(music_api,
     assert any(r.url.path.endswith("/daily_bookings") for r in music_api["requests"])
 
 
-def test_host_calls_availability_as_authenticated_read_without_approval(music_api, monkeypatch, mcp_http_protocol):
+def test_host_calls_availability_as_authenticated_read_without_approval(music_api, monkeypatch, mcp_local_protocol):
     import json
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
     from pydantic import SecretStr

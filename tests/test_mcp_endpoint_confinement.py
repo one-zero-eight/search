@@ -137,7 +137,7 @@ def test_direct_room_operations_reject_unsafe_ids_without_request(upstream, iden
 @pytest.mark.parametrize("identifier,name", [
     ("../../../music-room/v0/bookings/42", "account_cancel_booking"),
     ("%252e%252e%252f42", "rooms_book_room"), ("a?other", "account_cancel_booking")])
-def test_invalid_identifier_is_refused_before_upstream(monkeypatch, upstream, signed_user, mcp_http_protocol, name, identifier):
+def test_invalid_identifier_is_refused_before_upstream(monkeypatch, upstream, signed_user, mcp_local_protocol, name, identifier):
     from langchain_core.messages import ToolMessage
     from langgraph.types import Command
     from pydantic import SecretStr
@@ -235,7 +235,7 @@ def test_authenticated_http_rejects_encoded_and_literal_path_syntax(monkeypatch,
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_graph_preserves_opaque_id_and_requires_consent(monkeypatch, signed_user, upstream, decision, mcp_http_protocol):
+def test_graph_preserves_opaque_id_and_requires_consent(monkeypatch, signed_user, upstream, decision, mcp_local_protocol):
     from langgraph.types import Command
     from pydantic import SecretStr
     from catix.agent.tools import AgentContext

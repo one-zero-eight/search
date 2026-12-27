@@ -41,8 +41,8 @@ def _call(name: str, args: dict, call_id: str) -> AIMessage:
 
 
 @pytest.fixture
-def native_mcp(monkeypatch, mcp_http_protocol):
-    """Real MCP HTTP with synthetic identity; no accounts, proof store or network."""
+def native_mcp(monkeypatch, mcp_local_protocol):
+    """Real in-process MCP with synthetic identity; no accounts or network."""
     from catix.innohassle import token
 
     monkeypatch.setattr(token, "claims", lambda value: {"uid": "u1"} if value == "user-token" else None)

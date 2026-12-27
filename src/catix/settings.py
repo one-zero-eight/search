@@ -71,8 +71,6 @@ class Settings(BaseSettings):
     # Optional complete API roots replacing /events/v1 and /clubs/v0, not the gateway or Accounts/JWKS.
     innohassle_events_api: HttpUrl | None = None
     innohassle_clubs_api: HttpUrl | None = None
-    # Independently running MCP HTTP server; Docker uses the private http://mcp:8010/mcp endpoint.
-    innohassle_mcp_url: HttpUrl = HttpUrl("http://127.0.0.1:8010/mcp")
     # InNoHassle Sport (sport.innopolis.university): shared API tools read the asker's sport and check them in to a
     # training with their own Sport token, which only the site has (api/auth.py verify_asker, innohassle/mcp_sport.py).
     sport_api: HttpUrl = HttpUrl("https://sport.innopolis.university/api/v3")
@@ -245,16 +243,6 @@ class Settings(BaseSettings):
         parsed = urlsplit(raw)
         if parsed.username is not None or parsed.password is not None or "?" in raw or "#" in raw:
             raise ValueError("Service API URLs must not contain credentials, query or fragment.")
-        return value
-
-    @field_validator("innohassle_mcp_url", mode="before")
-    @classmethod
-    def _mcp_url_without_context(cls, value):
-        # HttpUrl normalizes empty userinfo away; reject it before conversion.
-        raw = str(value)
-        parsed = urlsplit(raw)
-        if parsed.username is not None or parsed.password is not None or "?" in raw or "#" in raw:
-            raise ValueError("MCP URLs must not contain credentials, query or fragment.")
         return value
 
     @field_validator("deepseek_api_key", "deepseek_proxy", "mcp_oauth_secret", "innohassle_service_token")

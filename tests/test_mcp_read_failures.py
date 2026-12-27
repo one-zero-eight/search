@@ -5,14 +5,12 @@ import logging
 
 import httpx
 import pytest
-from fastmcp.utilities.asgi_transport import StreamingASGITransport, run_asgi_lifespan
 
 from catix.innohassle import actions, mcp_client, mcp_declarations, mcp_server, sport
-from catix.settings import settings
 from tests.mcp_native_helpers import connection
 
 
-def test_sport_timeout_keeps_safe_code_across_http_mcp(monkeypatch, caplog):
+def test_sport_timeout_keeps_safe_code_across_local_mcp(monkeypatch, caplog):
     requests = []
 
     def respond(request):
@@ -22,18 +20,11 @@ def test_sport_timeout_keeps_safe_code_across_http_mcp(monkeypatch, caplog):
     monkeypatch.setattr(sport, '_client', httpx.Client(
         base_url='https://sport.test/api/v3/', transport=httpx.MockTransport(respond)))
     monkeypatch.setattr(mcp_server.token_verifier, 'claims', lambda token: {'uid': 'synthetic-owner'})
-    monkeypatch.setattr(settings, 'innohassle_mcp_url', 'http://127.0.0.1/mcp')
     ticks = iter((10.0, 10.125))
     monkeypatch.setattr(mcp_declarations, 'perf_counter', lambda: next(ticks))
     caplog.set_level(logging.WARNING, logger='catix.mcp.server')
-    original = mcp_client._http_client
-
     async def run():
-        root = await mcp_server.build_server()
-        app = root.http_app(stateless_http=True)
-        monkeypatch.setattr(mcp_client, '_http_client',
-                            lambda **kw: original(transport=StreamingASGITransport(app), **kw))
-        async with run_asgi_lifespan(app):
+        async with mcp_client.catalogue():
             return await mcp_client.request('call_tool', {
                 'name': 'sport_get_sport_trainings',
                 'arguments': {'date_from': '2026-11-09', 'date_to': '2026-11-09'},

@@ -20,7 +20,7 @@ MUTATIONS = [('events_create_draft', CREATE),
 @pytest.mark.parametrize('name,arguments', MUTATIONS)
 @pytest.mark.parametrize('decision', ['approve', 'reject'])
 def test_draft_host_consent_then_real_protocol_readback(
-    signed, upstream, mcp_http_protocol, monkeypatch, name, arguments, decision,
+    signed, upstream, mcp_local_protocol, monkeypatch, name, arguments, decision,
 ):
     _, requests = upstream
     monkeypatch.setattr(core.store, 'visible_chats', lambda *a: [])
@@ -57,7 +57,7 @@ def test_draft_host_consent_then_real_protocol_readback(
 
 
 @pytest.mark.parametrize('name,arguments', MUTATIONS)
-def test_permissions_are_checked_after_approval(signed, upstream, mcp_http_protocol, monkeypatch, name, arguments):
+def test_permissions_are_checked_after_approval(signed, upstream, mcp_local_protocol, monkeypatch, name, arguments):
     state, requests = upstream
     monkeypatch.setattr(core.store, 'visible_chats', lambda *a: [])
     monkeypatch.setattr(core, 'tool_call_token', lambda: None)

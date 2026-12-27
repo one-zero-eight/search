@@ -70,7 +70,7 @@ def action_script(target, arguments):
 @pytest.mark.parametrize("target,arguments", MUTATIONS)
 @pytest.mark.parametrize("decision", ["approve", "reject"])
 def test_when2meet_real_protocol_waits_for_consent_and_reads_back(
-    upstream, mcp_http_protocol, target, arguments, decision,
+    upstream, mcp_local_protocol, target, arguments, decision,
 ):
     state, requests = upstream
     agent = core.build_agent(ScriptedModel(responses=action_script(target, arguments)), guardrail=False)
@@ -99,7 +99,7 @@ def test_when2meet_real_protocol_waits_for_consent_and_reads_back(
         assert core._action_receipts(out["messages"])[0]["outcome"] == "confirmed"
 
 
-def test_when2meet_archive_after_approval_prevents_write(upstream, mcp_http_protocol):
+def test_when2meet_archive_after_approval_prevents_write(upstream, mcp_local_protocol):
     state, requests = upstream
     target, arguments = MUTATIONS[1]
     agent = core.build_agent(ScriptedModel(responses=action_script(target, arguments)), guardrail=False)

@@ -41,7 +41,7 @@ def public_read(monkeypatch):
 
 
 
-def test_empty_calendar_read_in_full_graph(mcp_http_protocol, monkeypatch):
+def test_empty_calendar_read_in_full_graph(mcp_local_protocol, monkeypatch):
     from catix.innohassle import client
 
     day, group = "2026-11-08", "B26-CSE-01"
@@ -163,7 +163,7 @@ def test_a_ref_is_honoured_only_when_this_turns_retrieval_results_gave_it():
     assert core.final_answer(api, registry).sources == []
 
 
-def test_native_map_read_through_http(mcp_http_protocol, monkeypatch):
+def test_native_map_read_through_local_mcp(mcp_local_protocol, monkeypatch):
     from catix.innohassle import client
 
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])

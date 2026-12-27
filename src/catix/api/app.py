@@ -28,11 +28,12 @@ from fastapi.responses import RedirectResponse
 from fastapi.routing import APIRoute
 from prometheus_client import start_http_server
 from starlette.middleware.cors import CORSMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from catix.agent import tracing
 from catix.api import admin, ask, attachments, mcp_oauth, metrics, moodle, parsers, search, sources, users
 from catix.common import logs
-from catix.innohassle import mcp_server
+from catix.innohassle import mcp_client, mcp_server
 from catix.settings import settings
 
 log = logging.getLogger("catix.api")
@@ -59,8 +60,25 @@ logging.getLogger("uvicorn.access").addFilter(_calendar_export_log_filter)
 
 @contextlib.asynccontextmanager
 async def lifespan(_app: FastAPI):
-    async with ask.memory(), public_mcp.lifespan(_app):  # the agent with its memory of the chats in Postgres; the public MCP server
-        yield
+    async with mcp_client.catalogue() as private_mcp, ask.memory(), public_mcp.lifespan(_app):
+        try:
+            yield {"private_mcp": private_mcp}
+        finally:
+            await ask.stop_background()
+
+
+class _PrivateMCPContext:
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # ASGI runs lifespan and HTTP requests in separate tasks. State carries
+        # the runtime across that boundary; context carries it into agent tasks.
+        if scope["type"] == "http" and (runtime := scope.get("state", {}).get("private_mcp")) is not None:
+            with mcp_client.use_catalogue(runtime):
+                await self.app(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
 
 
 def unique_operation_id(route: APIRoute) -> str:
@@ -108,6 +126,7 @@ async def protect_calendar_export_access_log(request: Request, call_next):
     return await call_next(request)
 
 
+app.add_middleware(_PrivateMCPContext)
 app.add_middleware(tracing.HTTPServerMiddleware, propagate=False)
 if settings.api_metrics_host:
     app.add_middleware(metrics.HTTPMetrics)

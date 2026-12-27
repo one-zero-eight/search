@@ -25,7 +25,7 @@ dc exec docs catix-docs status           # документы, куски, ве�
 
 ## Логи
 ```bash
-dc logs -f --tail=200 api       # или userbot, maxuserbot, worker, docs, mcp, tempo, grafana, db
+dc logs -f --tail=200 api       # или userbot, maxuserbot, worker, docs, tempo, grafana, db
 dc logs --since 1h worker | grep -i error
 ```
 
@@ -80,7 +80,7 @@ Alloy читает новые строки из `data/logs/`, куда пише�
 ```bash
 ssh -N -L 3000:localhost:3000 inh-compute     # затем http://localhost:3000 → Explore → Tempo
 ```
-В Explore ищите по ID трейса или `{ resource.service.name = "catix-api" }`. В одном трейсе запроса видны ветки `catix-api`, `catix-mcp` и, при живом поиске, `catix-tguserbot`. Трейсы хранятся 30 дней в томе Tempo, отдельно от PostgreSQL. Оценки ответов остаются в БД приложения. Логи: `dc logs -f tempo grafana`. При старте приложения: `OTLP tracing on`.
+В Explore ищите по ID трейса или `{ resource.service.name = "catix-api" }`. Внутренние MCP-вызовы входят в трейс `catix-api`; при живом поиске может быть также ветка `catix-tguserbot`. Трейсы хранятся 30 дней в томе Tempo, отдельно от PostgreSQL. Оценки ответов остаются в БД приложения. Логи: `dc logs -f tempo grafana`. При старте приложения: `OTLP tracing on`.
 
 Для списка вопросов в **Explore → Tempo → TraceQL** используйте `{ span:name = "question" }`. Для входа и выхода в результатах выберите **Search Options → Table Format → Spans** и выполните:
 
@@ -88,7 +88,7 @@ ssh -N -L 3000:localhost:3000 inh-compute     # затем http://localhost:3000
 { span:name = "question" } | select(span.input.value, span.output.value)
 ```
 
-Для MCP используйте `{ span.openinference.span.kind = "TOOL" && (span.catix.trace.kind = "mcp" || resource.service.name = "catix-mcp") } | select(span.input.value, span.output.value)`. Payload доступен в атрибутах спана. Оценка пользователя появляется позже и не изменяет ранее отправленный спан; для таблицы с оценкой нужен отдельный источник PostgreSQL и связь по `api_answers.trace_id`.
+Для MCP используйте `{ span.openinference.span.kind = "TOOL" && (span.catix.trace.kind = "mcp" || resource.service.name = "catix-mcp") } | select(span.input.value, span.output.value)`. Условие по старому имени сервиса сохраняет поиск исторических трейсов. Payload доступен в атрибутах спана. Оценка пользователя появляется позже и не изменяет ранее отправленный спан; для таблицы с оценкой нужен отдельный источник PostgreSQL и связь по `api_answers.trace_id`.
 
 ## Prometheus (метрики)
 

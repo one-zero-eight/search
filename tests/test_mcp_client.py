@@ -1,4 +1,4 @@
-"""Catix uses the MCP protocol, not the old local catalogue, and never gives credentials to the model."""
+"""Catix uses in-process MCP sessions without giving credentials to the model."""
 
 import asyncio
 from contextlib import asynccontextmanager
@@ -60,10 +60,96 @@ def test_async_client_handles_simultaneous_users_without_shared_credentials(mcp_
     assert sorted(mcp_connection[0]) == ["user-a", "user-b"]
 
 
-def test_http_mutation_validation_is_definite_refusal_before_upstream(monkeypatch, caplog):
-    from fastmcp.utilities.asgi_transport import StreamingASGITransport, run_asgi_lifespan
+def test_nested_catalogues_restore_the_outer_catalogue(monkeypatch):
+    from catix.innohassle import mcp_client
+
+    builds = []
+    original = mcp_client.mcp_server.build_server
+
+    async def build():
+        server = await original()
+        builds.append(server)
+        return server
+
+    monkeypatch.setattr(mcp_client.mcp_server, "build_server", build)
+
+    async def run():
+        async with mcp_client.catalogue():
+            assert (await mcp_client.request("search_tools", {"query": "maps"}))["services"]["maps"]["registered"]
+            async with mcp_client.catalogue():
+                assert (await mcp_client.request("search_tools", {"query": "maps"}))["services"]["maps"]["registered"]
+            assert (await mcp_client.request("search_tools", {"query": "maps"}))["services"]["maps"]["registered"]
+        assert len(builds) == 2
+
+    asyncio.run(run())
+
+
+def test_api_lifespan_reuses_catalogue_and_stops_detached_answer_before_closing(monkeypatch):
+    """Regression from private MCP review: detached answers must not outlive their runtime."""
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from catix.api import app as api, ask
+    from catix.innohassle import mcp_client
+
+    events = []
+    original = mcp_client.mcp_server.build_server
+
+    async def build():
+        events.append("build")
+        return await original()
+
+    @asynccontextmanager
+    async def memory():
+        try:
+            yield
+        finally:
+            events.append("memory closed")
+
+    @asynccontextmanager
+    async def public_lifespan(app):
+        yield
+
+    monkeypatch.setattr(mcp_client.mcp_server, "build_server", build)
+    monkeypatch.setattr(ask, "memory", memory)
+    monkeypatch.setattr(api, "public_mcp", SimpleNamespace(lifespan=public_lifespan))
+    app = FastAPI(lifespan=api.lifespan)
+    app.add_middleware(api._PrivateMCPContext)
+
+    @app.get("/search")
+    async def search():
+        result = await mcp_client.request("search_tools", {"query": "maps"})
+        return {"registered": result["services"]["maps"]["registered"]}
+
+    @app.post("/detached")
+    async def detached():
+        started = asyncio.Event()
+
+        async def answer():
+            try:
+                started.set()
+                await asyncio.Event().wait()
+            finally:
+                result = await mcp_client.request("search_tools", {"query": "maps"})
+                if result["services"]["maps"]["registered"]:
+                    events.append("answer stopped")
+
+        task = asyncio.create_task(answer())
+        ask.background.add(task)
+        task.add_done_callback(ask.background.discard)
+        await started.wait()
+        return {}
+
+    with TestClient(app) as client:
+        assert client.get("/search").json() == {"registered": True}
+        assert client.get("/search").json() == {"registered": True}
+        assert client.post("/detached").status_code == 200
+        assert events == ["build"]
+    assert events == ["build", "answer stopped", "memory closed"]
+
+
+def test_mutation_validation_is_definite_refusal_before_upstream(monkeypatch, caplog):
     from catix.innohassle import client as api, mcp_client, mcp_server
-    from catix.settings import settings
 
     reads, writes = [], []
     monkeypatch.setattr(mcp_server.token_verifier, 'claims',
@@ -71,17 +157,11 @@ def test_http_mutation_validation_is_definite_refusal_before_upstream(monkeypatc
     monkeypatch.setattr(api, 'can_book_room', lambda *a: reads.append(a) or (True, None))
     monkeypatch.setattr(api, 'room_bookings', lambda *a, **kw: reads.append((a, kw)) or [])
     monkeypatch.setattr(api, 'book_room', lambda *a: writes.append(a) or {'outlook_booking_id': 'booking'})
-    monkeypatch.setattr(settings, 'innohassle_mcp_url', 'http://127.0.0.1/mcp')
-    original = mcp_client._http_client
     valid = {'room_id': 'r', 'day': '2099-01-01', 'time_from': '10:30',
              'time_to': '11:30', 'title': 'Study'}
 
     async def run():
-        root = await mcp_server.build_server()
-        app = root.http_app(stateless_http=True)
-        monkeypatch.setattr(mcp_client, '_http_client',
-                            lambda **kw: original(transport=StreamingASGITransport(app), **kw))
-        async with run_asgi_lifespan(app):
+        async with mcp_client.catalogue():
             result = await mcp_client.request('call_tool', {'name': 'rooms_book_room', 'arguments': {
                 **valid, 'time_to': '10:00', 'title': 'private-input-secret'}}, 'ih')
             assert result['done'] is False and result['code'] == 'invalid_arguments'
@@ -163,24 +243,3 @@ def test_malformed_or_oversized_mutation_result_is_unknown_without_retry(monkeyp
     assert len(called) == 1
 
 
-@pytest.mark.parametrize("location", ["/collect-credentials", "https://outside.test/collect-credentials"])
-def test_mcp_sdk_cannot_follow_redirects_with_delegated_credentials(monkeypatch, location):
-    import httpx2
-    from catix.innohassle import mcp_client
-    from catix.settings import settings
-
-    asked = []
-    original = mcp_client._http_client
-
-    def respond(request):
-        asked.append(str(request.url))
-        return httpx2.Response(307, headers={"Location": location})
-
-    def factory(**kwargs):
-        return original(transport=httpx2.MockTransport(respond), **kwargs)
-
-    monkeypatch.setattr(mcp_client, "_http_client", factory)
-    monkeypatch.setattr(settings, "innohassle_mcp_url", "https://adapter.test/mcp")
-    out = mcp_client.request_sync("search_tools", {"query": "printer"}, "private-user-token")
-    assert "error" in out and "private-user-token" not in str(out)
-    assert asked and set(asked) == {"https://adapter.test/mcp"}

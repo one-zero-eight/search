@@ -359,6 +359,18 @@ streams: dict[str, list[_Events]] = {}
 
 # Answer streams whose client went away: asyncio keeps only weak references to tasks.
 background: set[asyncio.Task] = set()
+
+
+async def stop_background() -> None:
+    """Stop detached answers before taking away their agent and MCP runtime."""
+    loop = asyncio.get_running_loop()
+    tasks = [task for task in background if task.get_loop() is loop]
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 # InNoHassle id -> [lock, how many questions use it]: one client's questions are answered one at a time, in the order they
 # came (an asyncio.Lock wakes its waiters first come first served), whatever chat they are in. Without it two questions of
 # a chat would run at once on one thread of the agent. The lock is taken before the queue for the model (agent/questions.py),

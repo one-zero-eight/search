@@ -1,4 +1,4 @@
-"""Public campus domain tools over the production MCP HTTP connection."""
+"""Public campus domain tools over the in-process MCP connection."""
 
 import asyncio
 import json
@@ -15,7 +15,7 @@ from catix.innohassle import mcp_campus as campus_tools
 from catix.innohassle import client as backend, mcp_client, mcp_server
 from tests.mcp_native_helpers import input_schema
 from catix.settings import settings
-from tests.mcp_helpers import install_http_adapter
+from tests.mcp_helpers import isolate_mcp_catalogues
 
 
 PUBLIC = {
@@ -32,7 +32,7 @@ EMPTY_ICS = 'BEGIN:VCALENDAR\r\nVERSION:2.0\r\nEND:VCALENDAR\r\n'
 @pytest.fixture
 def http_boundary(monkeypatch):
     monkeypatch.setattr(mcp_server.token_verifier, 'claims', lambda token: {'uid': 'owner-' + token})
-    install_http_adapter(monkeypatch)
+    isolate_mcp_catalogues(monkeypatch)
 
 
 @pytest.fixture

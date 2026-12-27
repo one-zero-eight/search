@@ -1,6 +1,5 @@
 """Typed MCP server with native registration, validation and dependencies."""
 
-import argparse
 import asyncio
 import json
 import logging
@@ -25,12 +24,10 @@ from openinference.instrumentation import TraceConfig
 from opentelemetry.trace import Span, StatusCode
 from pydantic import ValidationError as ModelValidationError
 from starlette.middleware import Middleware as ASGIMiddleware
-from starlette.requests import Request
-from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from catix.agent import tracing
-from catix.common import cache, logs
+from catix.common import cache
 from catix.innohassle import token as token_verifier
 from catix.innohassle.mcp_declarations import _redact, invalid_arguments
 from catix.settings import settings
@@ -50,12 +47,6 @@ class _MCPTraceBoundary:
         # when only Catix (not the process-wide provider) exports traces.
         with suppress_fastmcp_telemetry():
             await self.app(scope, receive, send)
-
-
-_ADAPTER_HTTP_MIDDLEWARE = (
-    ASGIMiddleware(tracing.HTTPServerMiddleware, propagate=True),
-    ASGIMiddleware(_MCPTraceBoundary),
-)
 
 
 @dataclass(frozen=True)
@@ -162,7 +153,7 @@ class _RequestBoundary(Middleware):
             token = None if self.public else request.headers.get("x-innohassle-token")
             sport_token = request.headers.get("x-sport-token")
         secrets = (token, sport_token)
-        attributes = {"openinference.span.kind": "TOOL"}
+        attributes = {"openinference.span.kind": "TOOL", "catix.trace.kind": "mcp"}
         dispatches_again = not self.public and name == "call_tool"
         if not self.public:
             if name in {"search_tools", "service_status"}:
@@ -194,7 +185,7 @@ class _RequestBoundary(Middleware):
             email = claims["email"] if isinstance(claims.get("email"), str) else None
             secrets = (access.token, sport_token)
             token = sport_token = None
-            attributes.update({"session.id": f"mcp-{uid}", "user.id": uid, "catix.trace.kind": "mcp"})
+            attributes.update({"session.id": f"mcp-{uid}", "user.id": uid})
         elif token:
             try:
                 claims = await asyncio.to_thread(token_verifier.claims, token)
@@ -293,15 +284,11 @@ def _build(*, public: bool, auth: AuthProvider | None = None) -> FastMCP:
             always_visible=["service_status"], search_result_serializer=_compact_search_results,
         ))
 
-        @root.custom_route("/health", methods=["GET"])
-        async def health(request: Request) -> JSONResponse:
-            return JSONResponse({"status": "ok"})
-
     return root
 
 
 async def build_server() -> FastMCP:
-    """The internal server of the Catix agent: the BM25 catalogue of InNoHassle tools, a token per request header."""
+    """The internal BM25 catalogue of InNoHassle tools used by the Catix agent."""
     return _build(public=False)
 
 
@@ -321,28 +308,5 @@ def public_app() -> StarletteWithLifespan:
 
 @asynccontextmanager
 async def adapter():
-    """Construct one server for an HTTP-server lifetime or isolated test."""
+    """Construct an isolated internal catalogue."""
     yield await build_server()
-
-
-def main():
-    """Run a private internal HTTP adapter, not a public MCP OAuth service."""
-    parser = argparse.ArgumentParser(description=main.__doc__)
-    parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: loopback only)")
-    parser.add_argument("--port", type=int, default=8010)
-    options = parser.parse_args()
-    logs.setup()
-
-    async def serve():
-        async with adapter() as root:
-            await root.run_async(
-                transport="http", host=options.host, port=options.port,
-                path="/mcp", stateless_http=True, show_banner=False, uvicorn_config={"log_config": None},
-                middleware=list(_ADAPTER_HTTP_MIDDLEWARE),
-            )
-
-    asyncio.run(serve())
-
-
-if __name__ == "__main__":
-    main()

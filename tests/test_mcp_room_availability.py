@@ -173,7 +173,7 @@ def test_lost_write_response_remains_unknown_and_is_never_repeated(room_api):
 
 
 @pytest.mark.parametrize("change", ["occupied", "none", "reject"])
-def test_host_approval_rechecks_and_never_bypasses_availability(room_api, monkeypatch, mcp_http_protocol, change):
+def test_host_approval_rechecks_and_never_bypasses_availability(room_api, monkeypatch, mcp_local_protocol, change):
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
     from langgraph.types import Command
     from pydantic import SecretStr

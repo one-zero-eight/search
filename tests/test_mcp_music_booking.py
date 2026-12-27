@@ -169,7 +169,7 @@ def test_post_failures_keep_unknown_outcome_and_do_not_retry(music_api, updates)
     ({}, True, 1),
 ])
 def test_host_decoder_preserves_definite_preexecution_refusal_vs_unknown_post(
-    music_api, mcp_http_protocol, caplog, updates, expected, write_count,
+    music_api, mcp_local_protocol, caplog, updates, expected, write_count,
 ):
     from catix.innohassle import mcp_client
 

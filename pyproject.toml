@@ -45,9 +45,7 @@ dependencies = [
 ]
 
 [project.scripts]
-catix = "catix.cli:main"
 catix-api = "catix.api.app:main"
-catix-mcp = "catix.innohassle.mcp_server:main"
 catix-tgbot ="catix.tgbot.bot:main"
 catix-tguserbot = "catix.tguserbot.userbot:main"
 catix-maxuserbot = "catix.maxuserbot.userbot:main"

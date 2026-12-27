@@ -26,7 +26,7 @@ def tool_call(name, args, ident):
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_missing_title_reaches_the_approval_form_without_a_write(mcp_http_protocol, monkeypatch, asynchronous):
+def test_missing_title_reaches_the_approval_form_without_a_write(mcp_local_protocol, monkeypatch, asynchronous):
     calls, writes = [], []
     async_request = mcp_client.request
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
@@ -62,7 +62,7 @@ def test_missing_title_reaches_the_approval_form_without_a_write(mcp_http_protoc
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_the_title_filled_on_the_form_is_booked_after_consent(mcp_http_protocol, monkeypatch, decision):
+def test_the_title_filled_on_the_form_is_booked_after_consent(mcp_local_protocol, monkeypatch, decision):
     requests, writes = [], []
     original = mcp_client.request
     monkeypatch.setattr(token, "claims", lambda value: {"uid": "test-user"} if value == "synthetic-user" else None)
@@ -107,7 +107,7 @@ def test_the_title_filled_on_the_form_is_booked_after_consent(mcp_http_protocol,
         assert (start.hour, end.hour) == (10, 12)
 
 
-def test_a_booking_with_nothing_given_opens_the_full_form(mcp_http_protocol, monkeypatch):
+def test_a_booking_with_nothing_given_opens_the_full_form(mcp_local_protocol, monkeypatch):
     writes = []
     monkeypatch.setattr(token, "claims", lambda value: {"uid": "test-user"} if value == "synthetic-user" else None)
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])

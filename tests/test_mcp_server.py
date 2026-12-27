@@ -3,7 +3,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from fastmcp import Client, FastMCP
+from fastmcp import Client
 
 from catix.innohassle import actions, mcp_server, token
 from tests.mcp_native_helpers import registered_tools
@@ -136,15 +136,3 @@ def test_errors_useful_but_do_not_leak_diagnostics(policy, monkeypatch, caplog, 
     assert 'upstream-secret' not in caplog.text
 
 
-def test_main_serves_loopback_http_by_default(policy, monkeypatch):
-    import sys
-    options = []
-    async def serve(self, **kwargs):
-        options.append(kwargs)
-        async with Client(self) as client:
-            assert (await client.call_tool('service_status', {})).data['maps']['registered']
-    monkeypatch.setattr(FastMCP, 'run_async', serve)
-    monkeypatch.setattr(sys, 'argv', ['catix-mcp'])
-    mcp_server.main()
-    assert len(options) == 1
-    assert (options[0]['transport'], options[0]['host'], options[0]['path']) == ('http', '127.0.0.1', '/mcp')

@@ -127,7 +127,7 @@ def test_invalid_outer_shape_and_unknown_targets_never_send_or_interrupt(monkeyp
 
 
 @pytest.mark.parametrize("decision", ["approve"])
-def test_server_business_validation_remains_at_execution(mcp_http_protocol, monkeypatch, decision):
+def test_server_business_validation_remains_at_execution(mcp_local_protocol, monkeypatch, decision):
     from catix.innohassle import client, token
 
     sent = []
@@ -236,6 +236,41 @@ def test_the_cancel_card_shows_the_booking_not_its_id(monkeypatch):
     assert ask._approval(state.interrupts, "cp", state.values["api_prepared"]).actions[0].details == details
 
 
+def test_async_cancel_card_reads_booking_before_approval(monkeypatch):
+    import asyncio
+    from catix.api import ask
+    from catix.innohassle import mcp_client
+
+    details = {"title": "Study group", "starts_at": "2099-01-02T10:00:00+03:00",
+               "ends_at": "2099-01-02T11:00:00+03:00", "place": "314"}
+    calls = []
+
+    async def request(method, payload, token=None, **kwargs):
+        calls.append((method, payload, token, asyncio.get_running_loop()))
+        if method == "search_tools":
+            return {"tools": [{"name": payload["query"], "inputSchema": input_schema(payload["query"])}]}
+        return {"booking": details}
+
+    monkeypatch.setattr(mcp_client, "request", request)
+    args = {"name": "account_cancel_booking", "arguments": {"service": "room", "booking_id": "booking-5"}}
+    script = [AIMessage(content="", tool_calls=[{"name": "call_api_tool", "args": args, "id": "w1"}])]
+    agent = core.build_agent(ScriptedModel(responses=script), guardrail=False)
+    config = {"configurable": {"thread_id": "async-cancel-card"}}
+    context = AgentContext(innohassle_token=SecretStr("user-token"))
+
+    async def run():
+        await agent.ainvoke({"messages": [HumanMessage("Отмени бронь.")]}, config, context=context)
+        state = await agent.aget_state(config)
+        assert ask._approval(state.interrupts, "cp", state.values["api_prepared"]).actions[0].details == details
+        loop = asyncio.get_running_loop()
+        assert calls == [
+            ("search_tools", {"query": "account_cancel_booking"}, None, loop),
+            ("call_tool", {"name": "account_get_booking", "arguments": args["arguments"]}, "user-token", loop),
+        ]
+
+    asyncio.run(run())
+
+
 def test_an_unreadable_booking_gets_no_cancel_card(monkeypatch):
     agent, config, out, sent = _cancel_graph(monkeypatch, {"error": "not found"})
     assert not agent.get_state(config).interrupts
@@ -260,7 +295,7 @@ def test_action_receipts_are_matched(name, target, receipt, paired, expected):
 
 
 @pytest.mark.parametrize("decision", ["approve", "reject"])
-def test_all_graph_contexts_confirm_over_real_http_without_tickets(mcp_http_protocol, monkeypatch, decision):
+def test_all_graph_contexts_confirm_over_local_mcp_without_tickets(mcp_local_protocol, monkeypatch, decision):
     from catix.innohassle import agenda
     from catix.innohassle import client, mcp_account, token
     from tests.test_account import DAY, SITE

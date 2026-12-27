@@ -3,7 +3,7 @@
 #   scripts/catix.sh up [--tunnel]   docker (db, redis) -> schema -> SSH tunnel to the GPU server -> model check -> apps
 #   scripts/catix.sh down            stops the apps (docker and the SSH tunnel stay)
 #   scripts/catix.sh status          what runs and what answers
-#   scripts/catix.sh logs [app]      follows a log (mcp, maxuserbot, worker, api, tguserbot, tracing; default: all)
+#   scripts/catix.sh logs [app]      follows a log (maxuserbot, worker, api, tguserbot, tracing; default: all)
 # --tunnel also starts a `tuna` tunnel (tuna.am) to the HTTP API (catix-api, API_PORT) for the calendar
 # (https://<address>/users/my-calendar.ics) and prints the address.
 # TUNA_SUBDOMAIN (environment or .env) pins the address: your permanent free domain, shown by tuna on start, e.g. grand-tundra-5389.
@@ -13,7 +13,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 LOGS=data/logs
-APPS=(catix-mcp catix-worker catix-api)
+APPS=(catix-worker catix-api)
 USERBOT=catix-tguserbot
 USERBOT_SESSION=data/telegram.session
 MAX_ACCOUNT=catix-maxuserbot
@@ -38,6 +38,21 @@ check_models() {
     if [ "$(health "$port")" = 200 ]; then ok "$name (localhost:$port)"; else bad "$name (localhost:$port) does not answer"; failed=1; fi
   done
   return $failed
+}
+
+wait_for_api() {
+  local port
+  port=$(api_port)
+  for _ in {1..30}; do
+    if curl --fail --silent --max-time 2 --output /dev/null \
+        "http://localhost:$port/.well-known/oauth-authorization-server"; then
+      ok "API ready (localhost:$port)"
+      return
+    fi
+    sleep 1
+  done
+  bad "API (localhost:$port) is not ready; see $(logfile catix-api)"
+  return 1
 }
 
 start_app() { # start_app <command> [args...]
@@ -84,15 +99,8 @@ up() {
   fi
 
   echo "5/5 apps"
-  start_app catix-mcp
-  local ready=0
-  for _ in $(seq 30); do
-    if [ "$(health 8010)" = 200 ]; then ready=1; break; fi
-    sleep 1
-  done
-  if [ "$ready" != 1 ]; then bad "MCP (localhost:8010) is not ready; see $(logfile catix-mcp)"; return 1; fi
-  ok "MCP ready (http://127.0.0.1:8010/mcp)"
-  for app in "${APPS[@]:1}"; do start_app "$app"; done
+  for app in "${APPS[@]}"; do start_app "$app"; done
+  wait_for_api || return 1
   if [ -f "$USERBOT_SESSION" ]; then
     start_app "$USERBOT" listen
   else
@@ -126,8 +134,7 @@ up() {
 }
 
 down() {
-  # Stop callers before their MCP dependency.
-  for app in "${APPS[@]:1}" "$USERBOT" "$MAX_ACCOUNT" catix-mcp; do
+  for app in "${APPS[@]}" "$USERBOT" "$MAX_ACCOUNT"; do
     if running "$app"; then pkill -f "[b]in/$app( |\$)" && ok "$app stopped"; else echo "  $app not running"; fi
   done
 }
@@ -140,7 +147,6 @@ status() {
   echo "models:"; check_models || true
   echo "apps:"
   for app in "${APPS[@]}"; do if running "$app"; then ok "$app"; else bad "$app is not running"; fi; done
-  if [ "$(health 8010)" = 200 ]; then ok "MCP HTTP (localhost:8010)"; else bad "MCP HTTP (localhost:8010) does not answer"; fi
   if running "$USERBOT"; then ok "$USERBOT"; elif [ -f "$USERBOT_SESSION" ]; then bad "$USERBOT is not running"; else echo "  $USERBOT: no session yet (login first)"; fi
   local max_session
   max_session=$(max_account_session)
@@ -150,7 +156,7 @@ status() {
 }
 
 logs() {
-  if [ -n "${1:-}" ]; then tail -f "$LOGS/$1.log"; else tail -f "$LOGS"/{mcp,maxuserbot,worker,api,tguserbot,tracing}.log 2> /dev/null; fi
+  if [ -n "${1:-}" ]; then tail -f "$LOGS/$1.log"; else tail -f "$LOGS"/{maxuserbot,worker,api,tguserbot,tracing}.log 2> /dev/null; fi
 }
 
 case "${1:-}" in

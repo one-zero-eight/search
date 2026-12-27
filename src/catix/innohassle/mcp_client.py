@@ -1,38 +1,67 @@
-"""MCP client used by Catix: HTTP only, with an independently running adapter.
-
-A fresh protocol client and HTTP session belong to each invocation. No user token
-is held on a process-wide client, cached with tool results, or sent as a model argument.
-"""
+"""In-process MCP client; each invocation gets its own session and credentials."""
 
 import asyncio
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
-from contextvars import copy_context
-from functools import partial
-from http.cookiejar import CookieJar, DefaultCookiePolicy
+from concurrent.futures import Future
+from contextlib import asynccontextmanager, closing, contextmanager
+from contextvars import ContextVar, copy_context
+from threading import Thread
 from time import perf_counter
-from urllib.parse import urlsplit
 
-import httpx2
 from mcp.shared.exceptions import MCPError
 from mcp.types import REQUEST_TIMEOUT
 # MCP lazily imports this on the first result. Load its format parsers at startup,
 # not inside the first user request; keep SDK output validation fully enabled.
 import jsonschema  # noqa: F401
-from fastmcp import Client
-from fastmcp.client.transports import StreamableHttpTransport
+from fastmcp import Client, FastMCP
+from fastmcp.telemetry import suppress_fastmcp_telemetry
 from opentelemetry import baggage, context
-from opentelemetry.trace import SpanKind, StatusCode
 
 from catix.agent import tracing
+from catix.innohassle import mcp_server
 from catix.innohassle.mcp_access import CREDENTIAL_MODES, CONFIRMATION_TOOLS
-from catix.settings import settings
 
 log = logging.getLogger("catix.mcp.client")
 TIMEOUT = 40
 MAX_OUTPUT_CHARS = 40_000
+
+
+class PrivateMCPRuntime:
+    """One running FastMCP server and its in-flight exchanges."""
+
+    def __init__(self, server: FastMCP):
+        self.server = server
+        self.exchanges: set[asyncio.Task] = set()
+        self.closing = False
+
+
+_runtime: ContextVar[PrivateMCPRuntime | None] = ContextVar("private_mcp_runtime", default=None)
+
+
+@contextmanager
+def use_catalogue(runtime: PrivateMCPRuntime | None):
+    handle = _runtime.set(runtime)
+    try:
+        yield
+    finally:
+        _runtime.reset(handle)
+
+
+@asynccontextmanager
+async def catalogue():
+    """Own a private catalogue for the application's lifespan."""
+    runtime = PrivateMCPRuntime(await mcp_server.build_server())
+    # An idle local session keeps the FastMCP lifespan open across requests.
+    with suppress_fastmcp_telemetry():
+        async with Client(runtime.server, timeout=TIMEOUT, cache=False):
+            with use_catalogue(runtime):
+                try:
+                    yield runtime
+                finally:
+                    runtime.closing = True
+                    if runtime.exchanges:
+                        await asyncio.gather(*runtime.exchanges, return_exceptions=True)
 
 
 def _unknown_outcome() -> dict:
@@ -49,82 +78,21 @@ def _safe_operation_name(method: str, arguments: dict) -> str:
 
 
 def _is_timeout(error: Exception) -> bool:
-    return (isinstance(error, (TimeoutError, httpx2.TimeoutException))
-            or isinstance(error, MCPError)
-            and error.code in {REQUEST_TIMEOUT, httpx2.codes.REQUEST_TIMEOUT})
-
-
-def validate_url(url: str) -> None:
-    parsed = urlsplit(url)
-    if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-            or parsed.username is not None or parsed.password is not None
-            or "?" in url or "#" in url
-            or (parsed.scheme == "http" and parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
-                and url != "http://mcp:8010/mcp")):
-        raise ValueError("MCP requires HTTPS, loopback HTTP or http://mcp:8010/mcp, "
-                         "without credentials, query or fragment in its URL.")
-
-
-async def _reject_redirect(response: httpx2.Response) -> None:
-    # MCP SDK 2 follows same-origin redirects itself, ignoring the client's follow_redirects flag.
-    if 300 <= response.status_code < 400:
-        raise httpx2.HTTPStatusError("MCP redirects are refused.", request=response.request, response=response)
-
-
-class _AdapterClient(httpx2.AsyncClient):
-    def __init__(self, endpoint: httpx2.URL, trace_context: context.Context, **kwargs):
-        super().__init__(**kwargs)
-        self._endpoint = endpoint
-        self._trace_context = trace_context
-
-    async def send(self, request: httpx2.Request, **kwargs) -> httpx2.Response:
-        if request.url != self._endpoint:
-            raise httpx2.RequestError("MCP requests must stay on the configured adapter endpoint.", request=request)
-        # The SDK dispatches from background tasks and may replace the
-        # caller's recording span with its own non-recording span.
-        handle = context.attach(self._trace_context)
-        try:
-            with tracing.operation("MCP HTTP", kind=SpanKind.CLIENT) as span:
-                if span is not None:
-                    span.set_attribute("http.request.method", request.method)
-                    carrier: dict[str, str] = {}
-                    tracing.inject(carrier)
-                    request.headers.update(carrier)
-                response = await super().send(request, **kwargs)
-                if span is not None:
-                    span.set_attribute("http.response.status_code", response.status_code)
-                    if response.status_code >= 400:
-                        span.set_status(StatusCode.ERROR)
-                return response
-        finally:
-            context.detach(handle)
-
-
-def _http_client(*, endpoint: httpx2.URL, trace_context: context.Context, **kwargs):
-    # The transport may suggest redirects/cookies: delegated credentials must never follow them.
-    hooks = {key: list(value) for key, value in kwargs.pop("event_hooks", {}).items()}
-    hooks["response"] = [_reject_redirect, *hooks.get("response", [])]
-    kwargs["event_hooks"] = hooks
-    kwargs.update(follow_redirects=False, trust_env=False, cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])))
-    return _AdapterClient(endpoint, trace_context, **kwargs)
+    return (isinstance(error, TimeoutError)
+            or isinstance(error, MCPError) and error.code == REQUEST_TIMEOUT)
 
 
 @asynccontextmanager
 async def _connection(token: str | None, *, sport_token: str | None = None):
-    url = str(settings.innohassle_mcp_url)
-    validate_url(url)
-    headers = {key: value for key, value in {"X-Innohassle-Token": token, "X-Sport-Token": sport_token}.items() if value}
-    # The MCP SDK also runs the global propagators on JSON-RPC metadata.
-    # Clear baggage before it captures the context for its background tasks.
-    trace_context = baggage.clear()
-    transport = StreamableHttpTransport(
-        url, headers=headers,
-        httpx_client_factory=partial(_http_client, endpoint=httpx2.URL(url), trace_context=trace_context),
-    )
-    handle = context.attach(trace_context)
+    runtime = _runtime.get()
+    # Standalone graph invocations have no API lifespan.
+    root = runtime.server if runtime is not None else await mcp_server.build_server()
+    handle = context.attach(baggage.clear())
     try:
-        async with Client(transport, timeout=TIMEOUT, cache=False) as client:
-            yield client
+        with (tracing.operation("MCP", attributes={"openinference.span.kind": "CHAIN"}),
+              mcp_server.credentials(token, sport_token=sport_token), suppress_fastmcp_telemetry()):
+            async with Client(root, timeout=TIMEOUT, cache=False) as client:
+                yield client
     finally:
         context.detach(handle)
 
@@ -145,6 +113,32 @@ def _data(result):
     return value
 
 
+async def _exchange(method: str, arguments: dict, token: str | None, sport_token: str | None, mutation: bool) -> dict:
+    # Keep the original single-argument connection seam for ordinary reads.
+    connection = _connection(token, sport_token=sport_token) if sport_token else _connection(token)
+    async with connection as client:
+        result = await client.call_tool(method, arguments, raise_on_error=False)
+        # Protocol errors/oversized responses do not prove a write never happened.
+        value = _data(result)
+        if mutation and (result.is_error or not isinstance(value, dict)
+                         or not (type(value.get("done")) is bool
+                                 or (value.get("done") is None and value.get("outcome") == "unknown"))):
+            return _unknown_outcome()
+        if method == "search_tools":
+            if isinstance(value, dict) and "error" in value:
+                return value
+            if not isinstance(value, list):
+                return {"error": "The MCP server returned an invalid tool catalogue."}
+            status = _data(await client.call_tool("service_status", {}, raise_on_error=False))
+            return {"tools": value, "services": status}
+        return value if isinstance(value, dict) else {"result": value}
+
+
+def _consume_exception(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
 async def request(method: str, arguments: dict, token: str | None = None, *,
                   sport_token: str | None = None) -> dict:
     """Call one of the adapter's fixed interface tools; the model never chooses a URL or transport."""
@@ -153,26 +147,16 @@ async def request(method: str, arguments: dict, token: str | None = None, *,
     mutation = method == "call_tool" and isinstance(arguments.get("name"), str) and arguments["name"] in CONFIRMATION_TOOLS
     started = perf_counter()
     operation = _safe_operation_name(method, arguments)
+    runtime = _runtime.get()
+    if runtime is not None and runtime.closing:
+        return _unknown_outcome() if mutation else {"error": "The InNoHassle MCP adapter is shutting down."}
+    exchange = asyncio.create_task(_exchange(method, arguments, token, sport_token, mutation))
+    if runtime is not None:
+        runtime.exchanges.add(exchange)
+        exchange.add_done_callback(runtime.exchanges.discard)
     try:
         async with asyncio.timeout(TIMEOUT):
-            # Keep the original single-argument connection seam for ordinary reads.
-            connection = _connection(token, sport_token=sport_token) if sport_token else _connection(token)
-            async with connection as client:
-                result = await client.call_tool(method, arguments, raise_on_error=False)
-                # Protocol errors/oversized responses do not prove a write never happened.
-                value = _data(result)
-                if mutation and (result.is_error or not isinstance(value, dict)
-                                 or not (type(value.get("done")) is bool
-                                         or (value.get("done") is None and value.get("outcome") == "unknown"))):
-                    return _unknown_outcome()
-                if method == "search_tools":
-                    if isinstance(value, dict) and "error" in value:
-                        return value
-                    if not isinstance(value, list):
-                        return {"error": "The MCP server returned an invalid tool catalogue."}
-                    status = _data(await client.call_tool("service_status", {}, raise_on_error=False))
-                    return {"tools": value, "services": status}
-                return value if isinstance(value, dict) else {"result": value}
+            return await asyncio.shield(exchange)
     except Exception as e:  # Transport/protocol errors can contain credentials or private backend diagnostics.
         log.warning("MCP request failed tool=%s exception=%s elapsed_ms=%.1f",
                     operation, type(e).__name__, (perf_counter() - started) * 1000)
@@ -181,6 +165,13 @@ async def request(method: str, arguments: dict, token: str | None = None, *,
         if _is_timeout(e):
             return {"code": "mcp_timeout", "error": "The MCP adapter request timed out; no reliable result was obtained."}
         return {"error": "The InNoHassle MCP adapter could not answer. Try again later."}
+    finally:
+        if not exchange.done():
+            # A sync tool already executing may finish, but its disconnect must not hold up the caller.
+            exchange.add_done_callback(_consume_exception)
+            exchange.cancel()
+        else:
+            _consume_exception(exchange)
 
 
 def request_sync(method: str, arguments: dict, token: str | None = None, *,
@@ -192,12 +183,27 @@ def request_sync(method: str, arguments: dict, token: str | None = None, *,
     """
     kwargs = {"sport_token": sport_token} if sport_token else {}
 
-    def run():
-        return asyncio.run(request(method, arguments, token, **kwargs))
+    result: Future[dict] = Future()
 
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return run()
-    with ThreadPoolExecutor(max_workers=1) as worker:
-        return worker.submit(copy_context().run, run).result()
+    async def invoke():
+        try:
+            result.set_result(await request(method, arguments, token, **kwargs))
+        except BaseException as error:
+            result.set_exception(error)
+
+    def run():
+        try:
+            # The worker has its own event loop; it cannot borrow the API server.
+            # Close even if loop startup fails before asyncio.run can await this coroutine.
+            with use_catalogue(None), closing(invoke()) as invocation:
+                asyncio.run(invocation)
+        except BaseException as error:
+            if result.done():
+                log.warning("MCP worker shutdown failed exception=%s", type(error).__name__)
+            else:
+                result.set_exception(error)
+
+    # Deliver the result before asyncio.run waits for cancelled session cleanup.
+    # A running synchronous tool may still need to finish after the deadline.
+    Thread(target=copy_context().run, args=(run,), daemon=True).start()
+    return result.result()

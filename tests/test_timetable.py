@@ -80,7 +80,7 @@ def test_a_teacher_gives_their_courses_and_a_course_its_teachers():
     assert "note" in call("timetable_get_courses", {"query": "квантовая гравитация"})
 
 
-def test_a_group_the_asker_did_not_name_is_not_taken_for_theirs(monkeypatch, mcp_http_protocol):
+def test_a_group_the_asker_did_not_name_is_not_taken_for_theirs(monkeypatch, mcp_local_protocol):
     """Told that the asker's group was not known, the helper took B26-CSE-01 from an example and gave its timetable as theirs."""
     from types import SimpleNamespace
 

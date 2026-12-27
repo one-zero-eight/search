@@ -72,7 +72,7 @@ COPY db ./db
 COPY sites.yaml ./
 COPY src ./src
 USER app
-CMD ["catix-mcp"]
+CMD ["catix-db", "--help"]
 
 FROM os-ocr AS ocr
 COPY --from=venv-core /app/.venv ./.venv

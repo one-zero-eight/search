@@ -57,7 +57,7 @@ def test_first_sdk_result_validates_without_cold_schema_imports():
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_signed_in_catalogue_search_never_verifies_or_forwards_user_tokens(monkeypatch, mcp_http_protocol, asynchronous):
+def test_signed_in_catalogue_search_never_verifies_or_forwards_user_tokens(monkeypatch, mcp_local_protocol, asynchronous):
     verified = []
     monkeypatch.setattr(token, "claims", lambda value: verified.append(value) or {"uid": "synthetic-user"})
     context = AgentContext(

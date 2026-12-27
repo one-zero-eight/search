@@ -26,10 +26,6 @@ x-build-api: &api { build: { context: ., target: api, network: host }, image: "c
 x-build-worker: &worker { build: { context: ., target: worker, network: host }, image: "catix-worker:latest" }  # + Java, Poppler, Tesseract, LibreOffice
 x-build-docs: &docs { build: { context: ., target: docs, network: host }, image: "catix-docs:latest" }   # + all of the above and Chromium
 
-x-env: &env
-  <<: *account-env
-  INNOHASSLE_MCP_URL: http://mcp:8010/mcp
-
 x-logs: &logs
   driver: syslog
   options:
@@ -43,13 +39,13 @@ x-logs: &logs
 x-app: &app
   restart: unless-stopped
   env_file: .env
-  environment: *env
+  environment: *account-env
   volumes:
     - catix_data:/app/data
   extra_hosts:
     - "host.docker.internal:host-gateway" # services on the host
   logging: *logs
-  depends_on: &app-depends
+  depends_on:
     migrate: { condition: service_completed_successfully }
     redis: { condition: service_healthy }
 
@@ -92,22 +88,7 @@ services:
     depends_on:
       db: { condition: service_healthy }
 
-  # Private MCP process: builds its catalogue once, shares Redis approval capabilities with the apps.
-  # No published ports; only this Compose network can reach it.
-  mcp:
-    <<: [*app, *core]
-    command: ["catix-mcp", "--host", "0.0.0.0", "--port", "8010"]
-    environment:
-      <<: *env
-      OTEL_SERVICE_NAME: catix-mcp
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/health', timeout=2).close()"]
-      interval: 5s
-      timeout: 3s
-      start_period: 20s
-      retries: 12
-
-  # Passive account listener: no MCP dependency, HTTP endpoint or published ports.
+  # Passive account listener: no HTTP endpoint or published ports.
   maxuserbot:
     <<: [*app, *ocr]
     command: ["catix-maxuserbot", "listen"]
@@ -122,7 +103,7 @@ services:
     <<: [*app, *worker]
     command: ["catix-worker"]
     environment:
-      <<: *env
+      <<: *account-env
       OTEL_SERVICE_NAME: catix-worker
       OCR_PARALLEL: "1"
 
@@ -132,11 +113,8 @@ services:
   api:
     <<: [*app, *api]
     command: ["catix-api"]
-    depends_on:
-      <<: *app-depends
-      mcp: { condition: service_healthy }
     environment:
-      <<: *env
+      <<: *account-env
       API_HOST: 0.0.0.0
       API_METRICS_HOST: 0.0.0.0 # :9464 stays on the Compose network; only :8000 is published.
       OTEL_SERVICE_NAME: catix-api
@@ -155,7 +133,7 @@ services:
     <<: [*app, *docs]
     command: ["catix-docs", "run", "--loop"]
     environment:
-      <<: *env
+      <<: *account-env
       CATIX_CHROMIUM_PROFILE: /app/data/chromium-profile
       OTEL_SERVICE_NAME: catix-docs
       OCR_PARALLEL: "1"
@@ -165,7 +143,7 @@ services:
     <<: [*app, *ocr]
     command: ["catix-tguserbot", "listen"]
     environment:
-      <<: *env
+      <<: *account-env
       OTEL_SERVICE_NAME: catix-tguserbot
 
   # SSH tunnel to the GPU server, for when the models are not reachable directly. Then in .env:

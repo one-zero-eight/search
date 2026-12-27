@@ -12,7 +12,7 @@ from catix.agent import core
 from catix.agent.tools import AgentContext
 from catix.innohassle import agenda as agenda_module, client as backend, mcp_account, mcp_server
 from catix.settings import settings
-from tests.mcp_helpers import install_http_adapter
+from tests.mcp_helpers import isolate_mcp_catalogues
 from tests.test_roles import ScriptedModel
 
 NOW = datetime(2026, 11, 8, 4, 38, tzinfo=settings.tz)
@@ -68,7 +68,7 @@ def test_agenda_source_is_selected_by_credentials_not_presence_of_group(monkeypa
 @pytest.fixture
 def personal_sources(monkeypatch):
     """MCP and calendar parsing are real; all external/user data is synthetic."""
-    install_http_adapter(monkeypatch)
+    isolate_mcp_catalogues(monkeypatch)
     monkeypatch.setattr(core.store, 'visible_chats', lambda *args: [])
     monkeypatch.setattr(mcp_account, '_now', lambda: NOW)
     monkeypatch.setattr(mcp_server.token_verifier, 'claims',
