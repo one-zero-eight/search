@@ -292,7 +292,7 @@ class Run:
                 log.error("docs_crawl_failure site=%s task=%s exception=SessionEnded", row.site, row.kind)
                 frontier.postpone(row.site, frontier.SOON)
             except Exception as e:  # noqa: BLE001 - one address failing (its browser, its server) leaves the others to read
-                report = log.error if isinstance(e, sites.LoginRequired) else log.exception
+                report = log.warning if isinstance(e, sites.LoginRequired) else log.exception
                 report("docs_crawl_failure site=%s task=%s exception=%s", row.site, row.kind, type(e).__name__)
                 for r in rows:
                     if r.state == "new":

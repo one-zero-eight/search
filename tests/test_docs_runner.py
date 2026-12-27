@@ -121,9 +121,10 @@ def test_a_password_form_in_a_listing_is_reported_without_stopping_the_crawl(mon
 
     assert saved[0]["state"] == "tried" and saved[0]["next_at"] > datetime.now(timezone.utc)
     assert "sites/public-help" in run.dirty
-    error, = [r for r in caplog.records if r.name == "catix.docs" and r.levelno == logging.ERROR]
-    message = logging.Formatter().format(error)
-    assert "site=help" in message and "task=listing" in message and "exception=LoginRequired" in message
+    record, = [r for r in caplog.records if r.name == "catix.docs" and "exception=LoginRequired" in r.getMessage()]
+    assert record.levelno == logging.WARNING
+    message = logging.Formatter().format(record)
+    assert "site=help" in message and "task=listing" in message
     assert browser.profile not in message and url not in message
 
 
