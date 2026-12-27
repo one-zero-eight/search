@@ -324,15 +324,27 @@ def chat(facts):
         yield CHAT_ID
     finally:
         _remove_chat()
-        pg.close()
 
 
 @pytest.fixture(scope="session", autouse=True)
 def clean_abuse_rows():
-    """The guardrail records stopped messages per user; remove those of the ids the tests use (see helpers.fresh_user)."""
-    yield
-    if not settings.database_url:  # the tests that fake the database (test_api.py) run without one
-        return
-    with pg.connection() as conn:
-        for table in ("abuse_log", "abuse_state"):
-            conn.execute(f"DELETE FROM {table} WHERE user_key ~ '^max:1[0-9]{{15}}$' OR user_key = 'max:1' OR user_key LIKE 'max:99900%' OR user_key LIKE 'tg:99900%'")  # noqa: S608
+    """Clean test users if the run used Postgres, even if a test already closed its pool."""
+    used_postgres = False
+    original_pool = pg.pool
+
+    def track_pool():
+        nonlocal used_postgres
+        pool = original_pool()
+        used_postgres = True
+        return pool
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pg, "pool", track_pool)
+        yield
+    if used_postgres:
+        try:
+            with pg.connection() as conn:
+                for table in ("abuse_log", "abuse_state"):
+                    conn.execute(f"DELETE FROM {table} WHERE user_key ~ '^max:1[0-9]{{15}}$' OR user_key = 'max:1' OR user_key LIKE 'max:99900%' OR user_key LIKE 'tg:99900%'")  # noqa: S608
+        finally:
+            pg.close()

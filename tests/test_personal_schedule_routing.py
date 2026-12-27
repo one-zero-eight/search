@@ -1,6 +1,6 @@
 """Personal schedule routing: subscribed calendars, not the whole academic group."""
 import json
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import httpx
 import pytest
@@ -123,6 +123,8 @@ def personal_sources(monkeypatch):
 
     def local_events(key, start, end):
         observed['local'].append((key, start, end))
+        if not start <= date(2026, 11, 9) <= end:
+            return []
         return [{'calendar_event_id': 1, 'date': '2026-11-09 Mon', 'time': '20:00', 'title': 'AI calendar guitar practice'}]
 
     monkeypatch.setattr(agenda_module.personal_calendar, 'account_key', lambda *args: 'ih:synthetic-owner')
@@ -175,16 +177,28 @@ def test_explicit_public_group_request_remains_public_even_when_signed_in(person
     assert personal_sources['local'] == []
 
 
-def test_explicit_ai_calendar_read_does_not_fetch_external_calendars(personal_sources):
-    arguments = {'date_from': START, 'date_to': START, 'services': ['ai']}
+def _read_agenda(question, arguments):
     model = ScriptedModel(responses=[
         AIMessage(content='', tool_calls=[{'name': 'call_api_tool', 'args': {'name': 'account_get_my_schedule', 'arguments': arguments},
-                                          'id': 'local-only', 'type': 'tool_call'}]), AIMessage(content='sentinel'),
+                                          'id': 'one-day', 'type': 'tool_call'}]), AIMessage(content='sentinel'),
     ])
-    out = core.build_agent(model, guardrail=False).invoke({'messages': [HumanMessage('Что в AI-календаре на 8 ноября?')]},
-        {'configurable': {'thread_id': 'local-only'}}, context=context())
-    assert personal_sources['http'] == []
-    assert len(personal_sources['local']) == 1
-    assert personal_sources['local'][0][1] == personal_sources['local'][0][2]
-    payload = json.loads(next(m.content for m in out['messages'] if isinstance(m, ToolMessage)))
-    assert set(payload['sources']) == {'ai_calendar'} and payload['services'] == ['ai']
+    out = core.build_agent(model, guardrail=False).invoke({'messages': [HumanMessage(question)]},
+        {'configurable': {'thread_id': 'one-day'}}, context=context())
+    return json.loads(next(m.content for m in out['messages'] if isinstance(m, ToolMessage)))
+
+
+def test_one_day_personal_agenda_excludes_ai_calendar_events_on_other_days(personal_sources):
+    payload = _read_agenda('Что у меня в расписании на 8 ноября?', {'date_from': START, 'date_to': START})
+    day = date.fromisoformat(START)
+    assert [(start, end) for _, start, end in personal_sources['local']] == [(day, day)]
+    assert payload['range'] == [START, START]
+    assert payload['sources']['ai_calendar']['status'] == 'complete'
+    assert not any(event['source'] == 'ai_calendar' for event in payload['events'])
+
+
+def test_ai_calendar_question_reads_events_on_the_requested_day(personal_sources):
+    day = '2026-11-09'
+    payload = _read_agenda('Что в AI-календаре на 9 ноября?', {'date_from': day, 'date_to': day})
+    expected = date.fromisoformat(day)
+    assert [(start, end) for _, start, end in personal_sources['local']] == [(expected, expected)]
+    assert [event['title'] for event in payload['events'] if event['source'] == 'ai_calendar'] == ['AI calendar guitar practice']
