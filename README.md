@@ -253,6 +253,9 @@ scripts/catix.sh logs api            # логи API (также maxuserbot, work
 scripts/catix.sh down                # остановить приложения
 ```
 
+При обновлении с отдельного локального `catix-mcp` выполните `scripts/catix.sh down` до `git pull`. Если уже обновились, сначала выполните `scripts/catix.sh down`, чтобы остановить старый API. Затем найдите оставшийся процесс (`pgrep -af '[b]in/catix-mcp( |$)'`) и остановите его по PID перед `up`.
+После `scripts/catix.sh up` загрузите новые правила командой `docker compose up -d --no-deps --force-recreate grafana`. В Grafana правило `Catix service error` заменит `Catix MCP upstream HTTP failure`. Приложения, запущенные скриптом, пишут JSON-логи для Loki и алертов Grafana.
+
 Один раз для userbot: `uv run catix-tguserbot login` (код из Telegram, 2FA).
 
 MAX подключается отдельно: `uv run catix-maxuserbot login` → `chats`, затем

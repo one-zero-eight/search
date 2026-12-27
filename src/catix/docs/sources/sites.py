@@ -480,6 +480,10 @@ LIVE_WAIT = 30  # seconds: the longest a page of an app behind a login is given 
 LOGIN_FORM = re.compile(r"""<input[^>]+type=["']?password""", re.I)
 
 
+class LoginRequired(RuntimeError):
+    """The browser was served a password form instead of the requested page."""
+
+
 class LiveBrowser:
     """One Chromium with the profile of a person who logged in, kept for the whole crawl: a portal that gives a session a few minutes
     lives longer in one browser than in a new one for every page (the pages are opened in one tab, one after another)."""
@@ -533,7 +537,7 @@ class LiveBrowser:
         if re.search(r"<title>[^<]*\{\w+\}", html):  # (the page asked for its data and had no answer yet: once more)
             html = self._load(url)
         if LOGIN_FORM.search(html):
-            raise RuntimeError(f"the profile {self.profile} is not logged in: {url} asks for a password")
+            raise LoginRequired(f"the profile {self.profile} is not logged in: {url} asks for a password")
         if re.search(r"<title>[^<]*\{\w+\}", html):
             raise httpx.TransportError(f"{url} did not finish loading")
         return html

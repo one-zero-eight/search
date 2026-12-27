@@ -1,8 +1,11 @@
 """The queue of the API's requests to the run of catix-docs (parse_requests.py), the lock of the run and the admins' alerts (runner.py), in memory."""
 
+import logging
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from catix.docs import parse_requests, runner
@@ -88,6 +91,59 @@ def test_the_run_with_the_lock_shares_the_hosts_and_runs(monkeypatch):
     given = Namespace(source=None, site=None, build=False, loop=False)
     runner.main(given)
     assert lock.autocommit and calls == ["share", ("run", given)]
+
+
+def test_a_password_form_in_a_listing_is_reported_without_stopping_the_crawl(monkeypatch, caplog):
+    """Regression for the docs listing that emitted only an unclassified stderr traceback."""
+    url = "https://help.example/"
+    row = SimpleNamespace(site="help", kind="listing", state="new")
+    site = site_source.Site(url, "en", "Help", "", sitemap=False, profile="DOCS_TEST_PROFILE", discover="[]")
+    browser = object.__new__(site_source.LiveBrowser)
+    browser.profile = "/private/test-profile"
+    monkeypatch.setattr(browser, "_load", lambda url: '<input type="password">')
+    monkeypatch.setattr(browser, "close", lambda: None)
+    monkeypatch.setenv("DOCS_TEST_PROFILE", browser.profile)
+    monkeypatch.setattr(site_source, "LIVE", {browser.profile: browser})
+    monkeypatch.setattr(site_source, "SITES", {"help": site})
+    monkeypatch.setattr(runner, "load_state", dict)
+    healthy = SimpleNamespace(site="public-help", kind="page")
+    rows = iter([row, healthy, None])
+    monkeypatch.setattr(runner.frontier, "next_due", lambda **kwargs: next(rows))
+    monkeypatch.setattr(site_source, "read_page", lambda client, row: row is healthy)
+    saved = []
+    monkeypatch.setattr(runner.frontier, "save", lambda row, **fields: saved.append(fields))
+
+    run = runner.Run(loop=True)
+    with httpx.Client() as client:
+        assert run.step(client)
+        assert run.step(client)
+        assert not run.step(client)
+
+    assert saved[0]["state"] == "tried" and saved[0]["next_at"] > datetime.now(timezone.utc)
+    assert "sites/public-help" in run.dirty
+    error, = [r for r in caplog.records if r.name == "catix.docs" and r.levelno == logging.ERROR]
+    message = logging.Formatter().format(error)
+    assert "site=help" in message and "task=listing" in message and "exception=LoginRequired" in message
+    assert browser.profile not in message and url not in message
+
+
+def test_a_session_ended_error_postpones_the_site_and_is_logged(monkeypatch, caplog):
+    row = SimpleNamespace(site="help", kind="page")
+    monkeypatch.setattr(runner, "load_state", dict)
+    monkeypatch.setattr(runner.frontier, "next_due", lambda **kwargs: row)
+    monkeypatch.setattr(site_source, "ENDED", {})
+
+    def signin(client, row):
+        raise site_source.SessionEnded("browser went to sign-in")
+
+    monkeypatch.setattr(site_source, "read_page", signin)
+    postponed = []
+    monkeypatch.setattr(runner.frontier, "postpone", lambda site, delay: postponed.append(site))
+
+    with httpx.Client() as client:
+        assert runner.Run(loop=True).step(client)
+    assert postponed == ["help"] and "help" in site_source.ENDED
+    assert any(r.levelno == logging.ERROR and "exception=SessionEnded" in r.getMessage() for r in caplog.records)
 
 
 def test_an_ended_login_is_told_once_a_week(monkeypatch):

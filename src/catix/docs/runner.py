@@ -25,6 +25,7 @@ the admins are told in Telegram, of each scan once.
 """
 
 import json
+import logging
 import sys
 import time
 import traceback
@@ -40,6 +41,8 @@ from catix.db import pg
 from catix.docs import build, frontier, parse_requests, sources, store
 from catix.docs.sources import hosts, regulations, rpd, sites
 from catix.settings import settings
+
+log = logging.getLogger("catix.docs")
 
 LOCK_ID = 7_301_001  # pg_try_advisory_lock key of catix-docs run
 REQUEST_POLL = 30  # seconds between two looks of the sleeping --loop at the queue of requests and the due rows
@@ -286,10 +289,11 @@ class Run:
                     self.read_documents(rows)
             except sites.SessionEnded as e:
                 sites.ENDED[row.site] = str(e)
-                print(f"  {row.site}: {e}; its rows wait, the other sites go on", flush=True)
+                log.error("docs_crawl_failure site=%s task=%s exception=SessionEnded", row.site, row.kind)
                 frontier.postpone(row.site, frontier.SOON)
             except Exception as e:  # noqa: BLE001 - one address failing (its browser, its server) leaves the others to read
-                traceback.print_exc()
+                report = log.error if isinstance(e, sites.LoginRequired) else log.exception
+                report("docs_crawl_failure site=%s task=%s exception=%s", row.site, row.kind, type(e).__name__)
                 for r in rows:
                     if r.state == "new":
                         frontier.save(r, state="tried", why=f"{type(e).__name__}: {e}"[:200], next_at=frontier.later(frontier.RETRY))

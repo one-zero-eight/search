@@ -58,7 +58,7 @@ wait_for_api() {
 start_app() { # start_app <command> [args...]
   local app=$1; shift
   if running "$app"; then ok "$app already running"; return; fi
-  local -a env_overrides=("OTEL_SERVICE_NAME=$app")
+  local -a env_overrides=("OTEL_SERVICE_NAME=$app" "LOG_FORMAT=json")
   if [ "$app" = catix-api ]; then
     local gateway
     gateway=$(docker network inspect ctx_default --format '{{(index .IPAM.Config 0).Gateway}}' 2>/dev/null) || gateway=

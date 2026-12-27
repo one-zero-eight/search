@@ -77,8 +77,9 @@ groups:
           __dashboardUid__: catix-api
           __panelId__: "4"
 
+      # Keep the UID so upgrades and rollbacks update the existing rule.
       - uid: catix-mcp-upstream-http-failure
-        title: Catix MCP upstream HTTP failure
+        title: Catix service error
         condition: B
         data:
           - refId: A
@@ -89,10 +90,15 @@ groups:
               datasource: {type: loki, uid: loki}
               queryType: instant
               expr: >-
-                sum by (upstream, failure) (count_over_time({source=~"docker|local", service=~"mcp|.+-mcp-[0-9]+"}
-                |= "upstream_http_failure backend="
-                | regexp `upstream_http_failure backend=(?P<upstream>[a-z][a-z0-9_-]*) (?P<failure>exception=[A-Za-z][A-Za-z0-9_]*|status=5[0-9]{2})\b`
-                | upstream != "" | failure != "" [5m]))
+                sum by (service, logger, target, reason) (count_over_time({source=~"docker|local", service=~".+"}
+                | json event_text="event", event_level="level", event_logger="logger"
+                | __error__="" | event_level=~"(?i)error|critical|fatal"
+                | line_format "{{.event_text}}"
+                | regexp `(?:backend|site)=(?P<event_target>[a-z0-9][a-z0-9_-]*)`
+                | regexp `(?:exception|status)=(?P<event_reason>[A-Za-z0-9_]+)`
+                | label_format logger=`{{if .event_logger}}{{.event_logger}}{{else}}unknown{{end}}`,
+                  target=`{{if or (eq .event_logger "catix.http") (eq .event_logger "catix.docs")}}{{if .event_target}}{{.event_target}}{{else}}unknown{{end}}{{else}}unknown{{end}}`,
+                  reason=`{{if or (eq .event_logger "catix.http") (eq .event_logger "catix.docs")}}{{if .event_reason}}{{.event_reason}}{{else}}unknown{{end}}{{else}}unknown{{end}}` [5m]))
           - refId: B
             datasourceUid: __expr__
             model:
@@ -106,8 +112,8 @@ groups:
         labels:
           severity: warning
         annotations:
-          summary: 'Catix MCP → {{ $labels.upstream }}: {{ $labels.failure | reReplaceAll "^status=" "HTTP " | reReplaceAll "^exception=" "" }}'
-          description: '{{ printf "%.0f" $values.A.Value }} failed requests in 5 minutes. In Loki, search MCP logs for `upstream_http_failure backend={{ $labels.upstream }} {{ $labels.failure }}` to find the trace IDs.'
+          summary: '{{ $labels.service }}: {{ $labels.logger }}{{ if ne $labels.target "unknown" }} → {{ $labels.target }}{{ end }}{{ if ne $labels.reason "unknown" }}: {{ $labels.reason }}{{ end }}'
+          description: '{{ printf "%.0f" $values.A.Value }} error logs in 5 minutes. Check this service and logger in Loki for details and trace IDs.'
 
       - uid: catix-model-http-unhealthy
         title: Model HTTP health check failing

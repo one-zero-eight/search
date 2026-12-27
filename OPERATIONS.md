@@ -37,7 +37,9 @@ git pull
 dc up -d --build               # схема БД применяется сервисом migrate
 dc ps && dc logs --tail=50 api
 ```
-- Откат: `git checkout <коммит>` и `dc up -d --build`.
+- При переходе с отдельного сервиса `mcp` добавьте к `up` флаг `--remove-orphans` или удалите только прежний контейнер `mcp` по имени, если в проекте есть контейнеры вне Compose-файла.
+- После изменения правил алертов (в том числе при переходе с отдельного `mcp`) выполните `dc up -d --no-deps --force-recreate grafana`. Проверьте в Grafana, что `Catix service error` заменило `Catix MCP upstream HTTP failure`.
+- Откат: `git checkout <коммит>` и `dc up -d --build`; после отката правил повторите команду пересоздания Grafana. Старое правило восстановится с тем же UID, без дубликата.
 
 ## LLM-стек (systemd --user)
 Юниты (все в `~/.config/systemd/user/`), объединены таргетом `catix-llm.target`:
