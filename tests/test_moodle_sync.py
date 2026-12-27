@@ -174,6 +174,10 @@ def test_file_upload_extract_and_search(client, keyword_only):
     assert got.content == data
     assert got.headers["content-disposition"].startswith("inline")
     assert client.get(f"/users/my-moodle/files/{sha}", headers=B).status_code == 404
+    assert moodle_files.get_blob(U1, sha, max_bytes=len(data))[2] == data
+    with pytest.raises(moodle_files.BlobTooLarge):
+        moodle_files.get_blob(U1, sha, max_bytes=len(data) - 1)
+    assert moodle_files.get_blob(U2, sha, max_bytes=0) is None
     unlisted = b"Nobody lists this file.\n"
     assert put_file(client, A, hashlib.sha256(unlisted).hexdigest(), unlisted).status_code == 404
 

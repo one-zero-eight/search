@@ -3,6 +3,7 @@
 The same LangChain tool objects the agent uses are called with a real ToolRuntime built from the verified account of the
 request; the MCP schema comes from each tool's `args_schema`, so descriptions and validators exist once."""
 
+from base64 import b64encode
 import copy
 import dataclasses
 import inspect
@@ -16,10 +17,10 @@ from fastmcp.tools import ToolResult, tool
 from fastmcp.utilities.types import Image
 from langchain.tools import ToolRuntime
 from langgraph.types import Command
-from mcp.types import TextContent
+from mcp.types import BlobResourceContents, EmbeddedResource, TextContent
 from pydantic import Field, ValidationError
 
-from catix import groups
+from catix import groups, moodle_files
 from catix.agent import calendar_tools, moodle_tools, sources, tools
 from catix.agent.tools import AgentContext
 from catix.innohassle.mcp_declarations import metadata, require_signed_in
@@ -97,6 +98,38 @@ get_academic_calendar = _expose(tools.get_academic_calendar, prepare=_named_grou
 get_my_moodle = _expose(moodle_tools.get_my_moodle)
 find_moodle_files = _expose(moodle_tools.find_moodle_files)
 read_moodle_file = _expose(moodle_tools.read_moodle_file)
+
+_MOODLE_DOWNLOAD_MIB = 10
+
+
+@tool(name="download_moodle_file", **metadata())
+def download_moodle_file(
+    sha256: Annotated[str, Field(
+        pattern=r"^[0-9a-f]{64}$",
+        description="The full `sources[ref].file.sha256` of a Moodle file result, not the short `file` used to read pages",
+    )],
+    *, account: str = Depends(require_signed_in),
+) -> ToolResult:
+    """Return one original synced Moodle file (up to 10 MiB) as a binary MCP resource, not a link or extracted text.
+    For several files, call once per file. Use only when the user asks for originals; a client that supports saving binary
+    resources can save each using the returned filename. For larger files offer the original Moodle link from the source."""
+    context = _context()
+    try:
+        found = moodle_files.get_blob(
+            account, sha256, context.verified_study_groups, max_bytes=_MOODLE_DOWNLOAD_MIB * 1024**2,
+        )
+    except moodle_files.BlobTooLarge:
+        raise ToolError(f"The file exceeds {_MOODLE_DOWNLOAD_MIB} MiB. Open its original Moodle link instead.") from None
+    if found is None:
+        raise ToolError("No accessible synced Moodle file with that SHA-256.")
+    filename, suffix, data = found
+    mime_type = moodle_files.SUFFIXES[suffix]
+    resource = BlobResourceContents(uri=f"moodle-file://sha256/{sha256}", mime_type=mime_type, blob=b64encode(data).decode("ascii"))
+    file_info = {"filename": filename, "mime_type": mime_type, "size_bytes": len(data)}
+    return ToolResult(
+        content=[TextContent(type="text", text=json.dumps(file_info, ensure_ascii=False)), EmbeddedResource(resource=resource)],
+        structured_content=file_info,
+    )
 
 
 @tool(name="view_moodle_file", **metadata())

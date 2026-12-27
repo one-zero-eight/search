@@ -189,14 +189,27 @@ def put_blob(innohassle_id: str, sha256: str, data: bytes) -> Literal["ok", "not
         return "ok"
 
 
-def get_blob(innohassle_id: str, sha256: str, study_groups: Sequence[str] = ()) -> tuple[str, str, bytes] | None:
-    """(filename, suffix, bytes) of a file the user lists, or one of a shareable module of a course their study group shares."""
+class BlobTooLarge(Exception):
+    """The file is accessible but exceeds the requested transfer limit."""
+
+
+def get_blob(
+    innohassle_id: str, sha256: str, study_groups: Sequence[str] = (), *, max_bytes: int | None = None,
+) -> tuple[str, str, bytes] | None:
+    """Original bytes of an accessible file. An optional limit keeps oversized bytes out of the database response."""
     listed = files(moodle_sync.scopes(innohassle_id, study_groups), sha256=sha256)
     if not listed or listed[0].sha256 is None:
         return None
     with pg.connection() as conn:
-        row = conn.execute("SELECT suffix, data FROM moodle_blobs WHERE sha256 = %s", (listed[0].sha256,)).fetchone()
-    return (listed[0].filename, row["suffix"], bytes(row["data"])) if row else None
+        row = conn.execute(
+            "SELECT suffix, CASE WHEN size_bytes > %s THEN NULL ELSE data END AS data FROM moodle_blobs WHERE sha256 = %s",
+            (max_bytes, listed[0].sha256),
+        ).fetchone()
+    if row is None:
+        return None
+    if row["data"] is None:
+        raise BlobTooLarge
+    return listed[0].filename, row["suffix"], bytes(row["data"])
 
 
 # ---- the asker's files
