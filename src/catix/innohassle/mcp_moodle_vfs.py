@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 
 from fastmcp.exceptions import ToolError
+from psycopg.errors import InvalidRegularExpression, QueryCanceled
 
 from catix import moodle_files, moodle_sync
 from catix.db import pg
@@ -54,6 +55,7 @@ _NODES = moodle_sync.SCOPE_CTE + """, nodes AS (
 _ORDER = "sort_course, course_id, sec_pos, mod_pos, position, id"
 _GLOB_TO_LIKE = str.maketrans({"*": "%", "?": "_", "%": r"\%", "_": r"\_", "\\": r"\\"})
 _TEXT_PAGE_CHARS = 12_000
+_REGEX_TIMEOUT_MS = 2_000
 
 
 @dataclass(frozen=True)
@@ -163,22 +165,45 @@ def file(selected: Scope) -> moodle_files.MoodleFile:
                                    row["pages"], row["note"], row["outline"], not row["own"], row["ocr"])
 
 
-def search(selected: Scope, query: str, mode: str, cursor: int, limit: int) -> dict:
+def _matching_chunks(selected: Scope, query: str, mode: str, cursor: int, limit: int) -> dict:
     params = selected.params() | {"query": query, "limit": limit + 1, "offset": cursor}
     where = _subtree(selected, "n.")
+    regex = mode == "regex"
+    predicate = "c.text ~* %(query)s" if regex else "strpos(lower(c.text), lower(%(query)s)) > 0"
+    sql = _NODES + f"""
+        SELECT n.*, c.page, c.heading, c.text
+        FROM nodes n JOIN moodle_blob_chunks c ON
+          (n.kind = 'file' AND n.sha256 = c.sha256 OR n.kind IN ('section', 'module') AND n.text_sha256 = c.text_sha256)
+        WHERE ({where}) AND {predicate}
+        ORDER BY n.sort_course, n.course_id, n.sec_pos, n.mod_pos, n.position, n.id, c.id LIMIT %(limit)s OFFSET %(offset)s
+    """
+    try:
+        with pg.connection() as conn:
+            if regex:
+                with conn.transaction():
+                    conn.execute("SELECT set_config('statement_timeout', %s, true)", (f"{_REGEX_TIMEOUT_MS}ms",))
+                    # Validate even when there are no indexed chunks in this scope.
+                    conn.execute("SELECT '' ~* %s", (query,))
+                    rows = conn.execute(sql, params).fetchall()
+            else:
+                rows = conn.execute(sql, params).fetchall()
+    except InvalidRegularExpression:
+        raise ToolError("Invalid PostgreSQL regular expression.") from None
+    except QueryCanceled:
+        if not regex:
+            raise
+        raise ToolError("Regular expression search timed out; narrow the Moodle scope or simplify the pattern.") from None
+    matches = [{**_item(row), "page": row["page"], "heading": row["heading"], "text": row["text"]} for row in rows[:limit]]
+    return {"mode": mode, "matches": matches, "next_cursor": cursor + limit if len(rows) > limit else None,
+            "note": "Only indexed, extracted text is searched; a match is a chunk, not an individual occurrence."}
+
+
+def search(selected: Scope, query: str, mode: str, cursor: int, limit: int) -> dict:
+    if mode != "hybrid":
+        return _matching_chunks(selected, query, mode, cursor, limit)
+    params = selected.params()
+    where = _subtree(selected, "n.")
     with pg.connection() as conn:
-        if mode == "literal":
-            # strpos is literal, not a LIKE pattern; pagination counts occurrences in different chunks/nodes.
-            rows = conn.execute(_NODES + f"""
-                SELECT n.*, c.page, c.heading, c.text, c.id AS chunk_id
-                FROM nodes n JOIN moodle_blob_chunks c ON
-                  (n.kind = 'file' AND n.sha256 = c.sha256 OR n.kind IN ('section', 'module') AND n.text_sha256 = c.text_sha256)
-                WHERE ({where}) AND strpos(lower(c.text), lower(%(query)s)) > 0
-                ORDER BY n.sort_course, n.course_id, n.sec_pos, n.mod_pos, n.position, n.id, c.id LIMIT %(limit)s OFFSET %(offset)s
-            """, params).fetchall()
-            results = [{**_item(row), "page": row["page"], "heading": row["heading"], "text": row["text"]} for row in rows[:limit]]
-            return {"mode": mode, "matches": results, "next_cursor": cursor + limit if len(rows) > limit else None,
-                    "note": "Only indexed, extracted text is searched; a match is a chunk, not an individual occurrence."}
         hashes = conn.execute(_NODES + f"SELECT DISTINCT n.sha256, n.text_sha256 FROM nodes n WHERE ({where}) "
                               "AND (n.sha256 IS NOT NULL OR n.text_sha256 IS NOT NULL)", params).fetchall()
     queries = [query.strip()] if _words(query) else []

@@ -1,12 +1,16 @@
 """Public MCP Moodle navigation and scoped search against a disposable PostgreSQL database."""
 
+import asyncio
 import base64
+import json
 
 import pytest
+from mcp.shared.exceptions import MCPError
 
 from catix import moodle_files
 from catix.db import pg
-from tests.test_mcp_public import call, server, sign_in  # noqa: F401
+from catix.settings import settings
+from tests.test_mcp_public import _client, call, connection, server, sign_in  # noqa: F401
 
 
 @pytest.fixture
@@ -176,6 +180,109 @@ def test_hybrid_search_with_real_index_stays_within_the_selected_section(server,
     assert all("outside" not in m["text"] for m in matches)
 
 
+def test_regex_search_is_paginated_scoped_and_rejects_bad_patterns(server, moodle_db):
+    token = sign_in(server)["access_token"]
+    args = {"query": r"grad(ient|ually)", "mode": "regex", "id": "section:1:7", "limit": 1}
+    matches = []
+    cursor = 0
+    while cursor is not None:
+        result = call(server, "moodle_search", {**args, "cursor": cursor}, token=token).structured_content
+        matches.extend(result["matches"])
+        cursor = result["next_cursor"]
+    assert {m["id"] for m in matches} == {"section:1:7", "module:1:5", "file:1:5:0"}
+    assert all("gradient" in m["text"].lower() for m in matches)
+    no_match = call(server, "moodle_search", {**args, "query": "^not present$"}, token=token).structured_content
+    assert no_match["matches"] == [] and no_match["next_cursor"] is None
+    invalid = call(server, "moodle_search", {**args, "query": "["}, token=token)
+    assert invalid.is_error and "regular expression" in invalid.content[0].text
+    empty_scope = call(server, "moodle_search", {**args, "query": "[", "id": "module:1:6"}, token=token)
+    assert empty_scope.is_error and "regular expression" in empty_scope.content[0].text
+    assert call(server, "moodle_search", args, token=token).structured_content["matches"]
+    bob = sign_in(server, uid="bob", email="bob@innopolis.university")["access_token"]
+    assert call(server, "moodle_search", {**args, "id": "section:1:9"}, token=bob).is_error
+
+
+def test_regex_timeout_reports_error_and_connection_remains_usable(server, moodle_db, monkeypatch):
+    from catix.innohassle import mcp_moodle_vfs
+
+    moodle_db.execute("UPDATE moodle_blob_chunks SET text = repeat('a', 8000000) WHERE id = 1")
+    monkeypatch.setattr(mcp_moodle_vfs, "_REGEX_TIMEOUT_MS", 1)
+    token = sign_in(server)["access_token"]
+    result = call(server, "moodle_search", {"query": "b$", "mode": "regex", "id": "file:1:5:0"}, token=token)
+    assert result.is_error and "timed out" in result.content[0].text
+    subsequent = call(server, "moodle_search", {"query": "overview", "mode": "literal", "id": "section:1:7"}, token=token)
+    assert subsequent.structured_content["matches"]
+
+
+def test_resources_expose_bounded_moodle_reads_with_account_isolation(server, moodle_db, monkeypatch):
+    from catix import groups
+
+    markdown = "Начало. " * 2000
+    moodle_db.execute("UPDATE moodle_modules SET text_sha256 = 'long' WHERE course_id = 1 AND module_id = 5")
+    moodle_db.execute("UPDATE moodle_modules SET text_sha256 = 'hidden' WHERE course_id = 1 AND module_id = 7")
+    moodle_db.execute("INSERT INTO moodle_texts VALUES ('long', %s), ('hidden', 'Private text')", (markdown,))
+    alice = sign_in(server)["access_token"]
+    bob = sign_in(server, uid="bob", email="bob@innopolis.university")["access_token"]
+    stranger = sign_in(server, uid="stranger", email="stranger@innopolis.university")["access_token"]
+
+    async def run():
+        async with connection(server, alice) as client:
+            templates = {str(t.uri_template) for t in await client.list_resource_templates()}
+            assert {"moodle://children/{node}/{cursor}", "moodle://text/{node}/{cursor}",
+                    "moodle://file/{node}/{page}"} <= templates
+            resources = {str(r.uri) for r in await client.list_resources()}
+            assert "moodle://courses" in resources
+
+            async def read(uri):
+                [content] = await client.read_resource(uri)
+                assert content.mime_type == "application/json"
+                return json.loads(content.text)
+
+            courses = await read("moodle://courses")
+            assert {r["id"] for r in courses["entries"]} == {"course:1", "course:2"}
+            root = await read("moodle://children/root/0")
+            assert [r["id"] for r in root["entries"]] == [r["id"] for r in courses["entries"]]
+            assert (await read("moodle://children/section:1:7/0"))["entries"][0]["id"] == "module:1:5"
+            first = await read("moodle://text/module:1:5/0")
+            assert first["next_cursor"] is not None
+            last = await read(f"moodle://text/module:1:5/{first['next_cursor']}")
+            assert first["text"] + last["text"] == markdown
+            file = await read("moodle://file/file:1:6:0/1")
+            assert file["name"] == "second.pdf" and "Gradient descent" in file["text"]
+            assert file["sources"][file["ref"]]["file"]["filename"] == "second.pdf"
+            with pytest.raises(MCPError):
+                await client.read_resource("moodle://text/module:1:5/no")
+            with pytest.raises(MCPError):
+                await client.read_resource("moodle://file/file:1:6:0/0")
+        async with connection(server, bob) as client:
+            for uri in ("moodle://text/module:1:7/0", "moodle://children/section:1:9/0",
+                        "moodle://file/file:1:7:0/1"):
+                with pytest.raises(MCPError):
+                    await client.read_resource(uri)
+        monkeypatch.setattr(groups, "integration_groups", lambda email: [])
+        async with connection(server, stranger) as client:
+            with pytest.raises(MCPError):
+                await client.read_resource("moodle://text/module:1:5/0")
+    asyncio.run(run())
+
+
+def test_resources_require_oauth_and_share_the_tool_rate_limit(server, moodle_db, monkeypatch):
+    token = sign_in(server)["access_token"]
+
+    async def run():
+        async with _client(server) as http:
+            response = await http.post("/mcp", headers={"Accept": "application/json, text/event-stream"},
+                                       json={"jsonrpc": "2.0", "id": 1, "method": "resources/read",
+                                             "params": {"uri": "moodle://courses"}})
+            assert response.status_code == 401
+        monkeypatch.setattr(settings, "public_mcp_calls_per_minute", 1)
+        async with connection(server, token) as client:
+            assert await client.read_resource("moodle://courses")
+            with pytest.raises(MCPError, match="Too many calls"):
+                await client.read_resource("moodle://courses")
+    asyncio.run(run())
+
+
 def test_same_occurrence_id_reads_views_and_downloads_with_correct_name(server, moodle_db, monkeypatch):
     monkeypatch.setattr(moodle_files, "page_images", lambda sha, first, last: (2, [b"jpeg"]))
     token = sign_in(server)["access_token"]
@@ -186,6 +293,7 @@ def test_same_occurrence_id_reads_views_and_downloads_with_correct_name(server, 
     assert "Gradient descent" in result.structured_content["text"]
     ref = result.structured_content["ref"]
     assert result.structured_content["sources"][ref]["url"] == "https://m/second"
+    assert result.structured_content["sources"][ref]["file"]["filename"] == "second.pdf"
     view = call(server, "view_moodle_file", {"file": file}, token=token)
     assert view.structured_content["name"] == "second.pdf"
     assert any(block.type == "image" for block in view.content)

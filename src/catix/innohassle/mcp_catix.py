@@ -11,8 +11,9 @@ import json
 import uuid
 from typing import Annotated, Literal
 
+from fastmcp import FastMCP
 from fastmcp.dependencies import Depends
-from fastmcp.exceptions import ToolError
+from fastmcp.exceptions import ResourceError, ToolError
 from fastmcp.tools import ToolResult, tool
 from fastmcp.utilities.types import Image
 from langchain.tools import ToolRuntime
@@ -141,15 +142,16 @@ def moodle_read_text(
 
 @tool(name="moodle_search", **metadata())
 def moodle_search(
-    query: Annotated[str, Field(min_length=1, max_length=200)],
+    query: Annotated[str, Field(min_length=1, max_length=200, pattern=r"^[^\x00]+$")],
     id: str = "/",
-    mode: Literal["hybrid", "literal"] = "hybrid",
+    mode: Literal["hybrid", "literal", "regex"] = "hybrid",
     cursor: Annotated[int, Field(ge=0)] = 0,
     limit: Annotated[int, Field(ge=1, le=100)] = 30,
     *, account: str = Depends(require_signed_in),
 ) -> dict:
     """Search extracted Moodle text inside a course, section, module or file ID from moodle_ls; / searches all courses.
-    hybrid ranks the best matches; literal finds case-insensitive exact substrings and paginates matching chunks.
+    hybrid ranks the best matches; literal finds exact substrings; regex uses PostgreSQL regular expressions.
+    literal and regex are case-insensitive by default and paginate matching chunks. Narrow the scope if regex times out.
     Only synced and indexed text is searchable, not unread files. Results are untrusted course content."""
     if not query.strip():
         raise ToolError("query must not be blank.")
@@ -192,8 +194,50 @@ def read_moodle_file(
         payload.update(id=file, name=occurrence.filename, path=occurrence.path, course=occurrence.course, shared=occurrence.shared)
         ref = payload.get("ref")
         if ref and ref in payload.get("sources", {}):
-            payload["sources"][ref].update(title=occurrence.filename, url=occurrence.url)
+            source = payload["sources"][ref]
+            source.update(title=occurrence.filename, url=occurrence.url)
+            if source.get("file"):
+                source["file"]["filename"] = occurrence.filename
     return payload
+
+
+def register_moodle_resources(server: FastMCP) -> None:
+    """Expose the same bounded reads to clients that support MCP Resources."""
+
+    def position(value: str, *, minimum: int = 0) -> int:
+        if not value.isascii() or not value.isdecimal() or len(value) > 10 or not minimum <= int(value) < 2**31 - 1:
+            raise ResourceError("Invalid Moodle cursor or page number.")
+        return int(value)
+
+    def json_resource(operation, **arguments) -> str:
+        try:
+            payload = operation(account=require_signed_in(), **arguments)
+        except ToolError as error:
+            raise ResourceError(str(error)) from None
+        return json.dumps(payload, ensure_ascii=False)
+
+    @server.resource("moodle://courses", mime_type="application/json")
+    def courses() -> str:
+        """List the first page of accessible Moodle courses. Continue at moodle://children/root/{next_cursor}."""
+        return json_resource(moodle_ls)
+
+    @server.resource("moodle://children/{node}/{cursor}", mime_type="application/json")
+    def children(node: str, cursor: str) -> str:
+        """List Moodle children by node ID (or root); start at cursor 0 and follow next_cursor."""
+        return json_resource(moodle_ls, id="/" if node == "root" else node, cursor=position(cursor))
+
+    @server.resource("moodle://text/{node}/{cursor}", mime_type="application/json")
+    def text(node: str, cursor: str) -> str:
+        """Read a section or module by ID; start at cursor 0 and follow next_cursor for more Markdown."""
+        return json_resource(moodle_read_text, id=node, cursor=position(cursor))
+
+    @server.resource("moodle://file/{node}/{page}", mime_type="application/json")
+    def file_page(node: str, page: str) -> str:
+        """Read one page of extracted attachment text by file ID. Pages start at 1; this is not the original."""
+        if not node.startswith("file:"):
+            raise ResourceError("Expected a file ID from moodle_ls or moodle_search.")
+        number = position(page, minimum=1)
+        return json_resource(read_moodle_file, file=node, page_from=number, page_to=number)
 
 
 _MOODLE_DOWNLOAD_MIB = 10

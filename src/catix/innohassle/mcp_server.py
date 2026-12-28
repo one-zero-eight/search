@@ -11,7 +11,7 @@ from functools import cache as memoize
 from typing import Any
 
 from fastmcp import FastMCP
-from fastmcp.exceptions import ToolError, ValidationError
+from fastmcp.exceptions import ResourceError, ToolError, ValidationError
 from fastmcp.server.auth import AuthProvider
 from fastmcp.server.dependencies import get_access_token, get_http_request, resolve_dependencies
 from fastmcp.server.http import StarletteWithLifespan
@@ -113,6 +113,23 @@ def _trace_result(span: Span | None, result: ToolResult, secrets: tuple[str | No
     return result
 
 
+def _public_identity(operation: str) -> tuple[_Identity, str]:
+    access = get_access_token()
+    claims = access.claims if access else None
+    if not isinstance(claims, dict) or not isinstance(claims.get("sub"), str) or not claims["sub"].strip():
+        log.warning("MCP call without a valid sign-in operation=%s", operation)
+        raise ToolError(SIGN_IN)
+    email = claims.get("email")
+    return _Identity(None, None, claims["sub"], email=email if isinstance(email, str) else None), access.token
+
+
+async def _check_public_limit(uid: str, operation: str) -> None:
+    calls = await asyncio.to_thread(cache.count, f"mcp-calls:{uid}", 60)
+    if calls is not None and calls > settings.public_mcp_calls_per_minute:
+        log.warning("MCP call limit reached uid=%s operation=%s", uid, operation)
+        raise ToolError(f"Too many calls: at most {settings.public_mcp_calls_per_minute} a minute per account; try again in a minute.")
+
+
 class _RequestBoundary(Middleware):
     def __init__(self, *, public: bool = False):
         self.public = public
@@ -141,6 +158,20 @@ class _RequestBoundary(Middleware):
         if declared.annotations and declared.annotations.read_only_hint is False:
             return ToolResult(structured_content=invalid_arguments(message))
         raise ToolError(message)
+
+    async def on_read_resource(self, context, call_next):
+        if not self.public:
+            return await super().on_read_resource(context, call_next)
+        try:
+            identity, _ = _public_identity("resources/read")
+            await _check_public_limit(identity.uid, "resources/read")
+            handle = _identity.set(identity)
+            try:
+                return await super().on_read_resource(context, call_next)
+            finally:
+                _identity.reset(handle)
+        except ToolError as error:
+            raise ResourceError(str(error)) from None
 
     async def on_call_tool(self, context, call_next):
         name, arguments = context.message.name, context.message.arguments
@@ -176,14 +207,9 @@ class _RequestBoundary(Middleware):
         telegram_id = None
         email = None
         if self.public:
-            access = get_access_token()
-            claims = access.claims if access else None
-            if not isinstance(claims, dict) or not isinstance(claims.get("sub"), str) or not claims["sub"].strip():
-                log.warning("MCP call without a valid sign-in tool=%s", name)
-                raise ToolError(SIGN_IN)
-            uid = claims["sub"]
-            email = claims["email"] if isinstance(claims.get("email"), str) else None
-            secrets = (access.token, sport_token)
+            identity, access_token = _public_identity(name)
+            uid, email = identity.uid, identity.email
+            secrets = (access_token, sport_token)
             token = sport_token = None
             attributes.update({"session.id": f"mcp-{uid}", "user.id": uid})
         elif token:
@@ -202,11 +228,7 @@ class _RequestBoundary(Middleware):
         )
         with scope as span:
             if self.public:
-                calls = await asyncio.to_thread(cache.count, f"mcp-calls:{uid}", 60)
-                if calls is not None and calls > settings.public_mcp_calls_per_minute:
-                    log.warning("MCP call limit reached uid=%s tool=%s", uid, name)
-                    raise ToolError(f"Too many calls: at most {settings.public_mcp_calls_per_minute} a minute per account; try again in a minute.")
-            if self.public:
+                await _check_public_limit(uid, name)
                 log.info("MCP tool call uid=%s tool=%s", uid, name)
             handle = _identity.set(_Identity(token, sport_token, uid, telegram_id, email))
             try:
@@ -248,7 +270,9 @@ PUBLIC_INSTRUCTIONS = (
     "Browse Moodle using moodle_ls: begin at /, use returned IDs to navigate, and follow next_cursor for a complete listing. "
     "Combine recursive=true and glob to find entries by name in a subtree. "
     "Use moodle_read_text for a section description or module with has_text; use read_moodle_file for attachments. "
-    "Use moodle_search with an ID to search that subtree: hybrid ranks results; literal finds exact text in indexed chunks. "
+    "Use moodle_search with an ID to search that subtree: hybrid ranks results; literal finds substrings; regex matches "
+    "PostgreSQL regular expressions in indexed chunks. Clients with MCP Resources can also read moodle://courses "
+    "and the Moodle resource templates. "
     "The same file ID works in read_moodle_file, view_moodle_file and download_moodle_file (as its sha256 argument). "
     "When the text of read_moodle_file is doubtful (it has `ocr`) or garbled, view_moodle_file shows those pages as images. "
     "When asked to download originals, find the files and call download_moodle_file with their file IDs or full source SHA-256. "
@@ -281,7 +305,9 @@ def _build(*, public: bool, auth: AuthProvider | None = None) -> FastMCP:
             service["tools"] += 1
             service["tool_names"].append(declared.name)
 
-    if not public:
+    if public:
+        mcp_catix.register_moodle_resources(root)
+    else:
         @root.tool
         def service_status() -> dict[str, Any]:
             """Complete concrete tool names/counts by namespace, not upstream health or search matches."""
