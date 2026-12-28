@@ -112,16 +112,31 @@ def moodle_ls(
     id: str = "/",
     recursive: bool = False,
     kind: Literal["course", "section", "module", "file"] | None = None,
+    glob: Annotated[str | None, Field(min_length=1, max_length=200, pattern=r"^[^\x00]+$")] = None,
     cursor: Annotated[int, Field(ge=0)] = 0,
     limit: Annotated[int, Field(ge=1, le=100)] = 30,
     *, account: str = Depends(require_signed_in),
 ) -> dict:
     """Browse synced Moodle courses and their sections, modules and file occurrences. Pass / for courses, then an entry's
-    id to list its children. recursive lists descendants; kind filters them. Follow next_cursor until null for all results.
-    IDs are valid for the current sync and must be obtained again after course content changes."""
+    id to list its children. recursive lists descendants; kind filters them. glob matches entry names (not paths),
+    case-insensitively: * matches any number of characters, ? matches one. Use the same filters with next_cursor.
+    Sections and modules with has_text can be read with moodle_read_text. IDs refer to the current sync."""
     context = _context()
     selected = mcp_moodle_vfs.scope(account, context.verified_study_groups, id)
-    return mcp_moodle_vfs.listing(selected, recursive, cursor, limit, kind)
+    return mcp_moodle_vfs.listing(selected, recursive, cursor, limit, kind, glob)
+
+
+@tool(name="moodle_read_text", **metadata())
+def moodle_read_text(
+    id: str,
+    cursor: Annotated[int, Field(ge=0, lt=2**31 - 1)] = 0,
+    *, account: str = Depends(require_signed_in),
+) -> dict:
+    """Read the synced Markdown of a Moodle section description or module (page, assignment, etc.).
+    Use its ID from moodle_ls or moodle_search; follow next_cursor for more. Use read_moodle_file for attachments."""
+    context = _context()
+    selected = mcp_moodle_vfs.scope(account, context.verified_study_groups, id)
+    return mcp_moodle_vfs.read_text(selected, cursor)
 
 
 @tool(name="moodle_search", **metadata())

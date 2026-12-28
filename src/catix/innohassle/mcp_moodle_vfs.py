@@ -52,6 +52,8 @@ _NODES = moodle_sync.SCOPE_CTE + """, nodes AS (
     WHERE s.own OR (sec.shareable AND m.shareable)
 ) """
 _ORDER = "sort_course, course_id, sec_pos, mod_pos, position, id"
+_GLOB_TO_LIKE = str.maketrans({"*": "%", "?": "_", "%": r"\%", "_": r"\_", "\\": r"\\"})
+_TEXT_PAGE_CHARS = 12_000
 
 
 @dataclass(frozen=True)
@@ -112,17 +114,40 @@ def _item(row: dict) -> dict:
     if row["kind"] == "file":
         item.update(size_bytes=row["size_bytes"], pages=row["pages"],
                     status=moodle_sync.TEXT_STATUS["not_offered" if row["sha256"] is None else row["blob_status"]])
+    elif row["kind"] in ("section", "module"):
+        item["has_text"] = row["text_sha256"] is not None
     return item
 
 
-def listing(selected: Scope, recursive: bool, cursor: int, limit: int, kind: str | None) -> dict:
+def listing(selected: Scope, recursive: bool, cursor: int, limit: int, kind: str | None, glob: str | None) -> dict:
     where = f"({_subtree(selected)}) AND id <> %(parent)s" if recursive else "parent = %(parent)s"
     params = selected.params() | {"kind": kind, "limit": limit + 1, "offset": cursor}
+    if glob is not None:
+        where += " AND name ILIKE %(glob)s"
+        params["glob"] = glob.translate(_GLOB_TO_LIKE)
     with pg.connection() as conn:
         rows = conn.execute(_NODES + f"SELECT * FROM nodes WHERE {where} AND (%(kind)s::text IS NULL OR kind = %(kind)s) "
                             f"ORDER BY {_ORDER} LIMIT %(limit)s OFFSET %(offset)s", params).fetchall()
     return {"id": selected.parent, "entries": [_item(row) for row in rows[:limit]],
             "next_cursor": cursor + limit if len(rows) > limit else None}
+
+
+def read_text(selected: Scope, cursor: int) -> dict:
+    """Read synced Markdown independently of whether it has been indexed for search."""
+    if not (selected.parent.startswith(("section:", "module:"))):
+        raise ToolError("Expected a section or module ID; use read_moodle_file for files.")
+    params = selected.params() | {"start": cursor + 1, "length": _TEXT_PAGE_CHARS + 1}
+    with pg.connection() as conn:
+        row = conn.execute(_NODES + """
+            SELECT n.*, substring(t.text FROM %(start)s::integer FOR %(length)s) AS body
+            FROM nodes n LEFT JOIN moodle_texts t ON t.sha256 = n.text_sha256
+            WHERE n.id = %(parent)s
+        """, params).fetchone()
+    if row is None:
+        raise ToolError("No accessible Moodle item with that ID.")
+    body = row["body"] or ""
+    return {**_item(row), "text": body[:_TEXT_PAGE_CHARS],
+            "next_cursor": cursor + _TEXT_PAGE_CHARS if len(body) > _TEXT_PAGE_CHARS else None}
 
 
 def file(selected: Scope) -> moodle_files.MoodleFile:

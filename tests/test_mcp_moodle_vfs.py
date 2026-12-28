@@ -22,6 +22,7 @@ def moodle_db(docs_db):
             url text, size_bytes bigint, modified_at timestamptz, sha256 text);
         CREATE TEMP TABLE moodle_blobs (sha256 text, suffix text, size_bytes bigint, data bytea, status text, pages int,
             note text, outline jsonb, method text);
+        CREATE TEMP TABLE moodle_texts (sha256 text PRIMARY KEY, text text NOT NULL);
         CREATE TEMP TABLE moodle_blob_chunks (id bigint, sha256 text, text_sha256 text, page int, seq int, heading text, text text);
     """)
     sha = "ab" * 32
@@ -69,6 +70,57 @@ def test_tree_pagination_duplicate_occurrences_and_scope(server, moodle_db, monk
     stranger = sign_in(server, uid="stranger", email="stranger@innopolis.university")["access_token"]
     assert call(server, "moodle_ls", {"id": "/"}, token=stranger).structured_content["entries"] == []
     assert call(server, "moodle_ls", {"id": "course:1"}, token=stranger).is_error
+
+
+def test_glob_filters_names_before_paginating_recursive_results(server, moodle_db):
+    moodle_db.execute("UPDATE moodle_files SET filename = '05_100%sample.PDF' WHERE course_id = 1 AND module_id = 5")
+    moodle_db.execute("UPDATE moodle_files SET filename = '06_100%bonus.pdf' WHERE course_id = 1 AND module_id = 6")
+    moodle_db.execute("UPDATE moodle_files SET filename = '07X100Xsecret.pdf' WHERE course_id = 1 AND module_id = 7")
+    token = sign_in(server)["access_token"]
+    args = {"id": "course:1", "recursive": True, "kind": "file", "glob": "0?_100%*.pdf", "limit": 1}
+    first = call(server, "moodle_ls", args, token=token).structured_content
+    assert [entry["name"] for entry in first["entries"]] == ["05_100%sample.PDF"]
+    assert first["next_cursor"] is not None
+    last = call(server, "moodle_ls", {**args, "cursor": first["next_cursor"]}, token=token).structured_content
+    assert [entry["name"] for entry in last["entries"]] == ["06_100%bonus.pdf"]
+    assert last["next_cursor"] is None
+    direct = call(server, "moodle_ls", {**args, "recursive": False}, token=token).structured_content
+    assert direct["entries"] == []
+
+
+def test_reads_synced_module_and_section_markdown_without_a_search_index(server, moodle_db):
+    markdown = "# Задание\n\n" + "Прочитайте и решите.\n" * 800 + "Последняя строка."
+    moodle_db.execute("UPDATE moodle_modules SET text_sha256 = 'unindexed' WHERE course_id = 1 AND module_id = 5")
+    moodle_db.execute("INSERT INTO moodle_texts VALUES ('unindexed', %s), ('intro', '## Overview')", (markdown,))
+    token = sign_in(server)["access_token"]
+    tree = call(server, "moodle_ls", {"id": "section:1:7"}, token=token).structured_content
+    [module] = tree["entries"]
+    assert module["has_text"]
+    first = call(server, "moodle_read_text", {"id": module["id"]}, token=token).structured_content
+    assert len(first["text"]) < len(markdown) and first["next_cursor"] is not None
+    last = call(server, "moodle_read_text", {"id": module["id"], "cursor": first["next_cursor"]}, token=token).structured_content
+    assert first["text"] + last["text"] == markdown
+    assert last["next_cursor"] is None and last["url"] == "https://m/1"
+    section = call(server, "moodle_read_text", {"id": "section:1:7"}, token=token).structured_content
+    assert section["text"] == "## Overview"
+    empty = call(server, "moodle_read_text", {"id": "module:1:6"}, token=token).structured_content
+    assert not empty["has_text"] and empty["text"] == "" and empty["next_cursor"] is None
+    assert call(server, "moodle_read_text", {"id": "file:1:5:0"}, token=token).is_error
+
+
+def test_shared_course_text_excludes_hidden_sections_and_modules(server, moodle_db):
+    moodle_db.execute("UPDATE moodle_modules SET text_sha256 = 'hidden' WHERE course_id = 1 AND module_id = 7")
+    moodle_db.execute("UPDATE moodle_sections SET summary_sha256 = 'hidden' WHERE course_id = 1 AND section_id = 9")
+    moodle_db.execute("INSERT INTO moodle_texts VALUES ('hidden', 'Private teaching notes'), ('intro', 'Shared introduction')")
+    owner = sign_in(server)["access_token"]
+    hidden = ("section:1:9", "module:1:7")
+    for node in hidden:
+        assert call(server, "moodle_read_text", {"id": node}, token=owner).structured_content["text"] == "Private teaching notes"
+    bob = sign_in(server, uid="bob", email="bob@innopolis.university")["access_token"]
+    shared = call(server, "moodle_read_text", {"id": "section:1:7"}, token=bob).structured_content
+    assert shared["shared"] and shared["text"] == "Shared introduction"
+    for node in hidden:
+        assert call(server, "moodle_read_text", {"id": node}, token=bob).is_error
 
 
 def test_literal_search_is_scoped_paginated_and_treats_percent_as_literal(server, moodle_db):
