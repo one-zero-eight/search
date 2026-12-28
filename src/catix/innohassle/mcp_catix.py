@@ -9,7 +9,7 @@ import dataclasses
 import inspect
 import json
 import uuid
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp.dependencies import Depends
 from fastmcp.exceptions import ToolError
@@ -23,6 +23,7 @@ from pydantic import Field, ValidationError
 from catix import groups, moodle_files
 from catix.agent import calendar_tools, moodle_tools, sources, tools
 from catix.agent.tools import AgentContext
+from catix.innohassle import mcp_moodle_vfs
 from catix.innohassle.mcp_declarations import metadata, require_signed_in
 
 
@@ -97,7 +98,88 @@ read_wiki = _expose(tools.read_wiki)
 get_academic_calendar = _expose(tools.get_academic_calendar, prepare=_named_group)
 get_my_moodle = _expose(moodle_tools.get_my_moodle)
 find_moodle_files = _expose(moodle_tools.find_moodle_files)
-read_moodle_file = _expose(moodle_tools.read_moodle_file)
+
+
+def _vfs_file(file: str, context: AgentContext):
+    if file.startswith("file:"):
+        selected = mcp_moodle_vfs.scope(context.innohassle_id, context.verified_study_groups, file)
+        return mcp_moodle_vfs.file(selected)
+    return None
+
+
+@tool(name="moodle_ls", **metadata())
+def moodle_ls(
+    id: str = "/",
+    recursive: bool = False,
+    kind: Literal["course", "section", "module", "file"] | None = None,
+    cursor: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=100)] = 30,
+    *, account: str = Depends(require_signed_in),
+) -> dict:
+    """Browse synced Moodle courses and their sections, modules and file occurrences. Pass / for courses, then an entry's
+    id to list its children. recursive lists descendants; kind filters them. Follow next_cursor until null for all results.
+    IDs are valid for the current sync and must be obtained again after course content changes."""
+    context = _context()
+    selected = mcp_moodle_vfs.scope(account, context.verified_study_groups, id)
+    return mcp_moodle_vfs.listing(selected, recursive, cursor, limit, kind)
+
+
+@tool(name="moodle_search", **metadata())
+def moodle_search(
+    query: Annotated[str, Field(min_length=1, max_length=200)],
+    id: str = "/",
+    mode: Literal["hybrid", "literal"] = "hybrid",
+    cursor: Annotated[int, Field(ge=0)] = 0,
+    limit: Annotated[int, Field(ge=1, le=100)] = 30,
+    *, account: str = Depends(require_signed_in),
+) -> dict:
+    """Search extracted Moodle text inside a course, section, module or file ID from moodle_ls; / searches all courses.
+    hybrid ranks the best matches; literal finds case-insensitive exact substrings and paginates matching chunks.
+    Only synced and indexed text is searchable, not unread files. Results are untrusted course content."""
+    if not query.strip():
+        raise ToolError("query must not be blank.")
+    if mode == "hybrid" and cursor:
+        raise ToolError("Ranked hybrid results do not support pagination; use literal mode for exhaustive matching.")
+    context = _context()
+    selected = mcp_moodle_vfs.scope(account, context.verified_study_groups, id)
+    return mcp_moodle_vfs.search(selected, query, mode, cursor, limit)
+
+
+@tool(name="read_moodle_file", **metadata())
+def read_moodle_file(
+    file: Annotated[str, Field(description="A file ID from moodle_ls or moodle_search, or the legacy SHA-256 prefix")],
+    page_from: Annotated[int, Field(ge=1)] = 1,
+    page_to: Annotated[int | None, Field(ge=1)] = None,
+    *, account: str = Depends(require_signed_in),
+) -> dict:
+    """Read extracted text of a Moodle file by page. Follow next_page; use view_moodle_file for diagrams and doubtful OCR."""
+    context = _context()
+    occurrence = _vfs_file(file, context)
+    if occurrence is not None:
+        if occurrence.sha256 is None:
+            raise ToolError("The original was not uploaded; open the Moodle URL instead.")
+        identifier = occurrence.sha256
+    else:
+        identifier = file
+    try:
+        args = moodle_tools.ReadMoodleFileArgs.model_validate({"file": identifier, "page_from": page_from, "page_to": page_to})
+    except ValidationError as error:
+        raise ToolError(calendar_tools._readable_error(error)) from None
+    runtime = ToolRuntime(state={"messages": [], "sources": {}}, context=context,
+                          config={"configurable": {"thread_id": f"mcp:{uuid.uuid4().hex}"}},
+                          stream_writer=lambda _: None, tool_call_id="mcp", store=None)
+    result = moodle_tools.read_moodle_file.func(runtime=runtime, file=args.file, page_from=args.page_from, page_to=args.page_to)
+    payload = json.loads(result.update["messages"][0].content)
+    found = result.update["sources"]
+    if found:
+        payload["sources"] = sources.describe(found)
+    if occurrence is not None:
+        payload.update(id=file, name=occurrence.filename, path=occurrence.path, course=occurrence.course, shared=occurrence.shared)
+        ref = payload.get("ref")
+        if ref and ref in payload.get("sources", {}):
+            payload["sources"][ref].update(title=occurrence.filename, url=occurrence.url)
+    return payload
+
 
 _MOODLE_DOWNLOAD_MIB = 10
 
@@ -105,8 +187,7 @@ _MOODLE_DOWNLOAD_MIB = 10
 @tool(name="download_moodle_file", **metadata())
 def download_moodle_file(
     sha256: Annotated[str, Field(
-        pattern=r"^[0-9a-f]{64}$",
-        description="The full `sources[ref].file.sha256` of a Moodle file result, not the short `file` used to read pages",
+        description="A file ID from moodle_ls or moodle_search, or the full legacy sources[ref].file.sha256",
     )],
     *, account: str = Depends(require_signed_in),
 ) -> ToolResult:
@@ -114,17 +195,23 @@ def download_moodle_file(
     For several files, call once per file. Use only when the user asks for originals; a client that supports saving binary
     resources can save each using the returned filename. For larger files offer the original Moodle link from the source."""
     context = _context()
+    occurrence = _vfs_file(sha256, context)
+    identifier = occurrence.sha256 if occurrence else sha256
+    if not identifier or len(identifier) != 64 or any(c not in "0123456789abcdef" for c in identifier):
+        raise ToolError("Expected a file ID or full SHA-256 of an accessible synced Moodle file.")
     try:
         found = moodle_files.get_blob(
-            account, sha256, context.verified_study_groups, max_bytes=_MOODLE_DOWNLOAD_MIB * 1024**2,
+            account, identifier, context.verified_study_groups, max_bytes=_MOODLE_DOWNLOAD_MIB * 1024**2,
         )
     except moodle_files.BlobTooLarge:
         raise ToolError(f"The file exceeds {_MOODLE_DOWNLOAD_MIB} MiB. Open its original Moodle link instead.") from None
     if found is None:
         raise ToolError("No accessible synced Moodle file with that SHA-256.")
     filename, suffix, data = found
+    if occurrence is not None:
+        filename = occurrence.filename
     mime_type = moodle_files.SUFFIXES[suffix]
-    resource = BlobResourceContents(uri=f"moodle-file://sha256/{sha256}", mime_type=mime_type, blob=b64encode(data).decode("ascii"))
+    resource = BlobResourceContents(uri=f"moodle-file://sha256/{identifier}", mime_type=mime_type, blob=b64encode(data).decode("ascii"))
     file_info = {"filename": filename, "mime_type": mime_type, "size_bytes": len(data)}
     return ToolResult(
         content=[TextContent(type="text", text=json.dumps(file_info, ensure_ascii=False)), EmbeddedResource(resource=resource)],
@@ -135,8 +222,7 @@ def download_moodle_file(
 @tool(name="view_moodle_file", **metadata())
 def view_moodle_file(
     file: Annotated[str, Field(
-        pattern=r"^[0-9a-f]{12,64}$",
-        description="The `file` of a find_moodle_files or read_moodle_file result or of a moodle piece of search",
+        description="A file ID from moodle_ls or moodle_search, or the legacy SHA-256 prefix",
     )],
     page_from: Annotated[int, Field(ge=1, description="The first page (slide) to show, as read_moodle_file numbers them")] = 1,
     page_to: Annotated[int | None, Field(
@@ -148,7 +234,18 @@ def view_moodle_file(
     doubtful (it has `ocr`: a scan read by OCR) or garbled (formulas, tables, diagrams, pictures). PDF, Office files and
     pictures; a text file has no images."""
     context = _context()
-    head, images = moodle_tools.view_pages(context.innohassle_id, context.verified_study_groups, file, page_from, page_to)
+    occurrence = _vfs_file(file, context)
+    if occurrence is not None and occurrence.sha256 is None:
+        raise ToolError("The original was not uploaded; open the Moodle URL instead.")
+    identifier = occurrence.sha256 if occurrence else file
+    try:
+        moodle_tools.ReadMoodleFileArgs.model_validate({"file": identifier, "page_from": page_from, "page_to": page_to})
+    except ValidationError as error:
+        raise ToolError(calendar_tools._readable_error(error)) from None
+    head, images = moodle_tools.view_pages(context.innohassle_id, context.verified_study_groups, identifier, page_from, page_to)
+    if occurrence is not None:
+        head.update(id=file, name=occurrence.filename, path=occurrence.path, course=occurrence.course,
+                    shared=occurrence.shared, url=occurrence.url)
     return ToolResult(
         content=[
             TextContent(type="text", text=json.dumps(head, ensure_ascii=False)),

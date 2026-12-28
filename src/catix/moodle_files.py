@@ -607,6 +607,21 @@ def search(
                WHERE x.text_sha256 IS NOT NULL""",
             arrays,
         )
+    fused = search_candidates(queries, shas, text_shas, limit, rerank)
+    if not fused:
+        return []
+    with pg.connection() as conn:
+        params = {**arrays, "ids": fused}
+        found_hits = {r["chunk_id"]: _file_hit(r) for r in conn.execute(_FILE_PIECES, params).fetchall()}
+        found_hits |= {r["chunk_id"]: _text_hit(r) for r in conn.execute(_TEXT_PIECES, params).fetchall()}
+    hits = [found_hits[i] for i in fused if i in found_hits]
+    if not rerank:
+        return hits
+    return rank_hits(queries, hits, limit)
+
+
+def search_candidates(queries: list[str], shas: list[str], text_shas: list[str], limit: int, rerank: bool = True) -> list[int]:
+    """Rank chunks only within the caller's already authorized file and course-text hashes."""
     if not shas and not text_shas:
         return []
     vectors = _embed_all(queries)
@@ -639,25 +654,17 @@ def search(
             per_query.append(_rrf(bm25, nearest))
     per_query = [scores for scores in per_query if scores]
     reranking = settings.reranker_route is not None and rerank
-    fused = _combine(per_query, max(limit, settings.docs_rerank_candidates) if reranking or not rerank else limit, reserve=1)
-    if not fused:
-        return []
-    with pg.connection() as conn:
-        params = {**arrays, "ids": fused}
-        found_hits = {r["chunk_id"]: _file_hit(r) for r in conn.execute(_FILE_PIECES, params).fetchall()}
-        found_hits |= {r["chunk_id"]: _text_hit(r) for r in conn.execute(_TEXT_PIECES, params).fetchall()}
-    hits = [found_hits[i] for i in fused if i in found_hits]
-    if not rerank:
-        return hits
-    return _rerank(queries, hits, limit) if reranking else hits[:limit]
+    return _combine(per_query, max(limit, settings.docs_rerank_candidates) if reranking or not rerank else limit, reserve=1)
 
 
 def rerank_document(h: MoodleHit) -> str:
     return f"{h.path}\n{h.heading}\n{h.text[:settings.rerank_max_chars]}"
 
 
-def _rerank(queries: list[str], hits: list[MoodleHit], limit: int) -> list[MoodleHit]:
+def rank_hits(queries: list[str], hits: list[MoodleHit], limit: int) -> list[MoodleHit]:
     """As db.docs._rerank: the best score over the queries orders the hits, the second best is their `relevance`."""
+    if settings.reranker_route is None:
+        return hits[:limit]
     if not hits:
         return hits
     documents = [rerank_document(h) for h in hits]
