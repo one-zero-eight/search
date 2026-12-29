@@ -1,0 +1,46 @@
+{
+  "uid": "catix-answer-feedback",
+  "title": "Catix Answer Feedback",
+  "description": "Current votes on answers created in the selected time range; a later vote replaces the previous vote and comment. Questions and answers may contain private data.",
+  "tags": ["catix", "feedback"],
+  "schemaVersion": 39,
+  "editable": false,
+  "refresh": "1m",
+  "time": {"from": "now-7d", "to": "now"},
+  "panels": [
+    {
+      "id": 1,
+      "title": "👍 Likes",
+      "type": "stat",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 4},
+      "datasource": {"type": "grafana-postgresql-datasource", "uid": "catix-feedback-postgres"},
+      "options": {"graphMode": "none", "colorMode": "value"},
+      "targets": [{"refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT count(*) AS likes FROM monitoring.answer_feedback WHERE $__timeFilter(created_at) AND feedback = 'like'"}]
+    },
+    {
+      "id": 2,
+      "title": "👎 Dislikes",
+      "type": "stat",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 4},
+      "datasource": {"type": "grafana-postgresql-datasource", "uid": "catix-feedback-postgres"},
+      "options": {"graphMode": "none", "colorMode": "value"},
+      "targets": [{"refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT count(*) AS dislikes FROM monitoring.answer_feedback WHERE $__timeFilter(created_at) AND feedback = 'dislike'"}]
+    },
+    {
+      "id": 3,
+      "title": "Rated answers",
+      "description": "Current vote and comment; time is when the answer was created. Trace links work while Tempo retains the trace.",
+      "type": "table",
+      "gridPos": {"x": 0, "y": 4, "w": 24, "h": 18},
+      "datasource": {"type": "grafana-postgresql-datasource", "uid": "catix-feedback-postgres"},
+      "options": {"showHeader": true, "cellHeight": "lg", "footer": {"show": false}},
+      "fieldConfig": {
+        "defaults": {"custom": {"cellOptions": {"type": "auto"}, "inspect": true}},
+        "overrides": [
+          {"matcher": {"id": "byName", "options": "trace_id"}, "properties": [{"id": "links", "value": [{"title": "Open trace", "url": "/explore?schemaVersion=1&orgId=1&panes=%7B%22left%22:%7B%22datasource%22:%22tempo%22,%22queries%22:%5B%7B%22refId%22:%22A%22,%22datasource%22:%7B%22type%22:%22tempo%22,%22uid%22:%22tempo%22%7D,%22queryType%22:%22traceId%22,%22query%22:%22${__value.raw}%22%7D%5D,%22range%22:%7B%22from%22:%22now-30d%22,%22to%22:%22now%22%7D%7D%7D"}]}]}
+        ]
+      },
+      "targets": [{"refId": "A", "format": "table", "rawQuery": true, "rawSql": "SELECT created_at AS \"Answer created\", question AS \"Question\", answer AS \"Answer\", feedback AS \"Vote\", comment AS \"Comment\", trace_id FROM monitoring.answer_feedback WHERE $__timeFilter(created_at) ORDER BY created_at DESC, answer_id DESC LIMIT 500"}]
+    }
+  ]
+}

@@ -93,6 +93,32 @@ def test_a_chat_keeps_its_answers_and_votes(owner):
     assert [c.chat_id for c in chats.of_user(owner)] == [empty, chat_id]  # the last answered first
 
 
+def test_feedback_monitoring_exposes_only_rated_answers(owner):
+    chat_id = chats.start(owner, "private chat")
+    vote_id = f"{chat_id}-feedback"
+    chats.save_answer(answer(chat_id, "rated", ask_query_id=vote_id), "0123456789abcdef0123456789abcdef", "cp")
+    chats.save_answer(answer(chat_id, "unrated"), None, "cp")
+    assert chats.vote(vote_id, owner, "dislike", "incorrect")
+    with pg.connection() as conn:
+        with conn.transaction():
+            conn.execute("SET LOCAL ROLE catix_feedback_reader")
+            rows = conn.execute(
+                "SELECT question, answer, feedback, comment, trace_id FROM monitoring.answer_feedback WHERE answer = %s",
+                ("rated",),
+            ).fetchall()
+            assert [(r["question"], r["answer"], r["feedback"], r["comment"], r["trace_id"]) for r in rows] == [
+                ("q:rated", "rated", "dislike", "incorrect", "0123456789abcdef0123456789abcdef")
+            ]
+            assert conn.execute("SELECT count(*) AS n FROM monitoring.answer_feedback WHERE answer = %s", ("unrated",)).fetchone()["n"] == 0
+            assert not conn.execute("SELECT has_table_privilege(current_user, 'public.api_answers', 'SELECT') AS allowed").fetchone()["allowed"]
+            assert not conn.execute("SELECT has_table_privilege(current_user, 'public.api_chats', 'SELECT') AS allowed").fetchone()["allowed"]
+    assert chats.vote(vote_id, owner, "like", None)
+    with pg.connection() as conn:
+        row = conn.execute("SELECT feedback, comment FROM monitoring.answer_feedback WHERE trace_id = %s",
+                           ("0123456789abcdef0123456789abcdef",)).fetchone()
+        assert (row["feedback"], row["comment"]) == ("like", None)
+
+
 def test_a_deleted_chat_goes_with_its_answers(owner):
     chat_id = chats.start(owner, "удалить")
     kept = chats.start(owner, "оставить")

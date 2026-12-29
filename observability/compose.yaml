@@ -43,6 +43,7 @@ services:
     environment:
       GF_SECURITY_ADMIN_PASSWORD__FILE: /var/lib/grafana/initial-admin-password
       GF_SECURITY_SECRET_KEY__FILE: /var/lib/grafana/secret-key
+      GRAFANA_FEEDBACK_DB_PASSWORD: ${GRAFANA_FEEDBACK_DB_PASSWORD:-}
       GF_AUTH_ANONYMOUS_ENABLED: "false"
       GF_USERS_ALLOW_SIGN_UP: "false"
       GF_ANALYTICS_REPORTING_ENABLED: "false"

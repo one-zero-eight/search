@@ -29,3 +29,17 @@ datasources:
     access: proxy
     url: http://loki:3100
     editable: false
+  - name: Catix Feedback
+    uid: catix-feedback-postgres
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: db:5432
+    user: catix_feedback_reader
+    editable: false
+    jsonData:
+      database: ctx
+      sslmode: disable
+      postgresVersion: 1700
+      maxOpenConns: 4
+    secureJsonData:
+      password: $GRAFANA_FEEDBACK_DB_PASSWORD

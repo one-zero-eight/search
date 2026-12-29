@@ -472,6 +472,24 @@ CREATE TABLE IF NOT EXISTS api_answers (
 -- Full OpenTelemetry trace ID when traced. Keep any legacy span_id untouched: it cannot identify a trace.
 ALTER TABLE api_answers ADD COLUMN IF NOT EXISTS trace_id text;
 CREATE INDEX IF NOT EXISTS api_answers_chat_idx ON api_answers (chat_id, id);
+CREATE INDEX IF NOT EXISTS api_answers_feedback_created_idx ON api_answers (created_at DESC, id DESC)
+    WHERE feedback IN ('like', 'dislike');
+
+-- Grafana may read rated answers, not chat history, account IDs, attachments or agent state.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'catix_feedback_reader') THEN
+        CREATE ROLE catix_feedback_reader NOLOGIN;
+    END IF;
+END $$;
+CREATE SCHEMA IF NOT EXISTS monitoring;
+CREATE OR REPLACE VIEW monitoring.answer_feedback WITH (security_barrier = true) AS
+SELECT id AS answer_id, created_at, feedback, comment, trace_id,
+       response->>'query' AS question, response->>'answer' AS answer
+FROM public.api_answers
+WHERE feedback IN ('like', 'dislike');
+GRANT USAGE ON SCHEMA monitoring TO catix_feedback_reader;
+GRANT SELECT ON monitoring.answer_feedback TO catix_feedback_reader;
 UPDATE api_answers SET response = response - 'guardrail' WHERE response->>'guardrail' = 'small_talk';  -- the small talk label was removed
 -- A question whose answer waits for the user's decision on actions in InNoHassle (HumanInTheLoopMiddleware, api/ask.py): the
 -- checkpoint the agent paused at, which the decision resumes, and what the client got (AskResponses with its `approval`,

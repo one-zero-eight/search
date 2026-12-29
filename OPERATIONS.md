@@ -101,7 +101,22 @@ unset GRAFANA_SERVICE_ACCOUNT_TOKEN
 { span:name = "question" } | select(span.input.value, span.output.value)
 ```
 
-Для MCP используйте `{ span.openinference.span.kind = "TOOL" && (span.catix.trace.kind = "mcp" || resource.service.name = "catix-mcp") } | select(span.input.value, span.output.value)`. Условие по старому имени сервиса сохраняет поиск исторических трейсов. Payload доступен в атрибутах спана. Оценка пользователя появляется позже и не изменяет ранее отправленный спан; для таблицы с оценкой нужен отдельный источник PostgreSQL и связь по `api_answers.trace_id`.
+Для MCP используйте `{ span.openinference.span.kind = "TOOL" && (span.catix.trace.kind = "mcp" || resource.service.name = "catix-mcp") } | select(span.input.value, span.output.value)`. Условие по старому имени сервиса сохраняет поиск исторических трейсов. Payload доступен в атрибутах спана. Оценка пользователя появляется позже и не изменяет ранее отправленный спан. Из дашборда отзывов можно открыть исходный трейс по его ID, пока он хранится в Tempo.
+
+## Catix Answer Feedback (отзывы на ответы)
+
+Дашборд **Dashboards → Catix → Catix Answer Feedback** показывает текущие 👍/👎 и таблицу «вопрос → ответ → оценка → комментарий». Диапазон времени выбирает ответы по дате их создания, а не по дате выставления оценки. Повторный голос заменяет предыдущий.
+
+Включайте источник **Catix Feedback** только в Grafana, где все пользователи организации допущены к чтению вопросов, ответов и комментариев: ограничение доступа к папке дашборда не ограничивает запросы к источнику данных. Источник не читает историю чатов или аккаунты; он видит только оценённые ответы.
+
+После применения `catix-db init` откройте `dc exec db psql -U ctx -d ctx` (локально `docker compose` вместо `dc`) и задайте отдельный пароль роли:
+ 
+```sql
+\password catix_feedback_reader
+ALTER ROLE catix_feedback_reader LOGIN;
+```
+
+Запишите тот же пароль в `.env` как `GRAFANA_FEEDBACK_DB_PASSWORD` и примените `dc up -d --no-deps --force-recreate grafana`. Без этого роль по умолчанию не может подключаться, а дашборд не получает данные. Чтобы отозвать доступ, выполните `ALTER ROLE catix_feedback_reader NOLOGIN;`, удалите значение из `.env` и пересоздайте Grafana, чтобы закрыть её старые соединения.
 
 ## Prometheus (метрики)
 
