@@ -7,7 +7,6 @@ instead of thousands, while a lone message is written without delay.
 
 import asyncio
 import logging
-import threading
 
 from catix.db import store
 from catix.ingest import publish as stream_out
@@ -20,9 +19,8 @@ RETRY_MAX_SECONDS = 30.0
 
 
 class Writer:
-    def __init__(self, wake: threading.Event | None = None) -> None:
+    def __init__(self) -> None:
         self._queue: asyncio.Queue[tuple[store.ChatInfo, store.Message]] = asyncio.Queue(QUEUE_LIMIT)
-        self._wake = wake  # Tells the embedding workers that there is something new to embed.
         self._busy = False  # A batch is being written right now.
 
     async def put(self, chat: store.ChatInfo, message: store.Message) -> None:
@@ -66,6 +64,4 @@ class Writer:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, RETRY_MAX_SECONDS)
                 continue
-            if self._wake:
-                self._wake.set()
             return

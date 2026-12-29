@@ -42,6 +42,13 @@ def test_redirects_and_old_versions_make_no_document(docs_db):
     assert eduwiki.compile_all() == []
 
 
+def test_a_page_with_an_oversized_table_does_not_stop_rebuild(docs_db):
+    """DOCS-WIKI-TABLE-SPANS: malformed expansion cannot block unrelated pages."""
+    add(docs_db, 8, "Invalid Table", LONG + '\n{|\n|-\n| rowspan="100000" | cell\n|}\n')
+    add(docs_db, 9, "Valid Page", LONG)
+    assert [doc.meta["title"] for doc in eduwiki.compile_all()] == ["Valid Page"]
+
+
 def test_the_manifest_is_read_from_the_snapshot(docs_db):
     add(docs_db, 7, "Some Page", f"= Some Page =\n\n{LONG}")
     docs_db.execute("INSERT INTO eduwiki_pages (pageid, ns, title, revid, deleted) VALUES (8, 0, 'Gone', 108, true)")

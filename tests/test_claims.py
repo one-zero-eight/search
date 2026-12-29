@@ -96,6 +96,16 @@ def test_unrelated_official_record_cannot_authorize_a_claim(ref):
     assert dropped and "Не нашёл" in cleaned
 
 
+def test_rejected_claim_does_not_log_private_sentence(caplog):
+    """Scan secf_02bc37dc65aac4fa152b7c64: dropping an answer must not disclose what it quoted."""
+    from catix.agent.core import clean
+
+    private = "private attachment reference 7A9B"
+    answer = clean([], f"The administration says {private}.\nPlease contact the office.")
+    assert answer == "Please contact the office."
+    assert private not in caplog.text
+
+
 def test_the_agent_checks_the_records_of_the_results_not_its_own_attribution():
     from langchain_core.messages import ToolMessage
 

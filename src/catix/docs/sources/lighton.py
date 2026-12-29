@@ -13,14 +13,13 @@ leaves the document queued for another attempt; regulations.ocr_text falls back 
 import base64
 import io
 import re
-import subprocess
-import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
 
+from catix.docs.sources import raster
 from catix.settings import settings
 
 METHOD = "ocr (LightOnOCR)"
@@ -180,18 +179,13 @@ def text_of_pdf(pdf: Path, *, marked: bool = False) -> str | None:
     a page could not be read (the caller leaves the document queued)."""
     if not available():
         return None
-    with tempfile.TemporaryDirectory(prefix="lighton-") as work:
-        subprocess.run(["pdftoppm", "-r", str(DPI), "-png", str(pdf), str(Path(work) / "p")], check=True)
-        pngs = sorted(Path(work).glob("p-*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
-        futures = [page_pool().submit(read_page, png) for png in pngs]
-        try:
-            pages = [f.result() for f in futures]
-        except (httpx.HTTPError, KeyError, ValueError) as e:
-            for f in futures:  # the scan stays queued: cancel unsent pages and wait for those already being read
-                f.cancel()
-            wait(futures)  # (they read the images of this folder)
-            print(f"  lighton failed ({type(e).__name__}: {e}), scan stays queued", flush=True)
-            return None
+    try:
+        pages = raster.read_pages(pdf, DPI, page_pool(), read_page)
+    except raster.RasterLimit:
+        raise
+    except (httpx.HTTPError, KeyError, ValueError, OSError) as e:
+        print(f"  lighton failed ({type(e).__name__}: {e}), scan stays queued", flush=True)
+        return None
     return text_of_pages(pages, marked=marked)
 
 

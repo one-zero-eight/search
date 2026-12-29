@@ -1,6 +1,8 @@
 .venv
 .git
 data
+backups
+**/catix-*.sql.gz
 raw
 wiki
 experiments

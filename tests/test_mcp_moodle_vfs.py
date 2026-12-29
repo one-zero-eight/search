@@ -26,6 +26,7 @@ def moodle_db(docs_db):
             url text, size_bytes bigint, modified_at timestamptz, sha256 text);
         CREATE TEMP TABLE moodle_blobs (sha256 text, suffix text, size_bytes bigint, data bytea, status text, pages int,
             note text, outline jsonb, method text);
+        CREATE TEMP TABLE moodle_blob_grants (innohassle_id text, sha256 text, PRIMARY KEY (innohassle_id, sha256));
         CREATE TEMP TABLE moodle_texts (sha256 text PRIMARY KEY, text text NOT NULL);
         CREATE TEMP TABLE moodle_blob_chunks (id bigint, sha256 text, text_sha256 text, page int, seq int, heading text, text text);
     """)
@@ -46,6 +47,7 @@ def moodle_db(docs_db):
         ('alice', 1, 7, 0, 'secret.pdf', 'https://m/secret', 10, NULL, %s),
         ('alice', 2, 8, 0, 'analysis.pdf', 'https://m/analysis', 10, NULL, %s)""", (sha, sha, sha, sha))
     docs_db.execute("INSERT INTO moodle_blobs VALUES (%s, '.pdf', 10, %s, 'done', 2, NULL, '[]', 'pdf')", (sha, b'0123456789'))
+    docs_db.execute("INSERT INTO moodle_blob_grants VALUES ('alice', %s)", (sha,))
     docs_db.execute("""INSERT INTO moodle_blob_chunks VALUES
         (1, %s, NULL, 1, 0, 'One', 'Gradient descent and 100%% literal.'),
         (2, %s, NULL, 2, 1, 'Two', 'Second gradient example.'),
@@ -172,6 +174,8 @@ def test_hybrid_search_with_real_index_stays_within_the_selected_section(server,
         (search_text::pdb.simple('stemmer=english', 'alias=search_text_en')), sha256, text_sha256)""")
     sha = "cd" * 32
     moodle_db.execute("UPDATE moodle_files SET sha256 = %s WHERE course_id = 2", (sha,))
+    moodle_db.execute("INSERT INTO moodle_blobs VALUES (%s, '.pdf', 1, %s, 'done', 1, NULL, '[]', 'pdf')", (sha, b"x"))
+    moodle_db.execute("INSERT INTO moodle_blob_grants VALUES ('alice', %s)", (sha,))
     moodle_db.execute("INSERT INTO moodle_blob_chunks VALUES (5, %s, NULL, 1, 0, 'Analysis', 'gradient outside', 'gradient outside')", (sha,))
     monkeypatch.setattr(moodle_files, "_embed_all", lambda queries: [])
     token = sign_in(server)["access_token"]
@@ -281,6 +285,38 @@ def test_resources_require_oauth_and_share_the_tool_rate_limit(server, moodle_db
             with pytest.raises(MCPError, match="Too many calls"):
                 await client.read_resource("moodle://courses")
     asyncio.run(run())
+
+
+def test_unverified_occurrence_cannot_read_or_relabel_moodle_blobs(server, moodle_db, monkeypatch):
+    """Regression: secf_502b472966e238f7532da9cc, including a digest whose blob predates grant tracking."""
+    from catix import groups
+
+    sha = "ab" * 32
+    legacy = "ac" * 32
+    moodle_db.execute("INSERT INTO moodle_blobs VALUES (%s, '.pdf', 1, %s, 'done', 1, NULL, '[]', 'pdf')", (legacy, b"x"))
+    moodle_db.execute("INSERT INTO moodle_blob_chunks VALUES (5, %s, NULL, 1, 0, 'Legacy', 'gradient legacy')", (legacy,))
+    moodle_db.execute("INSERT INTO moodle_courses VALUES ('bob', 3, 'Own', 'OWN', now())")
+    moodle_db.execute("INSERT INTO moodle_sections VALUES ('bob', 3, 7, 0, 'Week 1', NULL, true)")
+    moodle_db.execute("INSERT INTO moodle_modules VALUES ('bob', 3, 5, 7, 0, 'Lecture', 'resource', NULL, NULL, true)")
+    moodle_db.execute("""INSERT INTO moodle_files VALUES
+        ('bob', 3, 5, 0, 'manifest.pdf', 'https://m/manifest', 10, NULL, %s),
+        ('bob', 3, 5, 1, 'legacy.pdf', 'https://m/legacy', 1, NULL, %s)""", (sha, legacy))
+    monkeypatch.setattr(groups, "integration_groups", lambda email: [])
+    bob = sign_in(server, uid="bob", email="bob@innopolis.university")["access_token"]
+    listed = call(server, "moodle_ls", {"id": "module:3:5"}, token=bob).structured_content
+    assert [f["status"] for f in listed["entries"]] == ["not_uploaded", "not_uploaded"]
+    for file in ("file:3:5:0", "file:3:5:1", sha, legacy):
+        assert call(server, "download_moodle_file", {"sha256": file}, token=bob).is_error
+    for tool in ("read_moodle_file", "view_moodle_file"):
+        assert call(server, tool, {"file": "file:3:5:0"}, token=bob).is_error
+    for mode in ("hybrid", "literal", "regex"):
+        result = call(server, "moodle_search", {"query": "gradient", "mode": mode}, token=bob)
+        assert not result.is_error and result.structured_content["matches"] == []
+
+    monkeypatch.setattr(groups, "integration_groups", lambda email: ["B26-DSAI-04"])
+    shared = sign_in(server, uid="carol", email="carol@innopolis.university")["access_token"]
+    got = call(server, "download_moodle_file", {"sha256": "file:1:5:0"}, token=shared)
+    assert got.structured_content["filename"] == "first.pdf"
 
 
 def test_same_occurrence_id_reads_views_and_downloads_with_correct_name(server, moodle_db, monkeypatch):

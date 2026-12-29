@@ -149,6 +149,11 @@ class Settings(BaseSettings):
 
     # Postgres (docker-compose.yml) with pg_search (BM25) and pgvector.
     database_url: str | None = None
+    # Moodle originals: per-account proof is charged even when storage is globally deduplicated.
+    moodle_upload_account_bytes: int = Field(512 * 1024**2, gt=0)
+    moodle_upload_account_files: int = Field(1000, gt=0)
+    moodle_upload_global_bytes: int = Field(32 * 1024**3, gt=0)
+    moodle_upload_global_files: int = Field(50_000, gt=0)
     # Password of the read-only role ctx_reader that runs the model's SQL (created by `catix-db init`).
     reader_password: SecretStr | None = None
     # OpenAI-compatible /v1/embeddings server (llama.cpp --embedding, bge-m3) on the GPU machine.
@@ -231,7 +236,6 @@ class Settings(BaseSettings):
 
     # Old SQLite file, only read by `catix-db migrate`.
     messages_db: Path = Path("raw/telegram.db")
-    sites_file: Path = Path("sites.yaml")  # the seed of the catalog of sites: `catix-docs sites catalog import` loads it into Postgres (docs/sources/sites.py)
     timezone: str = "Europe/Moscow"
 
     @field_validator("innohassle_events_api", "innohassle_clubs_api", "otel_exporter_otlp_traces_endpoint", mode="before")

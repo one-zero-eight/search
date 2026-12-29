@@ -99,11 +99,11 @@ def test_a_password_form_in_a_listing_is_reported_without_stopping_the_crawl(mon
     row = SimpleNamespace(site="help", kind="listing", state="new")
     site = site_source.Site(url, "en", "Help", "", sitemap=False, profile="DOCS_TEST_PROFILE", discover="[]")
     browser = object.__new__(site_source.LiveBrowser)
-    browser.profile = "/private/test-profile"
-    monkeypatch.setattr(browser, "_load", lambda url: '<input type="password">')
+    browser.profile, browser.site = "/private/test-profile", site
+    monkeypatch.setattr(browser, "_load", lambda url: (url, '<input type="password">'))
     monkeypatch.setattr(browser, "close", lambda: None)
     monkeypatch.setenv("DOCS_TEST_PROFILE", browser.profile)
-    monkeypatch.setattr(site_source, "LIVE", {browser.profile: browser})
+    monkeypatch.setattr(site_source, "LIVE", {browser.profile: (site, browser)})
     monkeypatch.setattr(site_source, "SITES", {"help": site})
     monkeypatch.setattr(runner, "load_state", dict)
     healthy = SimpleNamespace(site="public-help", kind="page")

@@ -360,7 +360,7 @@ MAX подключается отдельно: `uv run catix-maxuserbot login` �
 | `TG_API_ID`, `TG_API_HASH`                                        | userbot (https://my.telegram.org)                                                     |
 | `MAX_SESSION`                                                    | отдельная приватная сессия аккаунта MAX (`data/max/account.db`), вход только через QR CLI |
 | `API_HOST`, `API_PORT`, `API_ROOT_PATH`                           | HTTP API `catix-api`: поиск, `/ask/` и личный календарь `/users/my-calendar.ics`; префикс за прокси |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`         | экспорт трейсов по OTLP/HTTP (`http://localhost:4318/v1/traces` локально, `http://tempo:4318/v1/traces` в production); без URL экспорт выключен. Compose и `scripts/catix.sh` задают имена сервисов, например `catix-api`; при ручном запуске по умолчанию `catix` |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_SERVICE_NAME`         | экспорт трейсов по OTLP/HTTP (`http://localhost:4318/v1/traces` локально, `http://otel-ingest:4318/v1/traces` внутри production Compose); без URL экспорт выключен. Compose и `scripts/catix.sh` задают имена сервисов, например `catix-api`; при ручном запуске по умолчанию `catix` |
 
 `TG_CHATS` и `TG_TOPICS` только стартовый список: при первом запуске копируются в базу, дальше чаты выбираются на сайте (`/search/admin`).
 

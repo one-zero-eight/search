@@ -8,7 +8,7 @@ import httpx
 
 from catix.db import pg
 from catix.docs import frontier
-from catix.docs.sources import sites
+from catix.docs.sources import network, sites
 
 LATER = timedelta(days=7)
 WORDS = " ".join(f"слово{chr(1072 + i % 26)}{chr(1072 + i // 26)}ы" for i in range(40))
@@ -93,11 +93,27 @@ def make_due(*urls: str) -> None:
                          (len(urls) - i, frontier.RECHECK, sites.address(url)))
 
 
-class Web:
+def stub_network(monkeypatch, answer):
+    monkeypatch.setattr(network, "client", lambda **kwargs: httpx.Client(transport=httpx.MockTransport(answer), **kwargs))
+
+
+class MockGet(httpx.Client):
+    """Adapt canned page responses to the same redirect handling as real requests."""
+
+    def __init__(self):
+        super().__init__(transport=httpx.MockTransport(self.answer))
+
+    def answer(self, request):
+        conditional = {key: request.headers[key] for key in ("If-None-Match", "If-Modified-Since") if key in request.headers}
+        return self.get(str(request.url), headers=conditional) if conditional else self.get(str(request.url))
+
+
+class Web(MockGet):
     """Sites of pages that link each other: {host: {path: [links]}}, and links in a form ({host: {path: [links]}}: followed,
     not in the text); what was asked, as (host, path)."""
 
     def __init__(self, links: dict[str, dict[str, list[str]]], forms: dict[str, dict[str, list[str]]] | None = None):
+        super().__init__()
         self.links, self.forms, self.asked = links, forms or {}, []
 
     def get(self, url):

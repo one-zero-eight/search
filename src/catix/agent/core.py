@@ -609,7 +609,8 @@ class RunGuardMiddleware(AgentMiddleware):
                 if call["id"] == current["id"]:
                     return None  # Reached this call: only earlier ones count.
                 if call["name"] == current["name"] and call["args"] == current["args"]:
-                    log.info("repeated call of %s(%s) not executed", call["name"], "private" if tracing.is_private() else call["args"])
+                    redacted = tracing.is_private() or call["name"] in web_tools.NAMES
+                    log.info("repeated call of %s(%s) not executed", call["name"], "private" if redacted else call["args"])
                     return ToolMessage(
                         content=json.dumps({"error": DUPLICATE_HINT}), tool_call_id=current["id"], name=current["name"]
                     )
@@ -893,7 +894,8 @@ class LoggingMiddleware(AgentMiddleware):
             result if isinstance(result, ToolMessage) else next(iter((result.update or {}).get("messages", [])), None)
         )
         size = len(message.content) if message is not None else 0
-        log.info("tool %s(%s): %d chars, %.1fs", call["name"], "private" if tracing.is_private() else call["args"], size, time.monotonic() - started)
+        redacted = tracing.is_private() or call["name"] in web_tools.NAMES
+        log.info("tool %s(%s): %d chars, %.1fs", call["name"], "private" if redacted else call["args"], size, time.monotonic() - started)
 
     def wrap_model_call(self, request, handler):
         started = time.monotonic()
@@ -1265,7 +1267,8 @@ SUPERVISOR_NAME = "supervisor"
 
 def agent_tools() -> list[BaseTool]:
     """The tools of the agent; the web search only with its key (web_tools.enabled)."""
-    return [t for t in TOOLS if t.name in roles.MAIN_TOOLS and (t.name not in web_tools.NAMES or web_tools.enabled())]
+    web_enabled = web_tools.enabled()
+    return [t for t in TOOLS if web_enabled or t.name not in web_tools.NAMES]
 
 
 def build_agent(model=None, *, guardrail: bool = True, checkpointer: BaseCheckpointSaver | None = None):

@@ -33,7 +33,6 @@ from catix.db import academic_calendar
 from catix.db import rerank as joint_rerank
 from catix.db import store
 from catix.db import docs as doc_store
-from catix.innohassle import client as innohassle
 from catix.settings import settings
 
 MAX_MESSAGES = 15
@@ -244,16 +243,6 @@ def _cohorts(runtime: ToolRuntime[AgentContext], date_from: date | None, date_to
     return frozenset(2000 + int(m.group(1)) for g in groups if g and (m := COHORT_GROUP.match(g)))
 
 
-def _own_group(runtime: ToolRuntime[AgentContext]) -> dict | None:
-    """The schedule group of the asker's study group, if InNoHassle has exactly one by that name."""
-    group = runtime.context.study_group if runtime.context else None
-    if not group:
-        return None
-    matches = _find_group(group)
-    return matches[0] if len(matches) == 1 else None
-
-
-DEFAULT_SCHEDULE_DAYS = 7
 GROUP_UNKNOWN = "The asker's group is not known: ask them for it (such as B26-DSAI-04)."
 
 
@@ -266,33 +255,6 @@ def _named(group: str, runtime: ToolRuntime[AgentContext]) -> bool:
 
 def _norm(text: str) -> str:
     return re.sub(r"[\W_]+", "", text.casefold())
-
-
-def _find_group(query: str) -> list[dict]:
-    """Event groups matching a group code ("B26-DSAI-04", "dsai 04") or an elective name."""
-    groups = innohassle.event_groups()
-    key = _norm(query)
-    exact = [g for g in groups if key in (_norm(g["name"]), _norm(g["alias"]))]
-    if exact:
-        return exact
-    by_suffix = [g for g in groups if _norm(g["alias"]).endswith(key)]
-    return by_suffix or [g for g in groups if key in _norm(g["name"])]
-
-
-class GetScheduleArgs(BaseModel):
-    group: str | None = Field(
-        None,
-        description="Academic group like 'B26-DSAI-04' or an elective name. Omit for the asker's own group: it is known, never ask for it.",
-    )
-    date_from: date | None = Field(None, description="YYYY-MM-DD, default today.")
-    date_to: date | None = Field(
-        None,
-        description=f"YYYY-MM-DD inclusive, default date_from + {DEFAULT_SCHEDULE_DAYS - 1} days.",
-    )
-    query: str | None = Field(
-        None,
-        description="Filter by words in the class title, e.g. 'lab', 'Programming'.",
-    )
 
 
 # ---- the wiki: documents of the university, eduwiki ------------------------------------------------------

@@ -52,5 +52,3 @@ CREDENTIAL_MODES = MappingProxyType({
     "when2meet_create_meeting": "innohassle",
     "when2meet_set_my_availability": "innohassle",
 })
-
-READ_TOOLS = frozenset(CREDENTIAL_MODES) - CONFIRMATION_TOOLS

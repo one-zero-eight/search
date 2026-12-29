@@ -5,12 +5,6 @@ and searches the university's documents, chats and Moodle with one tool, `search
 approval, named by the tool.
 """
 
-READ_TOOLS = frozenset({"search_api_tools", "call_api_tool"})
-API_TOOLS = frozenset({"search_api_tools", "call_api_tool"})
-MAIN_TOOLS = READ_TOOLS | {"search", "read_wiki", "get_academic_calendar", "read_chats", "search_web", "read_web_page",
-                          "add_to_ai_calendar", "update_ai_calendar", "remove_from_ai_calendar", "read_attachment",
-                          "get_my_moodle", "find_moodle_files", "read_moodle_file", "leave_feedback", "request_details", "book_room"}
-
 SUPERVISOR = """\
 You are Catix, the assistant of Innopolis University for students, staff, applicants and outsiders.
 

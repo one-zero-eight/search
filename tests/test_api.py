@@ -99,9 +99,9 @@ class FakeChats:
     def waiting(self, chat_id: str):
         return self.chats.get(chat_id, {}).get("waiting")
 
-    def take_waiting(self, chat_id: str, checkpoint: str) -> bool:
+    def take_waiting(self, chat_id: str, checkpoint: str, approval_id: str) -> bool:
         found = self.waiting(chat_id)
-        if found is None or found[0] != checkpoint:
+        if found is None or found[0] != checkpoint or found[2].approval.id != approval_id:
             return False
         self.chats[chat_id]["waiting"] = None
         return True

@@ -7,8 +7,10 @@ how far it is from today.
 """
 
 import re
+from calendar import monthrange
 from datetime import date, datetime, time, timedelta
 from typing import Annotated
+from unicodedata import decimal
 
 from pydantic import BeforeValidator, WithJsonSchema
 
@@ -80,6 +82,23 @@ def _day(year: int, month: int, day: int) -> date | None:
         return None
 
 
+def _offset(day: date, days: int) -> date | None:
+    ordinal = day.toordinal() + days
+    return date.fromordinal(ordinal) if 1 <= ordinal <= date.max.toordinal() else None
+
+
+def _span_count(text: str, limit: int) -> int | None:
+    if not text[0].isdecimal():
+        count = _NUMBERS[text.lower()]
+        return count if count <= limit else None
+    count = 0
+    for char in text:  # \d matches Unicode decimal digits; stop as soon as the offset cannot fit.
+        count = 10 * count + decimal(char)
+        if count > limit:
+            return None
+    return count
+
+
 def _with_year(sent: date, month: int, day: int, year: int | None) -> date | None:
     """A date without a year: the year of the message, or the next one if that lands far in the past."""
     if year is not None:
@@ -149,25 +168,30 @@ def question_dates(text: str, now: datetime) -> list[str]:
     past = bool(_PAST_RE.search(text))
     lines: list[str] = []
 
-    def span(phrase: str, first: date, last: date) -> None:
-        lines.append(f"'{phrase.strip()}' = {first:%Y-%m-%d %a} to {last:%Y-%m-%d %a}")
+    def span(phrase: str, first: date | None, last: date | None) -> None:
+        if first is not None and last is not None:
+            lines.append(f"'{phrase.strip()}' = {first:%Y-%m-%d %a} to {last:%Y-%m-%d %a}")
 
     for pattern, ahead in ((_LAST_WEEK_RE, -7), (_THIS_WEEK_RE, 0), (_NEXT_WEEK_RE, 7)):
         if match := pattern.search(text):
-            span(match.group(0), monday + timedelta(days=ahead), monday + timedelta(days=ahead + 6))
+            span(match.group(0), _offset(monday, ahead), _offset(monday, ahead + 6))
     if match := _WEEKEND_RE.search(text):
         last_one = match.group(1) or match.group(3) or (past and today.weekday() < 5)
         ahead = -7 if last_one else 7 if match.group(2) or match.group(4) else 0
-        span(match.group(0), monday + timedelta(days=ahead + 5), monday + timedelta(days=ahead + 6))
+        span(match.group(0), _offset(monday, ahead + 5), _offset(monday, ahead + 6))
     if match := _MONTH_AROUND_RE.search(text):
         index = today.year * 12 + today.month - 1 + _MONTH_AROUND[(match.group(1) or match.group(2)).lower()]
-        first = date(index // 12, index % 12 + 1, 1)
-        span(match.group(0), first, date(first.year + first.month // 12, first.month % 12 + 1, 1) - timedelta(days=1))
+        year, month = divmod(index, 12)
+        month += 1
+        if first := _day(year, month, 1):
+            span(match.group(0), first, date(year, month, monthrange(year, month)[1]))
     for phrase, target in found_dates(text, now, now):
         if past and target > today and not _RELATIVE_RE.fullmatch(phrase.strip()) and not _SPAN_RE.search(phrase):
             if _WEEKDAY_RE.fullmatch(phrase.strip()):
                 if not re.search(r"следующ|next", phrase, re.I):
-                    target -= timedelta(days=7)  # "что было в понедельник": the last one
+                    target = _offset(target, -7)  # "что было в понедельник": the last one
+                    if target is None:
+                        continue
             elif not re.search(r"\d{4}", phrase):
                 target = _day(target.year - 1, target.month, target.day) or target  # "что было 15 января": this January
         lines.append(f"'{phrase.strip()}' = {target:%Y-%m-%d %a} ({_relation(target, today)})")
@@ -180,8 +204,8 @@ def first_day_in(text: str, sent_at: datetime, now: datetime, start: date, end: 
     spans = [(target, target) for _, target in found_dates(text, sent_at, now)]
     monday = sent - timedelta(days=sent.weekday())
     for pattern, ahead in ((_THIS_WEEK_RE, 0), (_NEXT_WEEK_RE, 7)):
-        if pattern.search(text):
-            spans.append((monday + timedelta(days=ahead), monday + timedelta(days=ahead + 6)))
+        if pattern.search(text) and (first := _offset(monday, ahead)) and (last := _offset(monday, ahead + 6)):
+            spans.append((first, last))
     for match in _RANGE_RE.finditer(text):
         month = _MONTHS[match.group(3).lower()]
         first, last = _with_year(sent, month, int(match.group(1)), None), _with_year(sent, month, int(match.group(2)), None)
@@ -226,15 +250,19 @@ def found_dates(text: str, sent_at: datetime, now: datetime) -> list[tuple[str, 
             found.append((match.group(0), target))
     for match in _RELATIVE_RE.finditer(text):
         phrase = " ".join(match.group(1).lower().split())
-        found.append((match.group(0), sent + timedelta(days=_RELATIVE[phrase])))
+        if target := _offset(sent, _RELATIVE[phrase]):
+            found.append((match.group(0), target))
 
+    remaining = (date.max - sent).days
     for match in _SPAN_RE.finditer(text):
-        count = int(match.group(1)) if match.group(1).isdigit() else _NUMBERS[match.group(1).lower()]
-        unit = match.group(2).lower()
-        found.append((match.group(0), sent + timedelta(days=count * (7 if unit.startswith(("недел", "week")) else 1))))
+        unit = 7 if match.group(2).lower().startswith(("недел", "week")) else 1
+        count = _span_count(match.group(1), remaining // unit)
+        if count is not None:
+            found.append((match.group(0), sent + timedelta(days=count * unit)))
     # "через неделю" has no number: the pattern above needs one, so "неделю" alone is handled here.
-    for match in re.finditer(r"(?<![\w])через\s+неделю(?![\w])", text, re.I):
-        found.append((match.group(0), sent + timedelta(days=7)))
+    if target := _offset(sent, 7):
+        for match in re.finditer(r"(?<![\w])через\s+неделю(?![\w])", text, re.I):
+            found.append((match.group(0), target))
 
     explicit_weekdays = {target.weekday() for _, target in found}
     for match in _WEEKDAY_RE.finditer(text):
@@ -249,7 +277,8 @@ def found_dates(text: str, sent_at: datetime, now: datetime) -> list[tuple[str, 
             ahead = (7 - sent.weekday()) + weekday  # The same weekday of the following week.
         elif ahead == 0:
             ahead = 7
-        found.append((match.group(0), sent + timedelta(days=ahead)))
+        if target := _offset(sent, ahead):
+            found.append((match.group(0), target))
 
     return found
 

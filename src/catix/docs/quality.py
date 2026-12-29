@@ -7,7 +7,7 @@ A piece is relevant when its page (path or title) matches `page` and its text (w
 
 from dataclasses import dataclass
 
-from catix.db import docs as doc_store, pg
+from catix.db import docs as doc_store
 
 # (reader, question, page regex, text regex)
 QUESTIONS = [
@@ -104,24 +104,3 @@ def relevant(conn, page: str, text: str) -> Relevant:
     return Relevant.of(conn.execute(
         "SELECT c.id, c.path, p.title, c.copy_of FROM document_chunks c JOIN documents p ON p.path = c.path "
         "WHERE (c.path ~* %s OR p.title ~* %s) AND c.search_text ~* %s", (page, page, text)).fetchall())
-
-
-@dataclass
-class Score:
-    hit5: float  # share of questions with a relevant piece among the first 5 of search_wiki
-    hit10: float
-    missed: list[str]  # questions with none among the first 10
-
-
-def score() -> Score:
-    """The search the agent uses (search_wiki: hybrid, reranked) on every question."""
-    conn = pg.connect()
-    firsts, missed = [], []
-    for _, question, page, text in QUESTIONS:
-        rel = relevant(conn, page, text)
-        first = next((i for i, h in enumerate(doc_store.search([question], limit=10), 1) if h in rel), None)
-        firsts.append(first)
-        if not first:
-            missed.append(question)
-    n = len(firsts)
-    return Score(sum(1 for f in firsts if f and f <= 5) / n, sum(1 for f in firsts if f) / n, missed)

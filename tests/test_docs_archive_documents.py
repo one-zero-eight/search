@@ -11,7 +11,8 @@ import pytest
 from httpx import Client
 
 from catix.docs import frontier, notes
-from catix.docs.sources import archive_documents, lighton, tesseract, opendataloader, regulations, sites
+from catix.docs.sources import archive_documents, lighton, network, tesseract, opendataloader, regulations, sites
+from tests.crawl_helpers import stub_network
 from tests.helpers import link_document
 
 
@@ -23,12 +24,12 @@ def zipped(files):
     return out.getvalue()
 
 
-def standalone_pdf(text="TEXT admission rules"):
+def standalone_pdf(text="TEXT admission rules", *, width=612, height=792):
     """A small, valid PDF; PDF dispatch validates structure, not only magic."""
     stream = f"BT /F1 12 Tf 50 750 Td ({text}) Tj ET".encode()
     objects = [b"<< /Type /Catalog /Pages 2 0 R >>",
                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-               b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+               f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>".encode(),
                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
                b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream"]
     data, offsets = b"%PDF-1.4\n", [0]
@@ -53,7 +54,7 @@ def stored(db):
 
 def refresh(key):
     """The container asks its site whether it changed (HEAD) and is marked for a new download if so: the first step of recheck."""
-    with httpx.Client() as client:
+    with network.client() as client:
         return archive_documents.refresh(key, regulations.all_docs()[key], client)
 
 
@@ -80,14 +81,7 @@ def bundle(tmp_path, monkeypatch, docs_db):
         assert str(request.url) == url
         return httpx.Response(200, content=state["body"] if request.method == "GET" else b"", headers={"etag": state["etag"], "content-type": "application/zip"})
 
-    client = httpx.Client(transport=httpx.MockTransport(response))
-    monkeypatch.setattr(regulations.httpx, "get", client.get)
-    monkeypatch.setattr(regulations.httpx, "stream", client.stream)
-    class MockClient(Client):
-        def __init__(self, **kwargs):
-            super().__init__(transport=httpx.MockTransport(response), **kwargs)
-
-    monkeypatch.setattr(regulations.httpx, "Client", MockClient)
+    stub_network(monkeypatch, response)
     monkeypatch.setattr(regulations, "pages_of", lambda pdf: 1)
 
     def to_pdf(src):
@@ -104,8 +98,7 @@ def bundle(tmp_path, monkeypatch, docs_db):
     monkeypatch.setattr(tesseract, "text_of_pdf", lambda *a, **kw: pytest.fail("scheduled archive processing started OCR"))
     state["url"] = url
     state["parent"] = parent
-    yield state
-    client.close()
+    return state
 
 
 def test_archive_named_pdf_is_one_document_with_real_citation(bundle):
@@ -218,13 +211,8 @@ def test_missing_standalone_scan_cannot_bypass_a_rejected_refresh(bundle, monkey
         requests.append(str(request.url))
         return httpx.Response(302, headers={"location": "https://untrusted.example/replacement.pdf"})
 
-    def forbidden(*args, **kwargs):
-        pytest.fail("ordinary GET bypassed the archive boundary after its rejected refresh")
-
-    with Client(transport=httpx.MockTransport(redirect)) as client:
-        monkeypatch.setattr(archive_documents.httpx, "stream", client.stream)
-        monkeypatch.setattr(regulations.httpx, "get", forbidden)
-        assert regulations.read_new() == []  # (a run with OCR wants the scan's file: only the archive boundary may give it)
+    stub_network(monkeypatch, redirect)
+    assert regulations.read_new() == []  # (a run with OCR wants the scan's file: only the archive boundary may give it)
     assert requests == [bundle["url"]]
     assert regulations.all_docs()[key] == doc
     assert archive_documents.load(key)["status"] == "unsafe" and no_originals(bundle)
@@ -315,8 +303,7 @@ def test_archive_redirect_cannot_leave_trusted_providers(bundle, monkeypatch, tm
         requests.append(str(request.url))
         return httpx.Response(302, headers={"location": "https://untrusted.example/private.zip"})
 
-    with Client(transport=httpx.MockTransport(answer)) as client:
-        monkeypatch.setattr(archive_documents.httpx, "stream", client.stream)
-        with pytest.raises(archives.ArchiveError) as error:
-            archive_documents.download(bundle["url"], tmp_path / "download")
+    stub_network(monkeypatch, answer)
+    with pytest.raises(archives.ArchiveError) as error:
+        archive_documents.download(bundle["url"], tmp_path / "download")
     assert error.value.status == "unsafe" and requests == [bundle["url"]]

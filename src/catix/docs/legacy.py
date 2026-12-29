@@ -201,11 +201,9 @@ def document_rows(indexes: dict[str, dict]) -> int:
     seen = {sites.canonical(regulations.BASE + path) for _, path in regulations.DOCS.values()}  # (the first regulations are rows of the seed)
     copies: dict[str, list[tuple[str, str]]] = {}
     anchors: dict[str, tuple[str, str]] = {}  # url -> (anchor, since) of what no page links any more
-    listed: set[str] = set()
     for name, index in indexes.items():
         for url, anchor in (index.get("docs") or {}).items():
             copies.setdefault(url, []).append((name, sites.doc_key(name, url)))
-            listed.add(url)
             anchors.setdefault(url, (anchor, ""))
         for url, mark in (index.get("unlisted") or {}).items():
             if url in (index.get("docs") or {}) or sites.doc_key(name, url) not in readable:

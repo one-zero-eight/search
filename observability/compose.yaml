@@ -1,4 +1,4 @@
-# Included by both Compose projects. Tempo has no authentication; never publish these ports on a public interface.
+# Included by both Compose projects. Only the development override publishes Tempo ports.
 # UDP is best-effort: a collector outage does not block or prevent app startup.
 x-observability-logs: &logs
   driver: syslog
@@ -14,9 +14,6 @@ services:
     restart: unless-stopped
     logging: *logs
     command: ["-config.file=/etc/tempo.yaml"]
-    ports:
-      - "127.0.0.1:4318:4318" # OTLP/HTTP
-      - "127.0.0.1:3200:3200" # trace queries
     volumes:
       - ./tempo.yaml:/etc/tempo.yaml:ro
       - tempodata:/var/tempo

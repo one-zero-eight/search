@@ -36,7 +36,6 @@ from catix.settings import settings
 
 log = logging.getLogger("catix.bot")
 router = Router()
-# Set after every write: tells the embedding workers there is something new to embed.
 writer = ingest.Writer()
 
 GROUPS = {ChatType.GROUP, ChatType.SUPERGROUP}
@@ -114,12 +113,15 @@ async def _save(message: Message, *, observed_at: datetime | None = None) -> Non
         text = f"{text}\n[file: {message.document.file_name}]".strip()
     if not text and not refs and not message.edit_date:
         return
+    generation = await asyncio.to_thread(userbot_config.ingest_generation, message.chat.id)
     if not await asyncio.to_thread(userbot_config.bot_listens, message.chat.id):
         if message.chat.id not in IGNORED:  # Once per chat: why a chat the bot is in stays empty.
             await asyncio.to_thread(userbot_config.register_bot_chat, message.chat.id,
                                     message.chat.title or str(message.chat.id), message.chat.username)
             IGNORED.add(message.chat.id)
             log.info("chat %s (%s): the bot does not store it (not chosen in /listen, or read by the userbot)", message.chat.id, message.chat.title)
+        return
+    if generation is None:
         return
     # In General the Bot API may omit the thread id; topic_allowed treats None as General.
     topic_id = message.message_thread_id if message.is_topic_message else None
@@ -134,7 +136,7 @@ async def _save(message: Message, *, observed_at: datetime | None = None) -> Non
         origin_seen = True  # The author is the original sender, not whoever forwarded it.
         author, date = origin
         sender_name = f"{author} (forwarded by {sender_name})"
-    chat_id = MIGRATED.get(message.chat.id, message.chat.id)
+    chat_id = message.chat.id
     link = await _chat_link(message) if _link(message) is None else None
     chat = store.ChatInfo(chat_id, message.chat.title or str(chat_id), message.chat.username, via_bot=True, link=link)
     await writer.put(
@@ -148,6 +150,7 @@ async def _save(message: Message, *, observed_at: datetime | None = None) -> Non
             edit_date=datetime.fromtimestamp(message.edit_date, timezone.utc) if message.edit_date else None,
             observed_at=observed_at,
             live_edit=bool(message.edit_date),
+            telegram_admission=(generation, "bot"),
             sender_id=sender.id if sender else None,
             sender_name=sender_name,
             reply_to=message.reply_to_message.message_id if message.reply_to_message else None,
@@ -173,8 +176,6 @@ async def start(message: Message) -> None:
 # When Telegram upgrades a basic group to a supergroup the chat id changes. It sends a service message to the old
 # group (migrate_to_chat_id) and one to the new one (migrate_from_chat_id); either is enough, the move is repeatable.
 # This handler must come before the generic group handler.
-MIGRATED: dict[int, int] = {}  # old id -> new id, for messages that are still on their way under the old id
-
 
 @router.message(F.migrate_to_chat_id | F.migrate_from_chat_id)
 async def chat_migrated(message: Message) -> None:
@@ -182,8 +183,11 @@ async def chat_migrated(message: Message) -> None:
         (message.chat.id, message.migrate_to_chat_id) if message.migrate_to_chat_id else (message.migrate_from_chat_id, message.chat.id)
     )
     await writer.wait_idle()  # Messages of the old chat that are still queued must be stored before they move.
-    counts = await asyncio.to_thread(store.migrate_chat, old, new)
-    MIGRATED[old] = new  # Never redirect private messages when migration was refused by the access-policy guard.
+    try:
+        counts = await asyncio.to_thread(store.migrate_chat, old, new)
+    except ValueError as error:
+        log.warning("chat migration %s -> %s refused: %s", old, new, error)
+        return
     log.info("chat %s became a supergroup %s: %s", old, new, counts)
 
 

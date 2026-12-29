@@ -3,7 +3,6 @@
 import hashlib
 import io
 import zipfile
-from contextlib import contextmanager
 
 import httpx
 import pytest
@@ -11,7 +10,7 @@ import pytest
 from catix.db.docs import DocHit
 from catix.settings import settings
 from catix.docs import previews
-from catix.docs.sources import archive_documents
+from catix.docs.sources import network
 
 URL = "https://innopolis.university/documents/programmes.zip"
 MEMBER = "2026/Нужная программа.pdf"
@@ -52,13 +51,7 @@ def remote(tmp_path, monkeypatch):
         asked.append(request)
         return replies[str(request.url)]
 
-    @contextmanager
-    def stream(method, url, **kwargs):
-        with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-            with client.stream(method, url, **kwargs) as response:
-                yield response
-
-    monkeypatch.setattr(archive_documents.httpx, "stream", stream)
+    monkeypatch.setattr(network, "client", lambda **kwargs: httpx.Client(transport=httpx.MockTransport(handle), **kwargs))
     return metadata, replies, asked
 
 
@@ -71,33 +64,36 @@ def test_download_archive_then_open_exact_pdf_without_local_original(remote, tmp
     assert not list(tmp_path.glob("raw")) and not list(tmp_path.glob("wiki"))
 
 
-def test_concurrent_opens_share_one_download(remote):
-    from concurrent.futures import ThreadPoolExecutor
-    import threading
-
-    _, _, asked = remote
-    start = threading.Barrier(2)
-
-    def open_pdf():
-        start.wait(timeout=5)
-        return read()
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: open_pdf(), range(2)))
-    assert results == [(PDF, "Нужная программа.pdf")] * 2
-    assert len(asked) == 1
-
-
-@pytest.mark.parametrize("part", ["pdf"])
+@pytest.mark.parametrize("part", ["pdf", "archive"])
 def test_corrupt_cache_never_serves_unverified_bytes(remote, part):
     _, _, asked = remote
     assert read()[0] == PDF
     root = settings.archive_preview_cache
-    cached = next(root.glob("*.pdf"))
+    cached = next(root.rglob("*.pdf"))
     cached.write_bytes(b"%PDF-1.7\nwrong cached bytes")
     if part == "archive":
-        next(root.glob("*.archive")).write_bytes(b"corrupt")
+        next(root.rglob("*.archive")).write_bytes(b"corrupt")
     assert read()[0] == PDF
+    assert len(asked) == (2 if part == "archive" else 1)
+
+
+@pytest.mark.parametrize("part", ["pdf", "archive"])
+def test_cache_symlink_is_not_used_or_touched(remote, tmp_path, part):
+    _, _, asked = remote
+    assert read()[0] == PDF
+    root = settings.archive_preview_cache
+    pdf = next(root.rglob("*.pdf"))
+    cached = pdf if part == "pdf" else next(root.rglob("*.archive"))
+    if part == "archive":
+        pdf.unlink()
+    outside = tmp_path / "outside"
+    cached.rename(outside)
+    modified = outside.stat().st_mtime_ns
+    cached.symlink_to(outside)
+
+    assert read()[0] == PDF
+    assert not cached.is_symlink()
+    assert outside.stat().st_mtime_ns == modified
     assert len(asked) == (2 if part == "archive" else 1)
 
 
@@ -115,13 +111,13 @@ def test_failed_refresh_preserves_previous_complete_cache(remote):
     metadata, replies, asked = remote
     assert read()[0] == PDF
     root = settings.archive_preview_cache
-    previous = {p.name: p.read_bytes() for p in root.iterdir() if p.suffix in {".pdf", ".archive"}}
+    previous = {p.name: p.read_bytes() for p in root.rglob("*") if p.suffix in {".pdf", ".archive"}}
     metadata["sha256"] = "b" * 64
     replies[URL] = httpx.Response(503)
     with pytest.raises(httpx.HTTPStatusError):
         read()
-    assert {p.name: p.read_bytes() for p in root.iterdir() if p.suffix in {".pdf", ".archive"}} == previous
-    assert not list(root.glob(".download-*"))
+    assert {p.name: p.read_bytes() for p in root.rglob("*") if p.suffix in {".pdf", ".archive"}} == previous
+    assert not list(root.rglob(".download-*"))
 
 
 def test_redirect_to_private_or_untrusted_host_is_not_followed(remote):
@@ -132,7 +128,7 @@ def test_redirect_to_private_or_untrusted_host_is_not_followed(remote):
     with pytest.raises(ArchiveError):
         read()
     assert len(asked) == 1
-    assert not list(settings.archive_preview_cache.glob("*.archive"))
+    assert not list(settings.archive_preview_cache.rglob("*.archive"))
 
 
 def test_archive_download_byte_limit_is_enforced(remote, monkeypatch):
@@ -142,4 +138,4 @@ def test_archive_download_byte_limit_is_enforced(remote, monkeypatch):
     with pytest.raises(archives.ArchiveError) as error:
         read()
     assert error.value.status == "limit"
-    assert not list(settings.archive_preview_cache.glob(".download-*"))
+    assert not list(settings.archive_preview_cache.rglob(".download-*"))

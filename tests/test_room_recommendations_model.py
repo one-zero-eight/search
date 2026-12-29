@@ -9,7 +9,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
-from catix.agent import api_tools, core, roles
+from catix.agent import api_tools, core
 from catix.innohassle import mcp_server
 from catix.settings import settings
 from catix.agent.tools import AgentContext
@@ -99,7 +99,7 @@ def test_model_routes_free_rooms_without_agenda(monkeypatch, services, case, que
     monkeypatch.setattr(agenda, "events_between", local_events)
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"search_api_tools", "call_api_tool"}))
+    monkeypatch.setattr(core, "TOOLS", [tool for tool in core.TOOLS if tool.name in {"search_api_tools", "call_api_tool"}])
     model = ChatOpenAI(base_url=str(settings.llm_route), api_key=SecretStr("not-needed"), model=settings.llm_model,
                        max_completion_tokens=900, temperature=0, timeout=60, max_retries=0,
                        extra_body={"chat_template_kwargs": {"enable_thinking": False}})

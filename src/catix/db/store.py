@@ -17,7 +17,7 @@ from psycopg.rows import dict_row
 from catix import userbot_config
 from catix.agent import tracing
 from catix.db import pg
-from catix.db.rows import ChatRow, MessageHit, SourceRow
+from catix.db.rows import MessageHit, SourceRow
 from catix.ingest import noise
 from catix.settings import settings
 
@@ -65,6 +65,7 @@ class Message:
     # This is NOT a source edit version (MAX only supplies creation time).
     observed_at: datetime | None = None
     live_edit: bool = False  # Only an explicit live correction may reopen an undated exclusion.
+    telegram_admission: tuple[int, str] | None = None  # Generation and reader at Telegram admission.
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,21 @@ def write_batch(chats: Iterable[ChatInfo], messages: list[Message], *, conn=None
     latest = {c.chat_id: c for c in chats}
     drop_noise = noise.enabled()
     with (pg.connection() if conn is None else nullcontext(conn)) as conn, conn.cursor(row_factory=dict_row) as cur:
+        if telegram_ids := {m.chat_id for m in messages if m.telegram_admission is not None}:
+            policies = userbot_config.ingest_policies(cur, sorted(telegram_ids))
+            admitted = []
+            for m in messages:
+                if m.telegram_admission is None:
+                    admitted.append(m)
+                elif m.chat_id in policies:
+                    generation, reader, policy = policies[m.chat_id]
+                    if (m.telegram_admission == (generation, reader)
+                            and policy["topics"].get(m.topic_id or GENERAL_TOPIC_ID, policy["default"]) == "store"):
+                        admitted.append(m)
+            messages = admitted
+            active = {m.chat_id for m in messages}
+            latest = {chat_id: info for chat_id, info in latest.items()
+                      if chat_id not in telegram_ids or chat_id in active}
         states = _lock_ingest_state(cur, ((m.chat_id, m.msg_id) for m in messages))
         accepted = []
         changed_states = {}
@@ -210,28 +226,6 @@ def write_batch(chats: Iterable[ChatInfo], messages: list[Message], *, conn=None
         )
 
 
-def _drop_copies(cur, messages: list[Message]) -> list[Message]:
-    """Leave out a message that is already stored under another id.
-
-    In a basic group the Bot API bot and the userbot's account number the same message differently, so a chat both of
-    them are in would store everything twice (and send the admins two cards for one announcement). The same chat,
-    author, second and text is the same message.
-    """
-    if not messages:
-        return messages
-    cur.execute(
-        "SELECT chat_id, sender_id, date, text, msg_id FROM messages WHERE chat_id = ANY(%s::bigint[]) AND date = ANY(%s::timestamptz[])",
-        (list({m.chat_id for m in messages}), list({m.date for m in messages})),
-    )
-    stored = {(r["chat_id"], r["sender_id"], r["date"], r["text"]): r["msg_id"] for r in cur.fetchall()}
-    kept = []
-    for m in messages:
-        other = stored.get((m.chat_id, m.sender_id, m.date, m.text))
-        if other is None or other == m.msg_id:
-            kept.append(m)
-    return kept
-
-
 def migrate_chat(old_id: int, new_id: int) -> dict[str, int]:
     """Move a chat to its new id after Telegram upgraded a basic group to a supergroup (the id changes).
 
@@ -243,22 +237,32 @@ def migrate_chat(old_id: int, new_id: int) -> dict[str, int]:
     if old_id == new_id:
         return counts
     with pg.connection() as conn:
-        protected = conn.execute(
-            "SELECT chat_id FROM chats WHERE chat_id = ANY(%s::bigint[]) AND requires_verified_group FOR UPDATE",
+        locked = conn.execute(
+            """SELECT chat_id, title, username, bot_member, group_codes, requires_verified_group, max_legacy_archived
+               FROM chats WHERE chat_id = ANY(%s::bigint[]) ORDER BY chat_id FOR UPDATE""",
             ([old_id, new_id],),
-        ).fetchone()
-        if protected:
-            raise ValueError("Protected source migration requires manual access-policy review")
-        old = pg.row(
-            conn, ChatRow, "SELECT chat_id, title, username, bot_member FROM chats WHERE chat_id = %s", (old_id,)
-        )
-        if old is None:
+        ).fetchall()
+        found = {row["chat_id"]: row for row in locked}
+        if (old := found.get(old_id)) is None:
             return counts  # Nothing stored under the old id: already moved, or never seen.
+        if any(row["requires_verified_group"] or row["max_legacy_archived"] for row in locked):
+            raise ValueError("Protected source migration requires manual access-policy review")
         conn.execute(
-            """INSERT INTO chats (chat_id, title, username, bot_member) VALUES (%s, %s, %s, %s)
-               ON CONFLICT (chat_id) DO UPDATE SET bot_member = chats.bot_member OR excluded.bot_member""",
-            (new_id, old.title, old.username, old.bot_member),
+            """INSERT INTO chats (chat_id, title, username, bot_member, group_codes) VALUES (%s, %s, %s, %s, %s)
+               ON CONFLICT (chat_id) DO NOTHING""",
+            (new_id, old["title"], old["username"], old["bot_member"], old["group_codes"]),
         )
+        # The destination may have been created after the first SELECT. Lock and check it before moving any history.
+        new = conn.execute(
+            """SELECT group_codes, requires_verified_group, max_legacy_archived
+               FROM chats WHERE chat_id = %s FOR UPDATE""", (new_id,),
+        ).fetchone()
+        if (new["requires_verified_group"] or new["max_legacy_archived"]
+                or set(new["group_codes"]) != set(old["group_codes"])):
+            raise ValueError("Destination audience differs; migration requires manual access-policy review")
+        if old["bot_member"]:
+            conn.execute("UPDATE chats SET bot_member = true WHERE chat_id = %s", (new_id,))
+        userbot_config.invalidate_ingest(conn, old_id)
         params = {"old": old_id, "new": new_id}
         counts["messages"] = conn.execute(
             """UPDATE messages m SET chat_id = %(new)s WHERE m.chat_id = %(old)s
@@ -281,12 +285,14 @@ def migrate_chat(old_id: int, new_id: int) -> dict[str, int]:
                 old_id,
                 new_id,
             )
-    mentioned = [name for name in ("tg_chats", "extract_skip_chats") if old_id in getattr(settings, name, [])]
-    if mentioned or old_id in settings.tg_topics:
+    mentioned = ["tg_chats"] if old_id in settings.tg_chats else []
+    if old_id in settings.tg_topics:
+        mentioned.append("tg_topics")
+    if mentioned:
         log.warning(
             "chat id %s is still listed in .env (%s): replace it with %s",
             old_id,
-            ", ".join(mentioned + (["tg_topics"] if old_id in settings.tg_topics else [])),
+            ", ".join(mentioned),
             new_id,
         )
     return counts
@@ -302,6 +308,7 @@ def clear_chat(chat_id: int, *, conn=None) -> int:
     """Delete every stored message of a chat. Their vectors and queue entries go
     with them (cascade); the chat itself, its study group and the choice in /listen stay."""
     with (pg.connection() if conn is None else nullcontext(conn)) as conn:
+        userbot_config.invalidate_ingest(conn, chat_id)
         return conn.execute("DELETE FROM messages WHERE chat_id = %s", (chat_id,)).rowcount
 
 
@@ -369,6 +376,20 @@ def last_msg_id(chat_id: int, topic_id: int | None = None) -> int | None:
 # ---- search -----------------------------------------------------------------------------------------------
 
 
+# A chat discovered by a bot is not a knowledge-base source until approved or holding retained history.
+_VISIBLE_SOURCE = """(
+    EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.chat_id)
+    OR EXISTS (
+        SELECT 1 FROM userbot_listen l LEFT JOIN userbot_dialogs d USING (chat_id)
+        WHERE l.chat_id = c.chat_id
+          AND (d.chat_id IS NOT NULL OR (c.bot_member AND l.reader IN ('auto', 'bot')))
+          AND (l.topic_policy IS NULL OR l.topic_policy->>'default' <> 'off'
+               OR EXISTS (SELECT 1 FROM jsonb_each_text(coalesce(l.topic_policy->'topics', '{}'::jsonb)) t WHERE t.value <> 'off'))
+    )
+    OR EXISTS (SELECT 1 FROM max_sources mx WHERE mx.chat_id = c.chat_id AND mx.enabled AND mx.access = 'ready')
+)"""
+
+
 def _resolve_chats(chat: str | None, chat_ids: Collection[int] | None) -> list[int] | None:
     """Chats to search in: the allowed ones, narrowed to those matching `chat` (title part or @username)."""
     allowed = None if chat_ids is None else list(chat_ids)
@@ -378,9 +399,9 @@ def _resolve_chats(chat: str | None, chat_ids: Collection[int] | None) -> list[i
     with pg.connection() as conn:
         return pg.column(
             conn,
-            """SELECT chat_id FROM chats WHERE NOT max_legacy_archived
-               AND (%s::bigint[] IS NULL OR chat_id = ANY(%s::bigint[]))
-               AND (%s::text IS NULL OR title ILIKE %s OR username = %s)""",
+            f"""SELECT chat_id FROM chats c WHERE NOT max_legacy_archived
+                AND (%s::bigint[] IS NULL OR chat_id = ANY(%s::bigint[]))
+                AND (%s::text IS NULL OR ((title ILIKE %s OR username = %s) AND {_VISIBLE_SOURCE}))""",
             (allowed, allowed, chat or None, f"%{chat}%", chat.lstrip("@") if chat else None),
         )
 
@@ -634,9 +655,9 @@ def visible_chats(chat_ids: Collection[int] | None) -> list[dict]:
     for a chat the userbot only searches in Telegram (/listen `search`): the knowledge base has its title, not its messages."""
     with pg.connection() as conn:
         return [dict(r) for r in conn.execute(
-            """SELECT title, username, group_codes, official, EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.chat_id) AS stored
+            f"""SELECT title, username, group_codes, official, EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = c.chat_id) AS stored
                FROM chats c
-               WHERE NOT c.max_legacy_archived
+               WHERE NOT c.max_legacy_archived AND {_VISIBLE_SOURCE}
                  AND (%(ids)s::bigint[] IS NULL OR chat_id = ANY(%(ids)s::bigint[])) ORDER BY official DESC, title""",
             {"ids": None if chat_ids is None else list(chat_ids)},
         ).fetchall()]

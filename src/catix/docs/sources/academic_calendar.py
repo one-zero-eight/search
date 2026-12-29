@@ -14,15 +14,17 @@ import io
 import re
 from datetime import date, timedelta
 
-import httpx
 from psycopg.types.json import Jsonb
 
 from catix.db import pg
+from catix.docs.sources import network
 
 PAGE = "AcademicCalendar"  # the title in eduwiki_pages
 LINK = re.compile(r"\[(https://disk\.yandex\.\w+/\S+)\s+(BS|MS|PhD)\s+(\d{4})/(\d{4})\]", re.IGNORECASE)
 LEVELS = {"bs": "bachelor", "ms": "master", "phd": "phd"}
 YANDEX = "https://cloud-api.yandex.net/v1/disk/public/resources"
+DOWNLOAD_HOSTS = frozenset({"downloader.disk.yandex.ru", "downloader.disk.yandex.net", "downloader.disk.yandex.com"})
+MAX_PDF_BYTES = 25_000_000
 HEADERS = {"User-Agent": "catix-docs/0.1 (Innopolis University assistant)"}
 WEEKS = 52
 ROMAN = {"I": 1, "II": 2, "III": 3, "IV": 4, "V": 5, "VI": 6}
@@ -139,6 +141,11 @@ def programmes(tables: list[list[list[str | None]]], level: str, year: int) -> l
     return result
 
 
+def _download_allowed(url: str) -> bool:
+    origin = network.authority(url)
+    return origin is not None and origin[0] == "https" and origin[1] in DOWNLOAD_HOSTS
+
+
 def fetch() -> int:
     """Parse the КУГ files of the eduwiki page that changed; the number of files."""
     with pg.connection() as conn:
@@ -148,18 +155,22 @@ def fetch() -> int:
         print("AcademicCalendar: no КУГ links on the eduwiki page", flush=True)
         return 0
     changed = 0
-    with httpx.Client(timeout=60, follow_redirects=True, headers=HEADERS) as client:
+    with network.client(timeout=60, headers=HEADERS) as client:
         for url, word, y1, _ in links:
             level, year = LEVELS[word.lower()], int(y1)
-            resp = client.get(YANDEX, params={"public_key": url})
+            resp = network.read(client, "GET", YANDEX, lambda u: network.authority(u) == ("https", "cloud-api.yandex.net"),
+                                params={"public_key": url}, limit=1024 * 1024)
             resp.raise_for_status()
             meta = resp.json()
+            file_url = meta["file"]
+            if not isinstance(file_url, str) or not _download_allowed(file_url):
+                raise network.DestinationDenied("calendar file URL is not on Yandex Disk's download hosts")
             with pg.connection() as conn:
                 same = conn.execute("SELECT 1 FROM academic_calendar WHERE level = %s AND academic_year = %s AND file_sha256 = %s LIMIT 1",
                                     (level, year, meta["sha256"])).fetchone()
             if same:
                 continue
-            pdf = client.get(meta["file"])
+            pdf = network.read(client, "GET", file_url, _download_allowed, limit=MAX_PDF_BYTES)
             pdf.raise_for_status()
             rows = programmes(tables_of(pdf.content), level, year)
             sha = meta.get("sha256") or hashlib.sha256(pdf.content).hexdigest()

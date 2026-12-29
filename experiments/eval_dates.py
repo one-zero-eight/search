@@ -3,19 +3,24 @@
 Each question has a known correct date (checked by hand against the messages) and, where the event is in the
 future, words that would be wrong ("был"). Today is taken from the clock, so the future ones must stay in the future.
 
-Usage: uv run python experiments/eval_dates.py [configs, e.g. A C] [--reps N] [--hard | --only-hard]
+Usage: uv run python experiments/eval_dates.py --chat-id ID [--chat-id ID ...] [A C] [--reps N] [--hard | --only-hard]
+Full answers go to a private per-run JSONL file by default. --output PATH can append to a private file you own.
 """
 
+import argparse
 import json
+import os
 import re
+import stat
 import statistics
-import sys
+import tempfile
 import time
 import uuid
+from typing import TextIO
 
-
-from catix.db import pg
 from catix.agent.core import build_agent, final_answer
+from catix.agent.tools import AgentContext
+from catix.db import pg
 from catix.settings import settings
 
 PAST = r"\bбыл[аио]?\b|прошел|прошёл|состоялся|состоялась"
@@ -74,13 +79,29 @@ def reason(answer: str, must: list[str], forbid: str | None) -> str:
     return f"missing: {missing}" if missing else "ok"
 
 
-def main() -> None:
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    reps = int(sys.argv[sys.argv.index("--reps") + 1]) if "--reps" in sys.argv else 2
-    names = [a for a in args if a in CONFIGS] or ["A", "C"]
-    questions = HARD if "--only-hard" in sys.argv else QUESTIONS + HARD if "--hard" in sys.argv else QUESTIONS
-    if "--pick" in sys.argv:  # 1-based numbers of the questions of the chosen list
-        questions = [questions[int(i) - 1] for i in sys.argv[sys.argv.index("--pick") + 1].split(",")]
+def _private_output(path: str | None) -> TextIO:
+    if path is None:
+        return tempfile.NamedTemporaryFile("w", prefix="catix-eval-dates-", suffix=".jsonl", encoding="utf-8", delete=False)
+
+    def opener(name: str, flags: int) -> int:
+        fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or info.st_mode & 0o077 or info.st_nlink != 1):
+                raise OSError("the output must be a private regular file you own, without hard links")
+        except OSError:
+            os.close(fd)
+            raise
+        return fd
+
+    return open(path, "a", encoding="utf-8", opener=opener)
+
+
+def _evaluate(
+    names: list[str], questions: list[tuple[str, list[str], str | None]], reps: int,
+    chat_ids: frozenset[int], output: TextIO,
+) -> None:
     summary = {}
     for name in names:
         for key, value in CONFIGS[name].items():
@@ -93,7 +114,11 @@ def main() -> None:
                 config = {"configurable": {"thread_id": uuid.uuid4().hex}}
                 started = time.monotonic()
                 try:
-                    out = agent.invoke({"messages": [{"role": "user", "content": question}]}, config)
+                    out = agent.invoke(
+                        {"messages": [{"role": "user", "content": question}]},
+                        config,
+                        context=AgentContext(allowed_chat_ids=chat_ids),
+                    )
                     answer = final_answer(out["messages"], out.get("sources") or {}).answer
                 except Exception as e:  # noqa: BLE001
                     answer = ""
@@ -105,8 +130,8 @@ def main() -> None:
                 marks.append("✓" if ok else "✗")
                 if not ok:
                     lines.append(f"    ✗ {question}\n        {reason(answer, must, forbid)}")
-                with open("/tmp/eval_answers.jsonl", "a") as f:
-                    f.write(json.dumps({"config": name, "question": question, "ok": ok, "answer": answer}, ensure_ascii=False) + "\n")
+                output.write(json.dumps({"config": name, "question": question, "ok": ok, "answer": answer}, ensure_ascii=False) + "\n")
+                output.flush()
             print(f"[{name}] {''.join(marks)}  {question}", flush=True)
         total = len(questions) * reps
         summary[name] = (passed, total, statistics.median(times), max(times), empty)
@@ -116,7 +141,42 @@ def main() -> None:
     print("== summary")
     for name, (passed, total, med, slow, empty) in summary.items():
         print(f"{name} {CONFIGS[name]}: {passed}/{total} correct ({passed / total:.0%}), median {med:.0f}s, slowest {slow:.0f}s, empty {empty}")
-    pg.close()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate date answers using explicitly selected chats.")
+    parser.add_argument("configs", nargs="*", metavar="CONFIG", help="A, C, or both (default: both)")
+    parser.add_argument("--chat-id", type=int, action="append", required=True, help="chat to include, repeat for more chats")
+    parser.add_argument("--reps", type=int, default=2)
+    difficulty = parser.add_mutually_exclusive_group()
+    difficulty.add_argument("--hard", action="store_true")
+    difficulty.add_argument("--only-hard", action="store_true")
+    parser.add_argument("--pick", help="comma-separated, 1-based question numbers")
+    parser.add_argument("--output", help="append answers to this private JSONL file (default: a new private file)")
+    args = parser.parse_intermixed_args()
+    if any(name not in CONFIGS for name in args.configs):
+        parser.error("CONFIG must be A or C")
+    if args.reps <= 0:
+        parser.error("--reps must be positive")
+    questions = HARD if args.only_hard else QUESTIONS + HARD if args.hard else QUESTIONS
+    if args.pick is not None:
+        try:
+            picks = [int(i) for i in args.pick.split(",")]
+        except ValueError:
+            parser.error("--pick must contain comma-separated question numbers")
+        if any(not 1 <= i <= len(questions) for i in picks):
+            parser.error(f"--pick question numbers must be between 1 and {len(questions)}")
+        questions = [questions[i - 1] for i in picks]
+    try:
+        output = _private_output(args.output)
+    except OSError as exc:
+        parser.error(f"cannot open answer output: {exc}")
+    with output:
+        print(f"Answers: {output.name}", flush=True)
+        try:
+            _evaluate(args.configs or list(CONFIGS), questions, args.reps, frozenset(args.chat_id), output)
+        finally:
+            pg.close()
 
 
 if __name__ == "__main__":

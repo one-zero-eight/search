@@ -1,7 +1,7 @@
 """The course files the InNoHassle browser extension uploaded (api/moodle.py), their text and their search.
 
 A file is stored once per distinct content (`moodle_blobs`, keyed by the sha256 of its bytes) however many students have it,
-and is reachable only through the user's own `moodle_files` rows. The `moodle-files` thread of `catix-worker`
+and is reachable only through a file occurrence whose owner proved possession by uploading it. The `moodle-files` thread of `catix-worker`
 (worker/moodle_reader.py) claims a blob, reads its text in a sandboxed subprocess (moodle_file_reader.py: PDF text
 layer, LibreOffice to PDF, LightOnOCR for scans and images), and cuts it into `moodle_blob_chunks` one piece-run per page; it also
 cuts the course texts (`chunk_texts`) into the same table. The embeddings worker (`embed_batch`) embeds them. `search` looks
@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
@@ -30,6 +31,7 @@ from catix.db import pg
 from catix.db.store import MAX_QUERIES, _combine, _embed_all, _rrf, _words
 from catix.docs import chunks
 from catix.docs import store as docs_store
+from catix.moodle_file_reader import MAX_TEXT_CHARS, MAX_TEXT_PAGES, TEXT_LIMIT_NOTE
 from catix.settings import settings
 
 log = logging.getLogger("catix.moodle_files")
@@ -61,6 +63,8 @@ LEASE = timedelta(hours=2)
 MAX_ATTEMPTS = 3
 EMBED_BATCH = 32
 TEXT_BATCH = 50
+MAX_FILE_CHUNKS = 1000
+CHUNK_HEADING_CHARS = 240
 AWAY_EXIT = 75  # moodle_file_reader: the OCR server did not answer
 OUTLINE_SUFFIXES = {".pdf", ".doc", ".docx", ".rtf", ".odt", ".ppt", ".pptx", ".odp", ".xls", ".xlsx", ".ods"}  # become a PDF
 
@@ -169,9 +173,11 @@ def fill_outlines() -> tuple[int, int]:
 
 # ---- storage
 
-def put_blob(innohassle_id: str, sha256: str, data: bytes) -> Literal["ok", "not_listed", "type"]:
-    """Store a file the user's Moodle content lists (the caller checked that `sha256` is the hash of `data`)."""
+def put_blob(innohassle_id: str, sha256: str, data: bytearray) -> Literal["ok", "not_listed", "type", "account_quota", "global_quota"]:
+    """Record possession of a listed digest. The upload route has validated the digest against these bytes."""
     with pg.connection() as conn:
+        if pg.scalar(conn, "SELECT 1 FROM moodle_accounts WHERE innohassle_id = %s FOR UPDATE", (innohassle_id,)) is None:
+            return "not_listed"
         filename = pg.scalar(
             conn,
             "SELECT filename FROM moodle_files WHERE innohassle_id = %s AND sha256 = %s ORDER BY course_id, module_id, position LIMIT 1",
@@ -182,10 +188,23 @@ def put_blob(innohassle_id: str, sha256: str, data: bytes) -> Literal["ok", "not
         suffix = Path(filename).suffix.lower()
         if suffix not in SUFFIXES:
             return "type"
-        conn.execute(
-            "INSERT INTO moodle_blobs (sha256, suffix, size_bytes, data) VALUES (%s, %s, %s, %s) ON CONFLICT (sha256) DO NOTHING",
-            (sha256, suffix, len(data), data),
-        )
+        if pg.scalar(conn, "SELECT 1 FROM moodle_blob_grants WHERE innohassle_id = %s AND sha256 = %s", (innohassle_id, sha256)):
+            return "ok"
+        size = len(data)
+        account = conn.execute(
+            """SELECT count(*) AS files, coalesce(sum(b.size_bytes), 0) AS bytes
+               FROM moodle_blob_grants g JOIN moodle_blobs b USING (sha256) WHERE g.innohassle_id = %s""",
+            (innohassle_id,),
+        ).fetchone()
+        if account["files"] >= settings.moodle_upload_account_files or account["bytes"] + size > settings.moodle_upload_account_bytes:
+            return "account_quota"
+        moodle_sync.lock_blob_storage(conn)
+        if pg.scalar(conn, "SELECT 1 FROM moodle_blobs WHERE sha256 = %s", (sha256,)) is None:
+            total = conn.execute("SELECT count(*) AS files, coalesce(sum(size_bytes), 0) AS bytes FROM moodle_blobs").fetchone()
+            if total["files"] >= settings.moodle_upload_global_files or total["bytes"] + size > settings.moodle_upload_global_bytes:
+                return "global_quota"
+            conn.execute("INSERT INTO moodle_blobs (sha256, suffix, size_bytes, data) VALUES (%s, %s, %s, %s)", (sha256, suffix, size, data))
+        conn.execute("INSERT INTO moodle_blob_grants (innohassle_id, sha256) VALUES (%s, %s)", (innohassle_id, sha256))
         return "ok"
 
 
@@ -197,19 +216,26 @@ def get_blob(
     innohassle_id: str, sha256: str, study_groups: Sequence[str] = (), *, max_bytes: int | None = None,
 ) -> tuple[str, str, bytes] | None:
     """Original bytes of an accessible file. An optional limit keeps oversized bytes out of the database response."""
-    listed = files(moodle_sync.scopes(innohassle_id, study_groups), sha256=sha256)
-    if not listed or listed[0].sha256 is None:
+    scopes = moodle_sync.scopes(innohassle_id, study_groups)
+    if not scopes:
         return None
     with pg.connection() as conn:
         row = conn.execute(
-            "SELECT suffix, CASE WHEN size_bytes > %s THEN NULL ELSE data END AS data FROM moodle_blobs WHERE sha256 = %s",
-            (max_bytes, listed[0].sha256),
+            moodle_sync.SCOPE_CTE + """
+            SELECT f.filename, b.suffix, CASE WHEN b.size_bytes > %(max)s THEN NULL ELSE b.data END AS data
+            FROM s JOIN moodle_files f USING (innohassle_id, course_id)
+            JOIN moodle_modules m USING (innohassle_id, course_id, module_id)
+            JOIN moodle_blob_grants g USING (innohassle_id, sha256)
+            JOIN moodle_blobs b ON b.sha256 = g.sha256
+            WHERE f.sha256 = %(sha)s AND (s.own OR m.shareable)
+            ORDER BY s.own DESC, s.course_id, f.module_id, f.position LIMIT 1""",
+            {**moodle_sync.scope_arrays(scopes), "max": max_bytes, "sha": sha256},
         ).fetchone()
     if row is None:
         return None
     if row["data"] is None:
         raise BlobTooLarge
-    return listed[0].filename, row["suffix"], bytes(row["data"])
+    return row["filename"], row["suffix"], bytes(row["data"])
 
 
 # ---- the asker's files
@@ -245,9 +271,10 @@ _FILES = moodle_sync.SCOPE_CTE + """
         JOIN moodle_modules m USING (innohassle_id, course_id, module_id)
         JOIN moodle_sections sec ON sec.innohassle_id = s.innohassle_id AND sec.course_id = s.course_id AND sec.section_id = m.section_id
         JOIN moodle_courses mc ON mc.innohassle_id = s.innohassle_id AND mc.course_id = s.course_id
-        LEFT JOIN moodle_blobs b ON b.sha256 = f.sha256
+        LEFT JOIN moodle_blob_grants g ON (g.innohassle_id, g.sha256) = (f.innohassle_id, f.sha256)
+        LEFT JOIN moodle_blobs b ON b.sha256 = g.sha256
         WHERE (s.own OR m.shareable){filters}
-        ORDER BY coalesce(f.sha256, f.url), s.own DESC, s.course_id, f.module_id, f.position
+        ORDER BY coalesce(f.sha256, f.url), (b.sha256 IS NOT NULL) DESC, s.own DESC, s.course_id, f.module_id, f.position
     ) d ORDER BY d.course, d.sec_pos, d.mod_pos, d.file_pos"""
 
 
@@ -284,13 +311,10 @@ def file_pages(sha256: str) -> tuple[list[tuple[int, str]], bool]:
     with pg.connection() as conn:
         rows = conn.execute("SELECT seq, page, text FROM moodle_blob_chunks WHERE sha256 = %s ORDER BY seq", (sha256,)).fetchall()
     paged = all(r["page"] is not None for r in rows)
-    pages: list[tuple[int, str]] = []
-    for r in rows:
-        number = r["page"] if r["page"] is not None else r["seq"] + 1
-        if pages and pages[-1][0] == number:
-            pages[-1] = (number, pages[-1][1] + "\n\n" + r["text"])
-        else:
-            pages.append((number, r["text"]))
+    pages = [
+        (number, "\n\n".join(r["text"] for r in page))
+        for number, page in groupby(rows, key=lambda r: r["page"] if r["page"] is not None else r["seq"] + 1)
+    ]
     return pages, paged and bool(rows)
 
 
@@ -385,8 +409,9 @@ def claim() -> dict | None:
     with pg.connection() as conn:
         row = conn.execute(
             """UPDATE moodle_blobs SET status = 'claimed', token = %(t)s, lease_until = now() + %(lease)s, attempts = attempts + 1
-               WHERE sha256 = (SELECT sha256 FROM moodle_blobs
+               WHERE sha256 = (SELECT b.sha256 FROM moodle_blobs b
                                WHERE (status = 'pending' OR status = 'claimed' AND lease_until < now()) AND available_at <= now()
+                               AND EXISTS (SELECT 1 FROM moodle_blob_grants g WHERE g.sha256 = b.sha256)
                                ORDER BY available_at, uploaded_at LIMIT 1 FOR UPDATE SKIP LOCKED)
                RETURNING sha256, suffix, data, attempts""",
             {"t": token, "lease": LEASE},
@@ -398,28 +423,40 @@ def claim() -> dict | None:
 
 def finish(job: dict, found: Extracted) -> bool:
     """Store the text of a claimed blob as pieces; False when the blob was collected or its lease lost meanwhile."""
+    sha = job["sha256"]
+    texts = found.page_texts or []
+    skipped = found.skipped
+    rows = []
+    if not skipped and (len(texts) > MAX_TEXT_PAGES or sum(len(t) for _, t in texts) > MAX_TEXT_CHARS):
+        skipped = TEXT_LIMIT_NOTE
+    if not skipped and any(t and not t.isspace() for _, t in texts):
+        with pg.connection() as conn:
+            title = pg.scalar(
+                conn,
+                """SELECT f.filename FROM moodle_files f JOIN moodle_blob_grants g USING (innohassle_id, sha256)
+                   WHERE f.sha256 = %s ORDER BY f.innohassle_id, f.course_id, f.module_id, f.position LIMIT 1""",
+                (sha,),
+            ) or sha
+        for page, text in texts:  # a piece never spans two pages: one slide is one piece
+            pieces = chunks.cut(text.replace("\x00", ""), heading_limit=CHUNK_HEADING_CHARS, index_citations=False)
+            base = len(rows)
+            if base + len(pieces) > MAX_FILE_CHUNKS:
+                skipped = TEXT_LIMIT_NOTE
+                rows.clear()
+                break
+            rows.extend((sha, base + c.seq, page, c.heading, c.text, c.search_text(title)) for c in pieces)
+    status = "skipped" if skipped else "done"
+    note = skipped or (None if rows else "no text")
     with pg.connection() as conn:
-        title = pg.scalar(
-            conn,
-            "SELECT filename FROM moodle_files WHERE sha256 = %s ORDER BY innohassle_id, course_id, module_id, position LIMIT 1",
-            (job["sha256"],),
-        ) or job["sha256"]
-        blank = not any(t.strip() for _, t in found.page_texts or [])
-        status = "skipped" if found.skipped else "done"
-        note = found.skipped or ("no text" if blank else None)
         updated = conn.execute(
             """UPDATE moodle_blobs SET status = %s, method = %s, pages = %s, note = %s, outline = %s, extracted_at = now(), token = NULL, lease_until = NULL
                WHERE sha256 = %s AND token = %s RETURNING 1""",
-            (status, found.method or None, found.pages, note, Jsonb(found.outline), job["sha256"], job["token"]),
+            (status, found.method or None, found.pages, note, Jsonb(found.outline), sha, job["token"]),
         ).fetchone()
         if updated is None:
             return False
-        conn.execute("DELETE FROM moodle_blob_chunks WHERE sha256 = %s", (job["sha256"],))
-        if not blank and not found.skipped:
-            rows = []
-            for page, text in found.page_texts or []:  # a piece never spans two pages: one slide is one piece
-                base = len(rows)
-                rows.extend((job["sha256"], base + c.seq, page, c.heading, c.text, c.search_text(title)) for c in chunks.cut(text.replace("\x00", "")))
+        conn.execute("DELETE FROM moodle_blob_chunks WHERE sha256 = %s", (sha,))
+        if rows:
             with conn.cursor() as cur:
                 cur.executemany(
                     "INSERT INTO moodle_blob_chunks (sha256, seq, page, heading, text, search_text) VALUES (%s, %s, %s, %s, %s, %s)",
@@ -445,7 +482,7 @@ def chunk_texts(limit: int = TEXT_BATCH) -> int:
         rows = [
             (t["sha256"], i, c.heading, c.text, c.search_text(t["title"]))
             for t in texts
-            for i, c in enumerate(chunks.cut(t["text"]))
+            for i, c in enumerate(chunks.cut(t["text"], heading_limit=CHUNK_HEADING_CHARS, index_citations=False))
         ]
         with conn.cursor() as cur:
             cur.executemany(
@@ -527,6 +564,7 @@ _FILE_PIECES = moodle_sync.SCOPE_CTE + """
         JOIN moodle_modules m USING (innohassle_id, course_id, module_id)
         JOIN moodle_sections sec ON sec.innohassle_id = s.innohassle_id AND sec.course_id = s.course_id AND sec.section_id = m.section_id
         JOIN moodle_courses mc ON mc.innohassle_id = s.innohassle_id AND mc.course_id = s.course_id
+        JOIN moodle_blob_grants g ON g.innohassle_id = f.innohassle_id AND g.sha256 = f.sha256
         WHERE f.sha256 = c.sha256 AND (s.own OR m.shareable)
         ORDER BY s.own DESC, s.course_id, f.module_id, f.position LIMIT 1
     ) x ON true
@@ -594,7 +632,8 @@ def search(
             conn,
             moodle_sync.SCOPE_CTE + """ SELECT DISTINCT f.sha256 FROM s JOIN moodle_files f USING (innohassle_id, course_id)
                JOIN moodle_modules m USING (innohassle_id, course_id, module_id)
-               WHERE f.sha256 IS NOT NULL AND (s.own OR m.shareable)""",
+               JOIN moodle_blob_grants g USING (innohassle_id, sha256)
+               WHERE (s.own OR m.shareable)""",
             arrays,
         )
         text_shas = pg.column(

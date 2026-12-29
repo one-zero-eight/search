@@ -33,6 +33,7 @@ def test_unconfigured_message_discovers_chat_without_writing_content(monkeypatch
     put = AsyncMock()
     monkeypatch.setattr(bot.userbot_config, "register_bot_chat", register, raising=False)
     monkeypatch.setattr(bot.userbot_config, "bot_listens", lambda _: False)
+    monkeypatch.setattr(bot.userbot_config, "ingest_generation", lambda _: None)
     monkeypatch.setattr(bot.writer, "put", put)
     monkeypatch.setattr(bot, "IGNORED", set())
     msg = SimpleNamespace(

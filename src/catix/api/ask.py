@@ -26,6 +26,7 @@ POST /act/ is a mock kept from the search service, which had an agent for action
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import time
@@ -53,6 +54,7 @@ from catix.agent.form_tools import FORM_TOOL
 from catix.agent.core import SUPERVISOR_NAME, TOOL_MARKUP, build_agent, final_answer
 from catix.agent.guardrail import pause_end_of, stopped_by
 from catix.agent.questions import QuestionQueue
+from catix.agent.room_tools import BOOK as ROOM_BOOK, ROOM_APPROVAL
 from catix.agent.tools import AgentContext
 from catix.api import chats, search, signup, state
 from catix.api.auth import AskerDep, UserTokenData, VerifiedDep
@@ -155,24 +157,35 @@ class NothingToDecide(Exception):
     """A decision came for a chat where nothing waits for one (decided already, or the approval is not the one waiting)."""
 
 
+def _action_requests(interrupts) -> dict[str, list[dict]]:
+    return {i.id: (i.value.get("action_requests") or []) if isinstance(i.value, dict) else [] for i in interrupts}
+
+
+def _room_wait_id(requests: dict[str, list[dict]]) -> str | None:
+    # Form and final room cards can use the same graph checkpoint. Bind to the actual paused cards, not the step.
+    ids = sorted(card_id for listed in requests.values() for request in listed
+                 if (card_id := (request.get("prepared") or {}).get("room_approval_id")))
+    return hashlib.sha256(" ".join(ids).encode()).hexdigest()[:32] if ids else None
+
+
 def _approval(interrupts, checkpoint: str, prepared: list[dict]) -> AskApproval:
     actions = []
-    for interrupt in interrupts:
-        value = interrupt.value if isinstance(interrupt.value, dict) else {}
-        for request in value.get("action_requests") or [{"name": "action"}]:
+    requests = _action_requests(interrupts)
+    for listed in requests.values():
+        for request in listed or [{"name": "action"}]:
             name = request.get("name") or "action"
             args = request.get("args") or {}
             target, shown = approval_edit.target_and_args(name, args)
-            item = approval_edit.prepared_item(prepared, name, args) or request.get("prepared")
+            item = request.get("prepared") or approval_edit.prepared_item(prepared, name, args)
             actions.append(AskAction(
                 name=name, target=target, args=shown,
                 fields=[AskField(**field) for field in approval_edit.fields(name, args, item)],
                 details=(item or {}).get("details"),
             ))
-    return AskApproval(id=checkpoint, actions=actions)
+    return AskApproval(id=_room_wait_id(requests) or checkpoint, actions=actions)
 
 
-def _decisions(found: list[dict], decision: str, edits: list[ActionEdit] | None = None, paused=None) -> dict:
+def _decisions(found: list[dict], decision: str, edits: list[ActionEdit] | None = None, paused=None, *, approval_id: str | None = None) -> dict:
     """The resume of each interrupt: one decision per action it asked about. An approved action the user changed gets an
     `edit` decision with its validated new arguments; one whose required fields the model left out must have them filled
     (InvalidEdit otherwise)."""
@@ -182,8 +195,8 @@ def _decisions(found: list[dict], decision: str, edits: list[ActionEdit] | None 
         if changes:
             raise approval_edit.InvalidEdit("Changes can only be approved.")
         return {i["id"]: {"decisions": [one] * i["actions"]} for i in found}
-    requests = ({interrupt.id: (interrupt.value or {}).get("action_requests") or [] for interrupt in paused.interrupts}
-                if paused else {})
+    requests = _action_requests(paused.interrupts) if paused else {}
+    room_wait_id = _room_wait_id(requests)
     prepared = ((paused.values or {}).get("api_prepared") or []) if paused else []
     resume, position = {}, 0
     for i in found:
@@ -198,6 +211,18 @@ def _decisions(found: list[dict], decision: str, edits: list[ActionEdit] | None 
             item = (approval_edit.prepared_item(prepared, request["name"], request.get("args") or {}) if request else None) \
                 or (request or {}).get("prepared")
             missing = (item or {}).get("missing") or []
+            # Native room cards carry their own preparation, unlike generic API preflight cards.
+            args = (request or {}).get("args") or {}
+            if request and request["name"] == "call_api_tool" and args.get("name") == ROOM_BOOK and request.get("prepared"):
+                room_card = request["prepared"]
+                if not room_card.get("room_approval_id"):
+                    raise approval_edit.InvalidEdit("This booking approval is no longer valid. Cancel it and ask to book again.")
+                if approval_id is None or approval_id != room_wait_id:
+                    raise approval_edit.InvalidEdit("Approve the room booking using the ID of the booking approval shown.")
+                if values is not None:
+                    args = approval_edit.edit(request["name"], args, values, room_card["schema"], editable=room_card["editable"])
+                decisions.append({"type": ROOM_APPROVAL, "arguments": args["arguments"]})
+                continue
             if values is None:
                 if missing:
                     raise approval_edit.InvalidEdit(approval_edit.MISSING_FIELDS.format(", ".join(missing)))
@@ -525,13 +550,14 @@ async def _run(
     if decision is not None:
         # The decision goes on from the checkpoint the agent paused at, and only from the one the user saw.
         found = await asyncio.to_thread(chats.waiting, chat_id)
-        if found is None or (decision.approval_id is not None and decision.approval_id != found[0]):
+        if found is None or (decision.approval_id is not None and
+                             (found[2].approval is None or decision.approval_id != found[2].approval.id)):
             raise NothingToDecide(chat_id)
         config["configurable"]["checkpoint_id"] = found[0]
         paused = None
         if decision.decision == "approve":
             paused = await agent().aget_state({"configurable": {"thread_id": thread_id, "checkpoint_id": found[0]}})
-        resume = Command(resume=_decisions(found[1], decision.decision, decision.edits, paused))
+        resume = Command(resume=_decisions(found[1], decision.decision, decision.edits, paused, approval_id=decision.approval_id))
     # A question goes on from the chat's last answer: one that was cancelled (or failed, or the API stopped) halfway left its
     # messages in the thread, and a tool call without its result would break the next question. Before the first answer
     # there is nothing to go on from: what such a question left goes.
@@ -569,7 +595,7 @@ async def _run(
             # The files of this question are read by the agent (core.PrereadMiddleware) once the guardrail has let the message through.
             inputs = resume or {"messages": [*receipt_messages, *search_messages, {"role": "user", "content": query}]}
             # Taken right before the agent goes on: from here the decision cannot be made again (chats.take_waiting).
-            if resume is not None and not await asyncio.to_thread(chats.take_waiting, chat_id, config["configurable"]["checkpoint_id"]):
+            if resume is not None and not await asyncio.to_thread(chats.take_waiting, chat_id, found[0], found[2].approval.id):
                 raise NothingToDecide(chat_id)
             if events is None:
                 result = await agent().ainvoke(inputs, config, context=context)

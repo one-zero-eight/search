@@ -12,7 +12,6 @@ import logging
 import re
 import threading
 import time
-from datetime import datetime
 
 from langchain.tools import ToolRuntime
 from langchain_core.messages import ToolMessage
@@ -81,10 +80,6 @@ class Collector:
 
     def add_db(self, message_id: int | None) -> str | None:
         return self._add(f"db:{message_id}", {"message_id": message_id}) if message_id else None
-
-    def add_live(self, chat_id: int, msg_id: int, *, chat_title: str, link: str | None, date: datetime, author: str | None, sender_link: str | None = None, text: str = "") -> str:
-        fields = {"chat_title": chat_title, "link": link, "date": date.isoformat(), "author": author, "sender_link": sender_link, "text": text}
-        return self._add(f"live:{chat_id}:{msg_id}", fields)
 
     def add_wiki(self, hit) -> str:
         """A piece of the wiki (db/docs.py DocHit): the document, the clause and the original, so that the source line

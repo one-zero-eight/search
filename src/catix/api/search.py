@@ -5,8 +5,10 @@ import json
 import logging
 import re
 import time
-from datetime import date
+from collections import Counter
 from collections.abc import Callable
+from datetime import date
+from threading import BoundedSemaphore, Lock
 from typing import Literal
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
@@ -292,32 +294,77 @@ async def pdf_by_url(_auth: VerifiedDep, url: str) -> Response:
     })
 
 
+_ARCHIVE_PREVIEW_ADMISSION = 16
+_ARCHIVE_PREVIEW_PER_SOURCE = 4
+_ARCHIVE_PREVIEW_WAIT = 120
+_archive_admission = BoundedSemaphore(_ARCHIVE_PREVIEW_ADMISSION)
+_archive_active: Counter[str] = Counter()
+_archive_active_lock = Lock()
+
+
+def _archive_busy() -> HTTPException:
+    return HTTPException(status_code=503, detail="Archive previews are busy", headers={"Retry-After": "1"})
+
+
+async def _open_archive_preview(hit: doc_store.DocHit) -> tuple[bytes, str] | None:
+    from catix.docs import preview_cache
+
+    resource = hit.resource
+    if not resource:
+        return None
+    with _archive_active_lock:
+        if _archive_active[resource] >= _ARCHIVE_PREVIEW_PER_SOURCE:
+            raise _archive_busy()
+        _archive_active[resource] += 1
+    try:
+        deadline = time.monotonic() + _ARCHIVE_PREVIEW_WAIT
+        while True:
+            try:
+                return await asyncio.to_thread(previews.read, hit)
+            except preview_cache.PreviewPending:
+                if time.monotonic() >= deadline:
+                    raise _archive_busy() from None
+                await asyncio.sleep(0.1)
+            except preview_cache.PreviewBusy:
+                raise _archive_busy() from None
+    finally:
+        with _archive_active_lock:
+            _archive_active[resource] -= 1
+            if not _archive_active[resource]:
+                del _archive_active[resource]
+
+
 @router.get("/archive-document", response_class=Response, responses={
     200: {"description": "The cited archive member", "content": {"application/pdf": {}}},
     404: {"description": "This document revision is unavailable"},
     502: {"description": "The archive could not be downloaded or opened"},
-    503: {"description": "The preview cache is unavailable"},
+    503: {"description": "Archive previews are busy or the preview cache is unavailable"},
     504: {"description": "The archive download timed out"},
 })
 async def archive_document(_auth: VerifiedDep, page: str, revision: str) -> Response:
     """Download and safely unpack the source archive on demand; cache the exact verified PDF."""
-    hits = await asyncio.to_thread(doc_store.page, page)
-    if not hits or hits[0].page_sha != revision:
-        raise HTTPException(status_code=404, detail="This document revision is unavailable")
+    if not _archive_admission.acquire(blocking=False):
+        raise _archive_busy()
     try:
-        found = await asyncio.to_thread(previews.read, hits[0])
-    except (TimeoutError, httpx.TimeoutException):
-        raise HTTPException(status_code=504, detail="The archive download timed out") from None
-    except (httpx.HTTPError, ArchiveError):
-        raise HTTPException(status_code=502, detail="The archive could not be downloaded or opened") from None
-    except OSError:
-        raise HTTPException(status_code=503, detail="The preview cache is unavailable") from None
+        hits = await asyncio.to_thread(doc_store.page, page)
+        if not hits or hits[0].page_sha != revision:
+            raise HTTPException(status_code=404, detail="This document revision is unavailable")
+        try:
+            found = await _open_archive_preview(hits[0])
+        except (TimeoutError, httpx.TimeoutException):
+            raise HTTPException(status_code=504, detail="The archive download timed out") from None
+        except (httpx.HTTPError, ArchiveError):
+            raise HTTPException(status_code=502, detail="The archive could not be downloaded or opened") from None
+        except OSError:
+            raise HTTPException(status_code=503, detail="The preview cache is unavailable") from None
+    finally:
+        _archive_admission.release()
     if found is None:
         raise HTTPException(status_code=404, detail="This document revision is unavailable")
     body, name = found
     return Response(body, media_type="application/pdf", headers={
         "Content-Disposition": f"inline; filename*=UTF-8''{quote(name, safe='')}",
-        "Cache-Control": "private, max-age=3600",
+        "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff",
     })
 

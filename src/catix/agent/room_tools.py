@@ -4,9 +4,11 @@ list of the free rooms, and books. The model never handles room ids or MCP argum
 
 from datetime import date, datetime, time
 from typing import Any
+from uuid import uuid4
 
 from langchain.tools import ToolRuntime
 from langchain_core.tools import StructuredTool
+from langgraph.errors import GraphInterrupt
 from langgraph.types import interrupt
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,6 +25,8 @@ FREE = "rooms_get_free_rooms"
 TIME_PATTERN = "^([01][0-9]|2[0-3]):[0-5][0-9]$"
 NOT_SIGNED_IN = {"done": False, "error": "Rooms are booked here only by a user signed in on the site; nothing was booked."}
 DECLINE = {"done": False, "declined": True, "note": DECLINED}
+ROOM_APPROVAL = "approve_room_booking"
+EXPIRED = {"done": False, "error": "This booking approval is no longer valid. Ask to book again; nothing was booked."}
 
 
 class _Stop(Exception):
@@ -49,7 +53,6 @@ def _details(day: date | None, time_from: time | None, time_to: time | None, tit
     """The day, times and title of the booking; _Stop when the user declines the form."""
     values = {"day": day.isoformat() if day else "", "time_from": _clock(time_from), "time_to": _clock(time_to), "title": title or ""}
     if time_from and time_to and title:
-        values["day"] = values["day"] or next_start(time_from, datetime.now(settings.tz)).isoformat()
         return values
     if not day:
         now = datetime.now(settings.tz)
@@ -68,6 +71,11 @@ def _details(day: date | None, time_from: time | None, time_to: time | None, tit
     if decision["type"] == "edit":
         values = {f["name"]: f.get("value") or "" for f in decision["edited_action"]["args"]["fields"]}
     return values
+
+
+def _set_day(values: dict) -> None:
+    if not values["day"]:
+        values["day"] = next_start(time.fromisoformat(values["time_from"]), datetime.now(settings.tz)).isoformat()
 
 
 def _free_arguments(values: dict) -> dict:
@@ -118,21 +126,27 @@ def _choose(found: Any, values: dict, room: str | None) -> tuple[dict, dict]:
         },
     }
     labels = {"room_id": {r["room_id"]: r["title"] for r in free if isinstance(r.get("title"), str)}}
-    return booking, {"schema": schema, "labels": labels, "editable": ["room_id"]}
+    return booking, {"schema": schema, "labels": labels, "editable": ["room_id"], "room_approval_id": uuid4().hex}
 
 
-def _confirm(booking: dict, prepared: dict) -> dict:
-    """The booking the user approved, possibly with another room; _Stop when they decline."""
-    resume = interrupt({
-        "action_requests": [{"name": "call_api_tool", "args": {"name": BOOK, "arguments": booking},
-                             "description": WAITING_FOR_USER, "prepared": prepared}],
-        "review_configs": [{"action_name": "call_api_tool", "allowed_decisions": ["approve", "edit", "reject"]}]})
-    decision = resume["decisions"][0]
+def _approved_booking() -> dict:
+    """Only the host can supply a booking bound to the displayed card; plain legacy decisions cannot book."""
+    # Prepare the card only if this is a new interrupt. On resume interrupt() ignores its value, so do not read the
+    # room list or resolve an implicit date again. _show_card fills the new interrupt before it leaves the tool.
+    decision = interrupt(None)["decisions"][0]
     if decision["type"] == "reject":
         raise _Stop(DECLINE)
-    if decision["type"] == "edit":
-        booking = decision["edited_action"]["args"]["arguments"]
-    return booking
+    if decision["type"] != ROOM_APPROVAL:
+        raise _Stop(EXPIRED)
+    return decision["arguments"]
+
+
+def _show_card(pause: GraphInterrupt, found: Any, values: dict, room: str | None) -> None:
+    booking, prepared = _choose(found, values, room)
+    pause.args[0][0].value = {
+        "action_requests": [{"name": "call_api_tool", "args": {"name": BOOK, "arguments": booking},
+                             "description": WAITING_FOR_USER, "prepared": prepared}],
+        "review_configs": [{"action_name": "call_api_tool", "allowed_decisions": ["approve", "edit", "reject"]}]}
 
 
 def _book_room(day=None, time_from=None, time_to=None, title=None, room=None, *, runtime: ToolRuntime) -> dict:
@@ -141,10 +155,15 @@ def _book_room(day=None, time_from=None, time_to=None, title=None, room=None, *,
     token = api_tools._token(runtime)
     try:
         values = _details(day, time_from, time_to, title)
-        booking, prepared = _choose(mcp_client.request_sync("call_tool", _free_arguments(values), token), values, room)
-        booking = _confirm(booking, prepared)
+        try:
+            booking = _approved_booking()
+        except GraphInterrupt as pause:
+            _set_day(values)
+            _show_card(pause, mcp_client.request_sync("call_tool", _free_arguments(values), token), values, room)
+            raise
     except _Stop as stop:
         return stop.result
+    # The write endpoint rechecks permissions, exact room/interval availability, and start time.
     return mcp_client.request_sync("call_tool", {"name": BOOK, "arguments": booking}, token)
 
 
@@ -154,8 +173,12 @@ async def _abook_room(day=None, time_from=None, time_to=None, title=None, room=N
     token = api_tools._token(runtime)
     try:
         values = _details(day, time_from, time_to, title)
-        booking, prepared = _choose(await mcp_client.request("call_tool", _free_arguments(values), token), values, room)
-        booking = _confirm(booking, prepared)
+        try:
+            booking = _approved_booking()
+        except GraphInterrupt as pause:
+            _set_day(values)
+            _show_card(pause, await mcp_client.request("call_tool", _free_arguments(values), token), values, room)
+            raise
     except _Stop as stop:
         return stop.result
     return await mcp_client.request("call_tool", {"name": BOOK, "arguments": booking}, token)

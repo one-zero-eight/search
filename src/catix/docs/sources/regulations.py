@@ -29,7 +29,7 @@ from urllib.parse import unquote, urlsplit
 
 from catix.settings import settings
 from catix.docs import notes
-from catix.docs.sources import hosts
+from catix.docs.sources import network
 from catix.docs.store import PRODUCER, Document
 
 BASE = "https://innopolis.university/upload/iblock/"
@@ -119,6 +119,7 @@ def pdf_created(pdf: Path) -> str | None:
 
 
 MAX_BYTES, MAX_PAGES, MAX_OCR_PAGES = 25_000_000, 150, 40  # one document may not take hours of OCR
+MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # hard ceiling for manual re-fetches too
 QUEUED, TOO_LONG = "queued", "too long"  # a scan's "ocr" in its note: waits for a run with OCR / longer than MAX_OCR_PAGES, put aside (ocr_state)
 MAX_FAILURES = 5  # network errors in a row before a run gives up
 PAUSE = 2  # seconds between requests: the site blocked us once after a burst, so stay well below what it tolerates
@@ -145,14 +146,6 @@ AUDIENCE_OF_SECTION = {  # who a document is for, by the section of the site tha
 
 HEADERS = {"User-Agent": "catix-docs/0.1 (Innopolis University assistant; polite crawl)"}
 LOGIN = re.compile(r"(?i)(?:^|[./])(?:sso|adfs|idp|cas|auth|oauth2?|login|signin|sign-in|passport)(?:[./?]|$)")  # the host or path of a login
-
-
-def a_login(resp: httpx.Response) -> bool:
-    """Whether the page a site sent in place of a file is a login (help sends to the university's SSO) by its address or its
-    password field, not a page of the site (university.innopolis.ru/files/ sends to the start page of innopolis.university)."""
-    from catix.docs.sources import sites
-
-    return bool(LOGIN.search(f"{resp.url.host}{resp.url.path}") or sites.LOGIN_FORM.search(resp.text))
 
 
 def signature(headers: httpx.Headers) -> dict:
@@ -191,7 +184,8 @@ def all_docs() -> dict[str, dict]:
         from catix.docs.sources import rpd
 
         specialised = {sites.canonical(a["url"]) for a in rpd.archives()}
-        read = {sites.canonical(c["archive"]) for c in rpd.load().values() if "sha256" in c}
+        verified = {url for url, note in rpd.remote().items() if note.get("origin_verified")}
+        read = {sites.canonical(c["archive"]) for c in rpd.load().values() if "sha256" in c and c["archive"] in verified}
         docs = {key: d for key, d in docs.items() if (url := sites.canonical(d["url"])) not in specialised  # (an archive read here
                 or url not in read and archive_documents.exists(key)}  # before rpd took it: its files stay pages until rpd has read it)
     docs.update(archive_documents.members(docs))
@@ -211,7 +205,7 @@ def all_docs() -> dict[str, dict]:
 
 
 def pages_of(pdf: Path) -> int:
-    return int(re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True).stdout).group(1))
+    return int(re.search(r"Pages:\s+(\d+)", subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True, timeout=30, check=True).stdout).group(1))
 
 
 def to_pdf(path: Path) -> Path:
@@ -441,7 +435,7 @@ def _fetch_once(limit: int | None = None, prefixes: tuple[str, ...] | None = Non
     `failed`, and no run asks it again before sites.RETRY; without the note every run asked it again (olymp.innopolis.ru has
     no address any more, university.innopolis.ru/files/ sends to the university's start page). A host that fails
     MAX_FAILURES times in a row is let be for the rest of the run; the other hosts are read (a dead host stopped the whole run)."""
-    from catix.docs.sources import archive_documents, opendataloader, sites
+    from catix.docs.sources import archive_documents, crawl, opendataloader, sites
 
     def skip(key: str, d: dict, why: str) -> None:
         notes.put_note(key, d.get("revision", ""), {"title": d["title"], "url": d["url"], "skipped": why})
@@ -458,7 +452,7 @@ def _fetch_once(limit: int | None = None, prefixes: tuple[str, ...] | None = Non
                                                     "checked_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
         print(f"  {why}: the text read before stays", flush=True)
 
-    with tempfile.TemporaryDirectory(prefix="catix-docs-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="catix-docs-") as tmp, network.client(headers=HEADERS, timeout=120) as client:
         work = Path(tmp)
         removed = archive_documents.prepare(all_docs(), prefixes, work, ocr)
         docs, failures, downloaded, queued = all_docs(), Counter(), [], set()
@@ -476,7 +470,7 @@ def _fetch_once(limit: int | None = None, prefixes: tuple[str, ...] | None = Non
                 continue
             waiting = ocr_state(old) == QUEUED  # (a scan queued by a run without OCR: a run with OCR downloads it again)
             if not waiting and old and (notes.has_text(key, revision) or "skipped" in old) and not old.get("refetch"):
-                continue  # (a document that changed on the site is noticed by `regs refresh`; a skipped one stays skipped)
+                continue  # A changed document is picked up by the crawl; a skipped revision stays skipped.
             if waiting and not ocr:
                 continue
             host = httpx.URL(d["url"]).host
@@ -495,26 +489,29 @@ def _fetch_once(limit: int | None = None, prefixes: tuple[str, ...] | None = Non
                     continue
             else:
                 try:
-                    hosts.turn(d["url"])
                     conditional = {}
                     if has_text and not old.get("force"):
                         if (old.get("remote") or {}).get("etag"):
                             conditional = {"If-None-Match": old["remote"]["etag"]}
                         elif (old.get("remote") or {}).get("modified"):
                             conditional = {"If-Modified-Since": old["remote"]["modified"]}
-                    resp = httpx.get(d["url"], timeout=120, follow_redirects=True, headers={**HEADERS, **conditional})
+                    with network.stream(client, "GET", d["url"], crawl.document_policy(d["url"]),
+                                        headers=conditional, timeout=120) as resp:
+                        if resp.status_code != 304:
+                            resp.raise_for_status()
+                            src.parent.mkdir(parents=True, exist_ok=True)
+                            with src.open("wb") as output:
+                                for chunk in network.chunks(resp, min(limits(old)[0], MAX_DOWNLOAD_BYTES)):
+                                    output.write(chunk)
                     if resp.status_code == 304:  # (before raise_for_status: httpx raises on 3xx)
                         unchanged(key, d, old, {**old.get("remote", {}), **{k: v for k, v in signature(resp.headers).items() if k != "size"}}, "not modified (304)")
                         failures[host] = 0
                         time.sleep(PAUSE)
                         continue
-                    resp.raise_for_status()
-                    if len(resp.content) > limits(old)[0]:
-                        print(f"  too big ({len(resp.content) // 1_000_000} MB), skipped")
-                        skip(key, d, "file too big")
-                        continue
-                    if ext not in ("htm", "html") and re.match(rb"\s*<(!doctype html|html)\b", resp.content[:200], re.I):
-                        if resp.url.host != host and a_login(resp):  # (help: the university's SSO): not skipped, asked again later
+                    with src.open("rb") as downloaded_file:
+                        opening = downloaded_file.read(8192)
+                    if ext not in ("htm", "html") and re.match(rb"\s*<(!doctype html|html)\b", opening, re.I):
+                        if LOGIN.search(f"{resp.url.host}{resp.url.path}") or sites.LOGIN_FORM.search(opening.decode("utf-8", errors="replace")):
                             print(f"  sent to the login of {resp.url.host}: asked again in {sites.RETRY.days} days")
                             put_off(key, d, old, f"sent to the login of {resp.url.host}")
                         else:  # a broken link the site answers with one of its pages (or with the start page of another host of it)
@@ -522,6 +519,10 @@ def _fetch_once(limit: int | None = None, prefixes: tuple[str, ...] | None = Non
                             skip(key, d, "a page, not the file")
                         time.sleep(PAUSE)
                         continue
+                except network.BodyLimit as e:
+                    print(f"  skipped: {e}")
+                    skip(key, d, str(e))
+                    continue
                 except httpx.HTTPError as e:  # a moved file must not stop the others
                     print(f"  FAILED: {e}")
                     if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404:  # a dead link on the site itself
@@ -536,11 +537,9 @@ def _fetch_once(limit: int | None = None, prefixes: tuple[str, ...] | None = Non
                     time.sleep(PAUSE + 5 * failures[host])  # slower while the host is failing
                     continue
                 failures[host] = 0
-                src.parent.mkdir(parents=True, exist_ok=True)
-                src.write_bytes(resp.content)
                 remote = signature(resp.headers)
                 time.sleep(PAUSE)
-                if has_text and not old.get("force") and hashlib.sha256(resp.content).hexdigest() == old["sha256"]:
+                if has_text and not old.get("force") and hashlib.sha256(src.read_bytes()).hexdigest() == old["sha256"]:
                     unchanged(key, d, old, remote, "the same bytes as before")
                     continue
             try:
@@ -707,7 +706,7 @@ def recheck(keys: list[str]) -> list[str]:
     from catix.docs.sources import archive_documents
 
     docs = all_docs()
-    with httpx.Client(headers=HEADERS, timeout=60, follow_redirects=True) as client:
+    with network.client(headers=HEADERS, timeout=60) as client:
         for key in keys:
             if (d := docs.get(key)) is None:
                 continue

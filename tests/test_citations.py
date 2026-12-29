@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from catix.agent import sources
-from catix.common.citations import MAX_SOURCE_IMAGES, render_cited_answer
+from catix.common.citations import MAX_SOURCE_IMAGES
+from tests.helpers import render_cited_answer
 
 
 def document(title="Rules", **fields):

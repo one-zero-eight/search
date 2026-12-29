@@ -22,6 +22,8 @@ raw/*.db*
 experiments/.wiki-demo-site/
 wiki-index*.tar.gz
 /secrets/
+/backups/
+catix-*.sql.gz
 
 # Playwright
 node_modules/

@@ -7,7 +7,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import SecretStr
 
 from catix import personal_calendar
-from catix.agent import core, roles
+from catix.agent import core
 from catix.agent.tools import AgentContext
 from catix.innohassle import agenda, mcp_client
 from catix.settings import settings
@@ -17,7 +17,7 @@ from catix.settings import settings
 def test_model_leaves_unknown_end_to_explicit_host_proposal(monkeypatch):
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"add_to_ai_calendar", "search_api_tools", "call_api_tool"}))
+    monkeypatch.setattr(core, "TOOLS", [tool for tool in core.TOOLS if tool.name in {"add_to_ai_calendar", "search_api_tools", "call_api_tool"}])
     monkeypatch.setattr(settings, "agent_max_model_calls", 4)
     monkeypatch.setattr(personal_calendar, "account_key", lambda *a: "ih:synthetic")
     monkeypatch.setattr(personal_calendar, "add_event", lambda *a, **kw: pytest.fail("Stop at approval; no write"))

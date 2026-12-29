@@ -9,6 +9,7 @@ import pytest
 
 from catix.docs import notes, runner
 from catix.docs.sources import lighton, tesseract, ocr_queue, opendataloader, regulations
+from tests.crawl_helpers import stub_network
 from tests.helpers import link_document
 
 LONG = regulations.MAX_OCR_PAGES + 1
@@ -30,7 +31,7 @@ def _one_scan(monkeypatch, tmp_path, pages):
     monkeypatch.setattr(regulations, "all_docs", lambda: {key: {"title": "Отчёт", "url": url, "section": "site/hotel", "ext": "pdf"}})
     monkeypatch.setattr(regulations, "PAUSE", 0)
     asked, layers, read = [], [], []
-    monkeypatch.setattr(regulations.httpx, "get", lambda u, **k: asked.append(u) or httpx.Response(200, content=b"%PDF-1.4 a scan", request=httpx.Request("GET", u)))
+    stub_network(monkeypatch, lambda req: asked.append(str(req.url)) or httpx.Response(200, content=b"%PDF-1.4 a scan"))
     monkeypatch.setattr(regulations, "pages_of", lambda pdf: pages)
     monkeypatch.setattr(opendataloader, "converted", lambda pdfs: contextlib.nullcontext({}))
     monkeypatch.setattr(regulations, "layer_text", lambda pdf, converted=None: layers.append(pdf.name))  # (None: a scan)
@@ -113,7 +114,7 @@ def test_a_scan_lighton_fails_on_stays_queued_and_tesseract_is_not_asked_while_i
                                                                "section": "site/hotel", "ext": "pdf"}})
     notes.put_note(key, "", {"ocr": "queued", "pages": 3, "queued_at": "2026-11-01T10:00:00+00:00"})
     monkeypatch.setattr(regulations, "PAUSE", 0)
-    monkeypatch.setattr(regulations.httpx, "get", lambda u, **k: httpx.Response(200, content=b"%PDF-1.4 a scan", request=httpx.Request("GET", u)))
+    stub_network(monkeypatch, lambda req: httpx.Response(200, content=b"%PDF-1.4 a scan"))
     monkeypatch.setattr(regulations, "pages_of", lambda pdf: 3)
     monkeypatch.setattr(opendataloader, "converted", lambda pdfs: contextlib.nullcontext({}))
     up = [True]

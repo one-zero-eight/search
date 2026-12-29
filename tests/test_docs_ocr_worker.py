@@ -1,6 +1,49 @@
+import shutil
+
+import pytest
+
 from catix.docs import ocr_worker
-from catix.docs.sources import lighton, ocr_queue, regulations, tesseract
+from catix.docs.sources import lighton, ocr_queue, raster, regulations, tesseract
 from catix.docs.sources.ocr_queue import Scan
+from tests.test_docs_archive_documents import standalone_pdf
+
+
+@pytest.mark.parametrize("engine", [lighton, tesseract])
+def test_oversized_pdf_page_is_refused_before_rasterization(monkeypatch, tmp_path, engine):
+    """DOCS-OCR-RASTER-LIMIT: a tiny PDF can describe an oversized raster."""
+    if not shutil.which("pdfinfo"):
+        pytest.skip("requires Poppler")
+    pdf = tmp_path / "wide.pdf"
+    pdf.write_bytes(standalone_pdf(width=250_000))
+    monkeypatch.setattr(engine, "available", lambda: True)
+    run = raster._run
+
+    def inspect_only(command, *args):
+        assert command[0] == "pdfinfo", "the oversized PDF reached the renderer"
+        return run(command, *args)
+
+    monkeypatch.setattr(raster, "_run", inspect_only)
+    with pytest.raises(raster.RasterLimit, match="dimensions"):
+        engine.text_of_pdf(pdf)
+
+
+def test_normal_pdf_page_reaches_ocr_with_a_bounded_raster(monkeypatch, tmp_path):
+    """DOCS-OCR-RASTER-LIMIT: an ordinary scanned page is still readable."""
+    if not all(map(shutil.which, ("pdfinfo", "pdftoppm"))):
+        pytest.skip("requires Poppler")
+    from PIL import Image
+
+    pdf = tmp_path / "page.pdf"
+    pdf.write_bytes(standalone_pdf())
+    monkeypatch.setattr(tesseract, "available", lambda: True)
+
+    def read(image):
+        with Image.open(image) as page:
+            assert 0 < page.width < page.height and page.width * page.height <= raster.MAX_PIXELS
+        return "OCR returned the page text."
+
+    monkeypatch.setattr(tesseract, "read_page", read)
+    assert "OCR returned the page text." in tesseract.text_of_pdf(pdf)
 
 
 def test_the_worker_reads_only_what_waits_and_only_when_the_server_answers(monkeypatch):

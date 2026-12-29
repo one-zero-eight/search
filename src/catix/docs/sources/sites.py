@@ -41,7 +41,6 @@ from argparse import Namespace
 from collections import Counter
 from dataclasses import MISSING, dataclass, fields
 from datetime import datetime, timedelta, timezone
-from http.cookiejar import CookieJar, DefaultCookiePolicy
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import parse_qs, quote, unquote, urldefrag, urljoin, urlsplit
@@ -56,8 +55,8 @@ from usp.fetch_parse import SitemapFetcher
 from usp.web_client.abstract_client import AbstractWebClient, AbstractWebClientResponse, AbstractWebClientSuccessResponse, WebClientErrorResponse
 
 from catix.db import pg
-from catix.docs.sources import hosts, regulations
-from catix.docs.sources.rpd import latin
+from catix.docs.sources import browser as browsing, hosts, network, regulations
+from catix.docs.sources.rpd import disclosure_page, latin, programme_origin
 from catix.docs.store import AUDIENCES, PRODUCER, Document
 from catix.settings import settings
 
@@ -146,7 +145,7 @@ def load_config() -> dict[str, Any]:
         rows = conn.execute(f"SELECT name, {columns} FROM site_catalog ORDER BY name").fetchall()
         blocked = [row["host"] for row in conn.execute("SELECT host FROM blocked_hosts ORDER BY host").fetchall()]
     if not rows:
-        raise FileNotFoundError(f"the site catalog is empty: `catix-docs sites catalog import {settings.sites_file}`")
+        raise FileNotFoundError("the site catalog is empty: `catix-docs sites catalog import sites.yaml`")
     records: dict[str, Any] = {}
     for row in rows:
         record = {column: row[column] for column in CATALOG_COLUMNS}
@@ -352,7 +351,7 @@ class NotAPage(httpx.TransportError):
         self.kind = kind
 
 
-def render_page(url: str) -> str:
+def render_page(url: str, site: Site) -> tuple[str, str]:
     """The page as the browser shows it after its scripts ran (headless Chromium through Playwright): for a page whose HTML is
     an empty shell ('You need to enable JavaScript to run this app'). The page is taken once its requests ended and its text
     stopped changing (when its HTML is read, lyceuminnopolis.ru shows 68 of its 502 words; the 'load' of a page of Tilda may not
@@ -364,11 +363,16 @@ def render_page(url: str) -> str:
     from playwright.sync_api import Error, sync_playwright
 
     try:
-        with sync_playwright() as p:
-            browser = p.chromium.launch(executable_path=CHROMIUM, headless=True, args=["--no-sandbox"])
+        allowed = navigation_policy(site, url)
+        with browsing.Egress(lambda u: site_origin(site, u)) as egress, sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=CHROMIUM, headless=True, args=["--no-sandbox", *egress.args],
+                                        ignore_default_args=["--disable-popup-blocking"])
             try:
-                page = browser.new_page()
-                answer = page.goto(url, wait_until="domcontentloaded", timeout=2 * RENDER_WAIT * 1000)
+                context = browser.new_context(service_workers="block", accept_downloads=False)
+                page = context.new_page()
+                documents = browsing.Documents(context, page, allowed)
+                egress.enabled = True
+                answer = documents.goto(url, wait_until="domcontentloaded", timeout=2 * RENDER_WAIT * 1000)
                 kind = (answer.headers.get("content-type", "") if answer else "").split(";", 1)[0].strip().lower()
                 if kind and "html" not in kind:
                     raise NotAPage(url, kind)
@@ -379,15 +383,14 @@ def render_page(url: str) -> str:
                     pass  # (a page that never stops asking: its text says when it is done)
                 last, since = None, time.monotonic()
                 while time.monotonic() < end:
-                    text = page.evaluate("document.body ? document.body.innerText : ''")
+                    documents.check_denied()
+                    text = page.evaluate("document.body?.innerText.slice(0, 100000) ?? ''")
                     if text != last:
                         last, since = text, time.monotonic()
                     elif text.strip() and time.monotonic() - since >= RENDER_STILL:
                         break  # (an empty page is not done: an app shows nothing until its data comes)
                     page.wait_for_timeout(250)
-                if (urlsplit(page.url).hostname or "").removeprefix("www.") != (urlsplit(url).hostname or "").removeprefix("www."):
-                    raise httpx.TransportError(f"its scripts lead to {page.url}")
-                return page.content()
+                return documents.content()
             finally:
                 browser.close()
     except Error as e:
@@ -400,20 +403,18 @@ BOT_TRIES = 8  # a bot check comes and goes (timepad behind Yandex answered seve
 BOT_PAUSE = 5  # seconds between the asks
 
 
-def get_through(client: httpx.Client, url: str, headers: dict | None = None, pause: float = hosts.PAUSE) -> httpx.Response:
+def get_through(client: httpx.Client, url: str, allowed: network.Policy, headers: dict | None = None,
+                pause: float = hosts.PAUSE, limit: int = network.PAGE_BYTES) -> httpx.Response:
     """The answer for the url, asked again while a bot check answers in its place ('Вы не робот?' of Yandex on timepad, 'Just a
     moment' of Cloudflare): the wall is not the site, and it lets a request through now and then. The last answer is kept
     whatever it is, so a page that names a bot check in its own words is only asked for again, never refused for them. Every
     request waits for its host's turn (hosts.turn: `pause` seconds after the one before)."""
-    extra = {"headers": headers} if headers else {}
-    hosts.turn(url, pause)
-    page = client.get(url, **extra)
+    page = network.read(client, "GET", url, allowed, headers=headers, pause=pause, limit=limit, error_body=True)
     for _ in range(BOT_TRIES - 1):
         if not WALL.search(page.text):
             break
         time.sleep(BOT_PAUSE)
-        hosts.turn(url, pause)
-        page = client.get(url, **extra)
+        page = network.read(client, "GET", url, allowed, headers=headers, pause=pause, limit=limit, error_body=True)
     return page
 
 
@@ -442,21 +443,24 @@ class _SitemapClient(AbstractWebClient):
     after every request, each address once (robots.txt names /sitemap.xml, which is also read as the site's own)."""
 
     def __init__(self, client: httpx.Client, site: "Site"):
-        self.client, self.pause, self.answers = client, PAUSE if site.pause is None else site.pause, {}
+        self.client, self.site = client, site
+        self.limit = network.PAGE_BYTES
+        self.seen: set[str] = set()
 
     def set_max_response_data_length(self, max_response_data_length: int | None) -> None:
-        pass  # (httpx reads the whole answer; USP's own limit bounds what it decompresses)
+        self.limit = min(network.PAGE_BYTES, max_response_data_length) if max_response_data_length is not None else network.PAGE_BYTES
 
     def get(self, url: str) -> AbstractWebClientResponse:
-        if url not in self.answers:
-            try:
-                page = get_through(self.client, url)
-            except httpx.HTTPError as e:
-                self.answers[url] = WebClientErrorResponse(f"{type(e).__name__}: {e}", retryable=False)
-            else:
-                self.answers[url] = _SitemapAnswer(page) if page.is_success else WebClientErrorResponse(f"{page.status_code} {page.reason_phrase}", retryable=False)
-            time.sleep(self.pause)
-        return self.answers[url]
+        if url.startswith("http://"):
+            url = "https://" + url[7:]
+        if url in self.seen or len(self.seen) >= 128:
+            return WebClientErrorResponse("sitemap already read or listing request limit reached", retryable=False)
+        self.seen.add(url)
+        try:
+            page = get_through(self.client, url, lambda u: site_origin(self.site, u), pause=pause_of(self.site), limit=self.limit)
+        except httpx.HTTPError as e:
+            return WebClientErrorResponse(f"{type(e).__name__}: {e}", retryable=False)
+        return _SitemapAnswer(page) if page.is_success else WebClientErrorResponse(f"{page.status_code} {page.reason_phrase}", retryable=False)
 
 
 def sitemap_pages(site: "Site", client: httpx.Client) -> list[str]:
@@ -488,36 +492,46 @@ class LiveBrowser:
     """One Chromium with the profile of a person who logged in, kept for the whole crawl: a portal that gives a session a few minutes
     lives longer in one browser than in a new one for every page (the pages are opened in one tab, one after another)."""
 
-    def __init__(self, profile: str):
+    def __init__(self, profile: str, site: Site):
         from playwright.sync_api import Error, sync_playwright
 
         if not CHROMIUM:
             raise RuntimeError("a site with a profile needs Chromium (chromium, chromium-browser or google-chrome on the PATH)")
-        self.profile = profile
+        self.profile, self.site = profile, site
         self.playwright = sync_playwright().start()
+        self.egress = browsing.Egress(lambda u: site_origin(site, u))
         try:
             # (Playwright passes --password-store=basic and --use-mock-keychain by default; the plain launch did not, and on a desktop
             #  with a keyring the login cookies of the profile would not decrypt with them)
             self.context = self.playwright.chromium.launch_persistent_context(
-                profile, executable_path=CHROMIUM, headless=True, args=["--disable-gpu", "--no-sandbox"],
-                ignore_default_args=["--password-store=basic", "--use-mock-keychain"])
-            self.page = self.context.pages[0] if self.context.pages else self.context.new_page()
+                profile, executable_path=CHROMIUM, headless=True, args=["--disable-gpu", "--no-sandbox", *self.egress.args],
+                service_workers="block", accept_downloads=False,
+                ignore_default_args=["--password-store=basic", "--use-mock-keychain", "--disable-popup-blocking"])
+            restored = self.context.pages
+            self.page = self.context.new_page()
+            for page in restored:
+                page.close()
+            self.documents = browsing.Documents(self.context, self.page, lambda target: self.allowed(target))
+            self.egress.enabled = True
         except Error as e:
-            self.playwright.stop()
+            try:
+                self.playwright.stop()
+            finally:
+                self.egress.close()
             raise httpx.TransportError(f"the browser did not start: {str(e).splitlines()[0]}") from e
 
-    def _load(self, url: str) -> str:
+    def _load(self, url: str) -> tuple[str, str]:
         from playwright.sync_api import Error
 
         try:
-            self.page.goto(url, wait_until="commit", timeout=LIVE_WAIT * 1000)
+            self.documents.goto(url, wait_until="commit", timeout=LIVE_WAIT * 1000)
         except Error as e:
             raise httpx.TransportError(f"the browser did not read {url}: {str(e).splitlines()[0]}") from e
-        last, still = "", 0
+        last, still = ("", ""), 0
         for second in range(LIVE_WAIT):
             self.page.wait_for_timeout(1000)
             try:
-                html = self.page.content()
+                html = self.documents.content()
             except Error:  # (the page is navigating: no document to read yet)
                 still = 0
                 continue
@@ -525,38 +539,59 @@ class LiveBrowser:
             last = html
             if still >= 3 and second >= 4:  # (unchanged for three seconds, and not the empty shell of the first ones)
                 break
-        return last
+        if not last[0]:
+            raise httpx.TransportError(f"{url} did not finish loading")
+        try:
+            return self.documents.content()
+        except Error as e:
+            raise httpx.TransportError(f"the browser did not finish reading {url}: {str(e).splitlines()[0]}") from e
 
     def evaluate(self, script: str) -> str:
-        """What a script returns in the page that is open (a promise is waited for)."""
-        return self.page.evaluate(script)
+        """What a script returns in the verified discovery page (a promise is waited for)."""
+        self.documents.content()
+        result = self.page.evaluate(script)
+        self.documents.content()
+        return result
 
-    def get(self, url: str) -> str:
-        """The page after it stopped changing. Raises when the page asks for a password or did not finish loading (its title is still '{eventName}')."""
-        html = self._load(url)
-        if re.search(r"<title>[^<]*\{\w+\}", html):  # (the page asked for its data and had no answer yet: once more)
-            html = self._load(url)
+    def get(self, url: str, *, discovery: bool = False) -> tuple[str, str]:
+        """The verified final URL and DOM after loading, never login or excluded content."""
+        self.allowed = navigation_policy(self.site, url, discovery=discovery)
+        try:
+            final, html = self._load(url)
+            if re.search(r"<title>[^<]*\{\w+\}", html):
+                final, html = self._load(url)
+        except network.DestinationDenied as error:
+            if self.documents.denied and regulations.LOGIN.search(self.documents.denied.split("?", 1)[0]):
+                raise LoginRequired(f"the profile {self.profile} was redirected to a login") from error
+            raise
         if LOGIN_FORM.search(html):
             raise LoginRequired(f"the profile {self.profile} is not logged in: {url} asks for a password")
+        if self.site.signin and re.search(self.site.signin, html):
+            raise SessionEnded(f"the session of the profile {self.profile} has ended: {url} shows the login")
         if re.search(r"<title>[^<]*\{\w+\}", html):
             raise httpx.TransportError(f"{url} did not finish loading")
-        return html
+        return final, html
 
     def close(self) -> None:
         try:
             self.context.close()
         finally:
-            self.playwright.stop()
+            try:
+                self.playwright.stop()
+            finally:
+                self.egress.close()
 
 
-LIVE: dict[str, LiveBrowser] = {}  # profile -> its browser, open during a crawl
+LIVE: dict[str, tuple[Site, LiveBrowser]] = {}  # profile -> current site's browser
 
 
-def render_live(url: str, profile: str) -> str:
-    """The page as the person logged in to the profile sees it (the browser is opened on the first page and kept: close_live)."""
+def render_live(url: str, profile: str, site: Site, *, discovery: bool = False) -> tuple[str, str]:
+    """Reuse the persistent browser only within the same site boundary."""
+    if profile in LIVE and LIVE[profile][0] != site:
+        LIVE.pop(profile)[1].close()
     if profile not in LIVE:
-        LIVE[profile] = LiveBrowser(profile)
-    return LIVE[profile].get(url)
+        LIVE[profile] = (site, LiveBrowser(profile, site))
+    return LIVE[profile][1].get(url, discovery=discovery)
 
 
 def profile_of(site: Site) -> str:
@@ -567,7 +602,7 @@ def profile_of(site: Site) -> str:
 
 def close_live() -> None:
     while LIVE:
-        LIVE.popitem()[1].close()
+        LIVE.popitem()[1][1].close()
 
 
 def service_catalog(js: str) -> list[dict]:
@@ -603,8 +638,7 @@ def dashboard_with_catalog(client: httpx.Client, html: str, url: str, text: str)
         return text
     try:
         target = urljoin(url, src.group(1))
-        hosts.turn(target)
-        services = service_catalog(client.get(target).text)
+        services = service_catalog(network.read(client, "GET", target, lambda u: network.authority(u) == network.authority(url)).text)
     except httpx.HTTPError:
         return text
     return text.split("## Filter")[0] + catalog_markdown(services) + "\n" if services else text
@@ -645,15 +679,18 @@ def get_page(client: httpx.Client, site: "Site", url: str, validators: dict | No
     (Site.render), for a page that needs its scripts (needs_script) on any other site. Each request waits for its host's turn."""
     pause = pause_of(site)
     if site.profile:
+        allowed = navigation_policy(site, url)
+        if not allowed(url):
+            raise network.DestinationDenied(f"untrusted browser navigation: {url}")
         profile = profile_of(site)
         hosts.turn(url, pause)
-        html = render_live(url, profile)
-        if site.signin and re.search(site.signin, html):
-            raise SessionEnded(f"the session of the profile {profile} has ended: {url} shows the login")
-        return httpx.Response(404 if site.missing and re.search(site.missing, html) else 200, headers={"content-type": "text/html; charset=utf-8", "x-catix-rendered": "1"}, text=html, request=httpx.Request("GET", url))
+        final, html = render_live(url, profile, site)
+        if not allowed(final):
+            raise network.DestinationDenied(f"untrusted browser location: {final}")
+        return httpx.Response(404 if site.missing and re.search(site.missing, html) else 200, headers={"content-type": "text/html; charset=utf-8", "x-catix-rendered": "1"}, text=html, request=httpx.Request("GET", final))
     headers = {"content-type": "text/html; charset=utf-8", "x-catix-rendered": "1"}
     if not site.render:
-        page = get_through(client, url, conditional_headers(validators or {}), pause)
+        page = get_through(client, url, navigation_policy(site, url), conditional_headers(validators or {}), pause)
         if page.status_code == 304:
             return page
         if not needs_script(page, site.headings):
@@ -661,7 +698,7 @@ def get_page(client: httpx.Client, site: "Site", url: str, validators: dict | No
         url = str(page.url)
         try:
             hosts.turn(url, pause)
-            html = render_page(url)
+            final, html = render_page(url, site)
         except httpx.TransportError as e:
             print(f"  {url}: needs its scripts, and {e}: read as the site sent it", flush=True)
             return page
@@ -673,10 +710,10 @@ def get_page(client: httpx.Client, site: "Site", url: str, validators: dict | No
     else:
         try:
             hosts.turn(url, pause)
-            html = render_page(url)
+            final, html = render_page(url, site)
         except NotAPage as e:  # (the site's file as the site sent it: read_page leaves what is not a page)
             return httpx.Response(200, headers={"content-type": e.kind}, request=httpx.Request("GET", url))
-    return httpx.Response(200 if html else 404, headers=headers, text=html or "", request=httpx.Request("GET", url))
+    return httpx.Response(200 if html else 404, headers=headers, text=html or "", request=httpx.Request("GET", final))
 
 
 def canonical(url: str) -> str:
@@ -1005,16 +1042,30 @@ def page_url(site: Site, url: str) -> str:
     return canonical(parts._replace(netloc=base.netloc).geturl())
 
 
-def _taken(site: Site, url: str) -> bool:
+def site_origin(site: Site, url: str, *, discovery_link: bool = False) -> bool:
     reload_catalog()
-    target = page_url(site, url)
-    parts = urlsplit(target)
-    if not target or DOC.search(parts.path) or NOT_PAGE.search(parts.path):
+    origin = network.authority(url)
+    if origin is None or (origin[0] != "https" and not discovery_link) or not page_url(site, url):
         return False
-    hosts = {(urlsplit(url).hostname or "").lower().rstrip("."), parts.hostname or ""}
-    if any(host == blocked or host.endswith("." + blocked) for host in hosts for blocked in BLOCKED):
-        return False
-    return not re.search(site.skip, unquote(parts.path).lstrip("/"), re.I)
+    return not any(host == blocked or host.endswith("." + blocked)
+                   for host in (origin[1], urlsplit(site.base).hostname or "") for blocked in BLOCKED)
+
+
+def _taken(site: Site, url: str, *, discovery_link: bool = True) -> bool:
+    path = network.path_of(url)
+    return bool(path is not None and site_origin(site, url, discovery_link=discovery_link) and not DOC.search(path) and not NOT_PAGE.search(path)
+                and not (site.skip and re.search(site.skip, path.lstrip("/"), re.I)))
+
+
+def navigation_policy(site: Site, start: str, *, discovery: bool = False) -> network.Policy:
+    def allowed(url: str) -> bool:
+        if discovery and url == site.base:
+            # The discovery script runs on the root, even if it is not indexable.
+            return site_origin(site, url)
+        return (not disclosure or disclosure_page(url)) and _taken(site, url, discovery_link=False)
+
+    disclosure = disclosure_page(start)
+    return allowed
 
 
 def repaired(site: Site, loc: str) -> str:
@@ -1039,7 +1090,7 @@ def robots_of(site: Site, client: httpx.Client) -> RobotFileParser | None:
         return None
     rules = RobotFileParser()
     try:
-        rules.parse(get_through(client, urljoin(site.base, "/robots.txt")).text.splitlines())
+        rules.parse(get_through(client, urljoin(site.base, "/robots.txt"), lambda u: site_origin(site, u)).text.splitlines())
     except httpx.HTTPError as e:
         print(f"  no robots.txt ({e}): every page is read")
         return None
@@ -1048,8 +1099,7 @@ def robots_of(site: Site, client: httpx.Client) -> RobotFileParser | None:
 
 def client() -> httpx.Client:
     """The HTTP client of the crawl: every page as a new visitor sees it (no cookies)."""
-    no_cookies = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
-    return httpx.Client(headers=regulations.HEADERS, timeout=60, follow_redirects=True, cookies=no_cookies)
+    return network.client(headers=regulations.HEADERS, timeout=60)
 
 
 def page_target(site: Site, link: str) -> str:
@@ -1112,7 +1162,11 @@ def read_page(client: httpx.Client, row: "Row") -> bool:
     site, url, live = SITES[row.site], row.url, row.state in LIVE_STATES
     now = datetime.now(timezone.utc)
     if crawl.provider(url, page=True) != row.site or not _taken(site, url):
-        frontier.save(row, state="gone", why="not taken", next_at=None)
+        if site.profile:
+            frontier.set_links(row.address, [])
+            frontier.save(row, state="gone", why="not taken", next_at=None, text=None, validators={})
+        else:
+            frontier.save(row, state="gone", why="not taken", next_at=None)
         return live
     if (rules := robots(site, client)) and not rules.can_fetch(regulations.HEADERS["User-Agent"], url):
         frontier.save(row, state="tried", why="robots.txt disallows it", next_at=frontier.later(RETRY))
@@ -1120,17 +1174,21 @@ def read_page(client: httpx.Client, row: "Row") -> bool:
     slug = row.slug or slug_of(site, url)
     try:
         if DOWNLOAD.search(urlsplit(url).path):
-            hosts.turn(url, pause_of(site))  # (do not GET a potentially large binary just to classify it as an archive)
-            head = client.head(url)
+            head = network.read(client, "HEAD", url, navigation_policy(site, url), pause=pause_of(site))
             kind = ARCHIVE_TYPES.get(head.headers.get("content-type", "").split(";", 1)[0].lower())
             if head.status_code == 200 and kind and crawl.provider(url):
                 frontier.save(row, kind="document", doc_key=doc_key(row.site, url), ext=kind, next_at=now, priority=frontier.NEW)
                 return False
         conditional = bool(
             row.validators and row.state == "ok" and row.short_words is None and row.text is not None and (row.site, slug) not in EXTRAS
-            and "?" not in url and row.read_at and now - row.read_at < REVALIDATE)
+            and "?" not in url and row.read_at and now - row.read_at < REVALIDATE
+            and (not disclosure_page(url) or row.validators.get("disclosure_verified")))
         resp = get_page(client, site, url, row.validators if conditional else None)
     except httpx.HTTPError as e:
+        if site.profile and isinstance(e, network.DestinationDenied):
+            frontier.set_links(row.address, [])
+            frontier.save(row, state="tried", why=str(e)[:200], text=None, validators={}, next_at=frontier.later(RETRY))
+            return live
         print(f"  FAILED {url}: {e}")
         if live:
             frontier.save(row, next_at=frontier.later(frontier.SOON))
@@ -1159,12 +1217,14 @@ def read_page(client: httpx.Client, row: "Row") -> bool:
             frontier.save(row, state="tried", why=str(resp.status_code), next_at=frontier.later(RETRY))
         return False
     moved = str(resp.url)
-    if row.state in ("new", "tried") and address(moved) != row.address:  # (a known page that moved stays the page it was)
+    if (site.profile or row.state in ("new", "tried")) and address(moved) != row.address:  # (a known page that moved stays the page it was)
         print(f"  {url}: sent to {moved}", flush=True)
-        frontier.save(row, state="tried", why=f"sent to {moved}", next_at=frontier.later(RETRY))
+        if site.profile:
+            frontier.set_links(row.address, [])
+        frontier.save(row, state="tried", why=f"sent to {moved}", text=None, validators={}, next_at=frontier.later(RETRY))
         if (other := crawl.provider(moved, page=True)) and (target := page_url(SITES[other], moved)):
             frontier.add([Found(target, other, "page")], by=row)
-        return False
+        return live
     title, text, links = read(resp.text, str(resp.url), site.headings)
     if WALL_TITLE.search(title):  # (a bot check that let none of the asks of get_page through, not the site's page)
         print(f"  {url}: a bot check answers in its place", flush=True)
@@ -1181,13 +1241,20 @@ def read_page(client: httpx.Client, row: "Row") -> bool:
     if extra := EXTRAS.get((row.site, slug)):
         text = extra(client, resp.text, str(resp.url), text)
     spelled: dict[str, str] = {}
-    contexts = {spelled.setdefault(u, address(u)): c for u, c in contexts_of(text).items()}
+    disclosed = disclosure_page(url) and disclosure_page(moved)
+    contexts = contexts_of(text)
+    if not disclosed:
+        contexts = {spelled.setdefault(u, address(u)): c for u, c in contexts.items()}
     web = [(link, anchor) for link, anchor in links if urlsplit(link).scheme in ("http", "https")]
     dsts = [spelled.get(link) or spelled.setdefault(link, address(link)) for link, _ in web]
     archives = frontier.known_documents(dsts)
     found, written = [], []
     for (link, anchor), dst in zip(web, dsts):
-        written.append(Link(dst, anchor, contexts.get(dst, "")))
+        if disclosed:
+            context = contexts.get(canonical(link), "") if programme_origin(link) else ""
+        else:
+            context = contexts.get(dst, "")
+        written.append(Link(dst, anchor, context))
         if (DOC.search(urlsplit(link).path) or dst in archives) and (other := crawl.provider(link)):
             found.append(Found(canonical(link), other, "document"))
         elif (other := crawl.provider(link, page=True)) and (target := page_target(SITES[other], link)):
@@ -1206,6 +1273,10 @@ def read_page(client: httpx.Client, row: "Row") -> bool:
         frontier.save(row, state="tried", why=f"the words of {other}", next_at=frontier.later(RETRY))
         return live
     validators = {} if "x-catix-rendered" in resp.headers else {k: v for k, v in (("etag", resp.headers.get("etag")), ("modified", resp.headers.get("last-modified"))) if v}
+    if disclosed:
+        validators["disclosure_verified"] = True
+    if site.profile:
+        validators["live_path_verified"] = True
     before = row.text
     if live and row.sha256 == sha:  # (the same words, other links and pictures: the short read was the wrong one)
         frontier.save(row, state="ok", why=None, validators=validators, read_at=now, short_words=None, text=text)
@@ -1237,8 +1308,9 @@ def read_listing(client: httpx.Client, row: "Row") -> bool:
             print(f"  {row.site}: no sitemap")
         locs += [repaired(site, loc) for loc in listed]
     if site.discover:  # (the pages no link leads to: the browser lists them)
-        render_live(site.base, profile_of(site))
-        locs += [urljoin(site.base, path) for path in json.loads(LIVE[profile_of(site)].evaluate(site.discover))]
+        profile = profile_of(site)
+        render_live(site.base, profile, site, discovery=True)
+        locs += [urljoin(site.base, path) for path in json.loads(LIVE[profile][1].evaluate(site.discover))]
         print(f"  {row.site}: {len(locs)} pages listed")
     found, written = [], []
     for loc in dict.fromkeys(locs):
@@ -1434,7 +1506,8 @@ def compile_site(name: str) -> list[Document]:
     site = SITES[name]
     entries: dict[str, dict] = {}
     shared: dict[str, list[str]] = {}  # language -> the lines its pages repeat, in the order they come
-    rows = [row for row in frontier.live_pages(name) if row.slug and row.sha256]
+    rows = [row for row in frontier.live_pages(name) if row.slug and row.sha256
+            and (not site.profile or row.validators.get("live_path_verified") and _taken(site, row.url))]
     texts = {row.slug: row.text for row in rows}
     pages = {row.slug: {"url": row.url, "title": row.title or row.url, "sha256": row.sha256, "audience": row.audience,
                         "fetched_at": row.fetched_at.astimezone(timezone.utc).isoformat(timespec="seconds") if row.fetched_at else ""}

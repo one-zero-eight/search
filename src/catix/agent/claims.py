@@ -86,7 +86,7 @@ def check(answer: str, evidence: str) -> tuple[str, list[str]]:
     cleaned = re.sub(r"\n{3,}", "\n\n", "".join(kept)).strip()
     if not cleaned:  # everything was a claim without support
         cleaned = "Не нашёл в сообщениях подтверждения." if re.search(r"[а-яё]", answer.lower()) else "I found no message that confirms this."
-    log.warning("cut %d unsupported sentence(s) from the answer: %s", len(dropped), dropped)
+    log.warning("cut %d unsupported sentence(s) from the answer", len(dropped))
     return cleaned, dropped
 
 

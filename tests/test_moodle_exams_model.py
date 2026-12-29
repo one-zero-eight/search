@@ -7,7 +7,7 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 
 from catix import moodle_sync
-from catix.agent import core, roles
+from catix.agent import core
 from catix.agent.tools import AgentContext
 from catix.settings import settings
 
@@ -18,7 +18,7 @@ COURSE = "[F26] Analytical Geometry and Linear Algebra I / Аналитичес�
 def test_real_model_reads_exams_from_moodle(monkeypatch):
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"search", "get_my_moodle", "get_academic_calendar", "read_chats"}))
+    monkeypatch.setattr(core, "TOOLS", [tool for tool in core.TOOLS if tool.name in {"search", "get_my_moodle", "get_academic_calendar", "read_chats"}])
     monkeypatch.setattr(settings, "agent_max_model_calls", 4)
     monkeypatch.setattr(moodle_sync, "scopes", lambda *a: [moodle_sync.Scope("synthetic-moodle", 3674, True)])
     monkeypatch.setattr(moodle_sync, "matching_course_ids", lambda *a: [3674])

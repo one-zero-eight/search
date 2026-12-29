@@ -8,11 +8,11 @@ attempt."""
 import functools
 import shutil
 import subprocess
-import tempfile
 import threading
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from catix.docs.sources import raster
 from catix.settings import settings
 
 METHOD = "ocr (Tesseract)"
@@ -73,18 +73,11 @@ def text_of_pdf(pdf: Path, *, marked: bool = False) -> str | None:
     a page could not be read (the caller leaves the document queued)."""
     if not available():
         return None
-    with tempfile.TemporaryDirectory(prefix="tesseract-") as work:
-        subprocess.run(["pdftoppm", "-r", str(DPI), "-png", str(pdf), str(Path(work) / "p")], check=True)
-        pngs = sorted(Path(work).glob("p-*.png"), key=lambda p: int(p.stem.rsplit("-", 1)[1]))
-        futures = [page_pool().submit(read_page, png) for png in pngs]
-        try:
-            pages = [f.result() for f in futures]
-        except (subprocess.SubprocessError, OSError) as e:
-            for f in futures:  # the scan stays queued: cancel unsent pages and wait for those already being read
-                f.cancel()
-            wait(futures)  # (they read the images of this folder)
-            print(f"  tesseract failed ({type(e).__name__}: {e}), scan stays queued", flush=True)
-            return None
+    try:
+        pages = raster.read_pages(pdf, DPI, page_pool(), read_page)
+    except (subprocess.SubprocessError, OSError) as e:
+        print(f"  tesseract failed ({type(e).__name__}: {e}), scan stays queued", flush=True)
+        return None
     return text_of_pages(pages, marked=marked)
 
 

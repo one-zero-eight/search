@@ -1,6 +1,6 @@
 """What the agent did with the last questions, from their traces in local Tempo: no question is asked again.
 
-    uv run python experiments/trace_stats.py [N] [--trace ID] [--service NAME] [--hours HOURS]
+    uv run python experiments/trace_stats.py [N] [--trace ID] [--service NAME] [--hours HOURS] [--grafana-url URL]
 
 For each question (a `question` span): its time, the model calls of the agent, the tools it ran (search rounds, the empty ones,
 reads that gave text), the tool results that were an error or a refusal ("No more reading", a repeated call), the calls the
@@ -9,11 +9,13 @@ guard made the report (its order to answer in the model's input), the calls aske
 agent searched round after round, which questions the screen stopped.
 
 Search the last 24 hours by default. `--trace ID` bypasses the time window and prints the tool calls in order, with what each
-found. Use `--service catix-tests` for test traces.
+found. Use `--service catix-tests` for test traces. For production, set `GRAFANA_SERVICE_ACCOUNT_TOKEN` and pass
+`--grafana-url` to query Tempo through Grafana; otherwise the CLI uses local development Tempo.
 """
 
 import argparse
 import json
+import os
 import re
 import statistics
 import sys
@@ -136,15 +138,30 @@ def summary(spans: list[Span]) -> dict:
     return out
 
 
+def _display(value: object) -> str:
+    """Render a trace field on a single line without emitting terminal controls."""
+    text = str(value)
+    if text.isprintable():
+        return text
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
+
+
 def show_trace(s: dict) -> None:
-    print(f"{s['when']}  {s['seconds']:.1f} s  «{s['question'][:100]}»  model calls {s['calls']}")
+    print(f"{s['when']}  {s['seconds']:.1f} s  «{_display(s['question'][:100])}»  model calls {s['calls']}")
     for when, name, args, res in s["tools"]:
         if isinstance(res, dict):
             items = res.get("pieces") or res.get("messages") or res.get("rows") or []
-            found = f"total {res.get('total', len(items))}" + (f", relevant {res['artifact']['relevant']}" if "relevant" in (res.get("artifact") or {}) else "") + (f", error: {res['error'][:70]}" if res.get("error") else "") + (f", {res['note'][:70]}" if res.get("note") else "")
+            found = f"total {res.get('total', len(items))}"
+            artifact = res.get("artifact") or {}
+            if "relevant" in artifact:
+                found += f", relevant {artifact['relevant']}"
+            if res.get("error"):
+                found += f", error: {str(res['error'])[:70]}"
+            if res.get("note"):
+                found += f", {str(res['note'])[:70]}"
         else:
             found = "(text)"
-        print(f"  {when} {name}({args[:110]})\n{'':12}-> {found}")
+        print(f"  {when} {_display(name)}({_display(args[:110])})\n{'':12}-> {_display(found)}")
 
 
 def main() -> None:
@@ -153,28 +170,45 @@ def main() -> None:
     ap.add_argument("--trace")
     ap.add_argument("--service", default="catix-api", help="service that ran the agent (default: catix-api)")
     ap.add_argument("--hours", type=int, default=24, help="search window in hours (default: 24)")
+    ap.add_argument("--grafana-url", help="Grafana HTTPS or loopback HTTP base URL (requires GRAFANA_SERVICE_ACCOUNT_TOKEN)")
     args = ap.parse_args()
     if args.n <= 0 or args.hours <= 0:
         ap.error("N and --hours must be positive")
     if args.trace is not None and not re.fullmatch(r"[0-9a-fA-F]{1,32}", args.trace):
         ap.error("--trace must be a hexadecimal trace id")
+    base_url, headers = TEMPO, {}
+    if args.grafana_url is not None:
+        try:
+            grafana = httpx.URL(args.grafana_url)
+        except httpx.InvalidURL:
+            ap.error("--grafana-url is not a valid URL")
+        if not grafana.host or grafana.userinfo or any(c in args.grafana_url for c in "?#"):
+            ap.error("--grafana-url must be a base URL without credentials, query, or fragment")
+        loopback_http = grafana.scheme == "http" and grafana.host in {"localhost", "127.0.0.1", "::1"}
+        if grafana.scheme != "https" and not loopback_http:
+            ap.error("--grafana-url must use HTTPS or loopback HTTP")
+        token = os.environ.get("GRAFANA_SERVICE_ACCOUNT_TOKEN")
+        if not token:
+            ap.error("--grafana-url requires GRAFANA_SERVICE_ACCOUNT_TOKEN")
+        base_url = f"{str(grafana).rstrip('/')}/api/datasources/proxy/uid/tempo"
+        headers["Authorization"] = f"Bearer {token}"
     rows = []
-    with httpx.Client(base_url=TEMPO, timeout=120, trust_env=False) as client:
+    with httpx.Client(base_url=base_url, headers=headers, timeout=120, trust_env=False) as client:
         try:
             if args.trace:
                 return show_trace(summary(spans_of(client, args.service, args.trace)))
             traces = questions(client, args.service, args.n, args.hours)
         except (httpx.HTTPError, ValueError) as e:
-            sys.exit(f"Tempo: {e}")
+            sys.exit(f"Tempo: {_display(e)}")
         for trace in traces:
             try:
                 rows.append((trace, summary(spans_of(client, args.service, trace))))
             except (httpx.HTTPError, KeyError, ValueError) as e:
-                print(f"{trace}: not read ({e})", file=sys.stderr)
+                print(f"{_display(trace)}: not read ({_display(e)})", file=sys.stderr)
     print(f"{'when':16} {'s':>5} {'calls':>5} {'final':>5}  search rounds / empty / reads  forced  again  errors  question")
     for trace, s in rows:
         searched = "SCREENED" if s["screened"] else f"{s['rounds']}/{s['empty']}/{s['reads']}"
-        print(f"{s['when']:16} {s['seconds']:5.1f} {s['calls']:5} {s['final']:5.1f}  {searched:29} {s['forced'] or '':>6} {s['again'] or '':>5} {len(s['errors']) or '':>6}  {s['question'][:60]!r}  {trace}")
+        print(f"{s['when']:16} {s['seconds']:5.1f} {s['calls']:5} {s['final']:5.1f}  {searched:29} {s['forced'] or '':>6} {s['again'] or '':>5} {len(s['errors']) or '':>6}  {s['question'][:60]!r}  {_display(trace)}")
     asked = [s for _, s in rows if not s["screened"]]
     if not asked:
         return
@@ -189,7 +223,7 @@ def main() -> None:
           f"asked again after a call written as text: {sum(bool(s['again']) for _, s in rows)}")
     errors = Counter(e.split(": ", 1)[1] for _, s in rows for e in s["errors"])
     for text, n in errors.most_common(6):
-        print(f"  {n:3} × {text}")
+        print(f"  {n:3} × {_display(text)}")
     for _, s in rows:
         if s["screened"]:
             print(f"  screened: {s['when']} {s['question'][:90]!r}")

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 
+from catix.docs.sources import network
 from catix.docs.store import PRODUCER, Document
 
 log = logging.getLogger(__name__)
@@ -61,12 +62,13 @@ def compile_all() -> tuple[list[Document], tuple[str, ...]]:
 
     keep = []
     try:
-        with httpx.Client(timeout=10) as client:
+        with network.client(timeout=10) as client:
             for topic in REMOTE:
                 for lang, suffix in (("en", ""), ("ru", ".ru")):
                     url = f"{WEBSITE}/{topic}{suffix}.mdx"
                     try:
-                        response = client.get(url).raise_for_status()
+                        response = network.read(client, "GET", url, lambda target: network.authority(target) == network.authority(WEBSITE),
+                                                timeout=10, pause=0).raise_for_status()
                         text = _markdown(response.content.decode("utf-8"))
                         documents.append(_document(topic, lang, text, LINKS[topic]))
                     except (httpx.HTTPError, ValueError) as exc:

@@ -11,8 +11,7 @@ from datetime import datetime, timezone
 from catix import moodle_files
 from catix.moodle_files import OcrAway, ReadFailed
 
-IDLE = 30  # seconds before the queue is looked at again when it was empty
-AWAY = 60  # seconds before asking again when the OCR server did not answer
+IDLE = 30  # seconds before the next poll when idle or OCR is unavailable
 
 
 def now() -> str:
@@ -44,8 +43,7 @@ def read_once() -> bool:
 
 
 def loop() -> None:
-    """For ever: read_once, and wait when there was nothing to read (AWAY when the OCR server did not answer). An exception
-    is printed and the loop goes on."""
+    """Chunk course text and read queued files; wait when neither makes progress or an error occurs."""
     while True:
         try:
             if moodle_files.chunk_texts() or read_once():

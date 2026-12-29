@@ -16,6 +16,7 @@ import httpx
 
 from catix.db import pg
 from catix.docs import markup, tables
+from catix.docs.sources import network
 from catix.docs.store import PRODUCER, Document
 
 API = "https://eduwiki.innopolis.university/api.php"
@@ -35,7 +36,8 @@ HEADING = re.compile(r"^=\s*([^=<].*?)\s*=\s*$", re.M)
 
 
 def _get(client: httpx.Client, **params) -> dict:
-    resp = client.get(API, params={"format": "json", "formatversion": "2", **params})
+    resp = network.read(client, "GET", API, lambda url: network.authority(url) == network.authority(API),
+                        params={"format": "json", "formatversion": "2", **params})
     resp.raise_for_status()
     data = resp.json()
     if "error" in data:
@@ -77,7 +79,7 @@ def load_manifest() -> dict[str, dict]:
 def fetch(namespaces: list[int]) -> int:
     """New and changed pages of the wiki into the snapshot; the number of pages new, changed or deleted."""
     manifest = load_manifest()
-    with httpx.Client(timeout=60, headers={"User-Agent": "catix-docs/0.1 (Innopolis University assistant)"}) as client:
+    with network.client(timeout=60, headers={"User-Agent": "catix-docs/0.1 (Innopolis University assistant)"}) as client:
         remote: dict[int, dict] = {}
         for ns in namespaces:
             remote |= list_pages(client, ns)
@@ -174,12 +176,16 @@ def compile_all() -> list[Document]:
             continue
         page = {**row, "timestamp": row["timestamp"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "fetched_at": row["fetched_at"].astimezone(timezone.utc).isoformat(timespec="seconds")}
-        text, tabs = tables.extract(page["wikitext"])
+        try:
+            text, tabs = tables.extract(page["wikitext"])
+        except tables.TableLimit as error:
+            print(f"  eduwiki page {row['pageid']} skipped: {error}", flush=True)
+            continue
         text = markup.convert(text)
         if empty_reason(text, tabs):
             continue
-        for i, table in enumerate(tabs):
-            text = text.replace(tables.TOKEN.format(i), table)
+        available = dict(enumerate(tabs))
+        text = tables.TOKEN_PATTERN.sub(lambda m: available.pop(int(m[1]), m[0]), text)
         text = WIKI_LINK.sub(lambda m: f"]({SITE}{quote(m.group(1).strip().replace(' ', '_'))})", text)
         typ = type_of(page["title"], page["wikitext"])
         title = title_of(page)

@@ -7,7 +7,9 @@ name: ctx
 
 # Local observability: loopback UIs and private exporters. Add --profile postgres-metrics for PostgreSQL metrics.
 include:
-  - ./observability/compose.yaml
+  - path:
+      - ./observability/compose.yaml
+      - ./observability/compose.dev.yaml
 
 x-logs: &logs
   driver: syslog

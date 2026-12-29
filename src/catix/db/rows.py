@@ -10,16 +10,6 @@ from datetime import datetime
 
 
 @dataclass(frozen=True, slots=True)
-class ChatRow:
-    chat_id: int
-    title: str
-    username: str | None
-    bot_member: bool
-
-
-
-
-@dataclass(frozen=True, slots=True)
 class MessageHit:
     """A search result: the message, its chat and the message it replies to."""
 

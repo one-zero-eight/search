@@ -24,6 +24,8 @@ BEGIN
 END $$;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS requires_verified_group boolean NOT NULL DEFAULT false;
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS max_legacy_archived boolean NOT NULL DEFAULT false;
+CREATE SEQUENCE IF NOT EXISTS telegram_ingest_generation;
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS telegram_generation bigint NOT NULL DEFAULT nextval('telegram_ingest_generation');
 -- An admin marks a chat as official (catix/official.py): only its messages may be called official in an answer.
 ALTER TABLE chats ADD COLUMN IF NOT EXISTS official boolean NOT NULL DEFAULT false;
 
@@ -653,9 +655,9 @@ ALTER TABLE moodle_modules ADD COLUMN IF NOT EXISTS shareable boolean NOT NULL D
 
 ALTER TABLE moodle_files ADD COLUMN IF NOT EXISTS sha256 text;        -- of the file's bytes; none: not offered (type or size)
 CREATE INDEX IF NOT EXISTS moodle_files_sha256_idx ON moodle_files (sha256) WHERE sha256 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS moodle_files_account_sha256_idx ON moodle_files (innohassle_id, sha256) WHERE sha256 IS NOT NULL;
 -- The course files the extension uploaded, once per distinct file (sha256 of the bytes), with their extraction state: a queue
--- read by the moodle-files thread of `catix-worker` (worker/moodle_reader.py). Deleted once no moodle_files row
--- of any user has its sha256 (moodle_sync._gc_files).
+-- read by the moodle-files thread of `catix-worker` (worker/moodle_reader.py). The manifest digest is not proof of access.
 CREATE TABLE IF NOT EXISTS moodle_blobs (
     sha256       text PRIMARY KEY,
     suffix       text NOT NULL,                             -- '.pdf', '.pptx', ...: how it is read
@@ -674,6 +676,14 @@ CREATE TABLE IF NOT EXISTS moodle_blobs (
 );
 ALTER TABLE moodle_blobs ADD COLUMN IF NOT EXISTS outline jsonb;  -- the PDF's bookmarks [{level, title, page}] (moodle_file_reader._outline); [] none; NULL: not read yet (catix-db moodle-outlines)
 CREATE INDEX IF NOT EXISTS moodle_blobs_queue_idx ON moodle_blobs (available_at) WHERE status IN ('pending', 'claimed');
+-- An account proves possession by uploading the bytes of a listed digest. Do not backfill from old manifests:
+-- historical blobs have no trustworthy uploader and remain inaccessible until an account uploads matching bytes.
+CREATE TABLE IF NOT EXISTS moodle_blob_grants (
+    innohassle_id text NOT NULL REFERENCES moodle_accounts ON DELETE CASCADE,
+    sha256 text NOT NULL REFERENCES moodle_blobs ON DELETE CASCADE,
+    PRIMARY KEY (innohassle_id, sha256)
+);
+CREATE INDEX IF NOT EXISTS moodle_blob_grants_sha256_idx ON moodle_blob_grants (sha256);
 -- Pieces of a file (sha256) or of a course text (text_sha256).
 CREATE TABLE IF NOT EXISTS moodle_blob_chunks (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

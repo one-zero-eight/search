@@ -1,5 +1,6 @@
 """The website catalogue uses actual policies and verified access, never admin discovery."""
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
 import psycopg
@@ -10,11 +11,11 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from pydantic import SecretStr, ValidationError
 
-from catix import groups, sources
+from catix import groups, sources, userbot_config
 from catix.api.app import app
 from catix.api.auth import UserTokenData, verify_user
 from catix.api.sources import SourceView
-from catix.db import pg
+from catix.db import pg, store
 from catix.maxuserbot.models import MAX_USER_CHAT_BASE
 
 
@@ -83,6 +84,75 @@ def add_max_source(db, raw_chat_id, title, group="all", *, enabled=True, access=
         conn.execute("INSERT INTO max_sources (chat_id,raw_chat_id,kind,enabled,access) VALUES (%s,%s,%s,%s,%s)",
                      (chat_id, raw_chat_id, kind, enabled, access))
     return chat_id
+
+
+def test_discovery_is_indistinguishable_from_an_unknown_source(db):
+    """Regression: TG-DISCOVERY-ORACLE (secf_22ef75869a6a95659723ec35)."""
+    add_chat(db, -60, "Unapproved discovery", mode=None, userbot=False, bot=True)
+    assert store.latest(chat="Unapproved discovery", chat_ids={-60}) is None
+    assert store.latest(chat="No such source", chat_ids={-60}) is None
+    assert store.visible_chats({-60}) == []
+    add_chat(db, -61, "Retained archive", mode=None, userbot=False, history=True)
+    assert store.latest(chat="Retained archive", chat_ids={-61})[0] == 1
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_migration_preserves_restricted_audience(db, existing):
+    """Regression: TG-MIGRATE-ACL (secf_7ae843f09e4e0ea77334d196)."""
+    add_chat(db, -101, "Restricted", "B26", mode=None, userbot=False, history=True)
+    if existing:
+        add_chat(db, -102, "Public destination", mode=None, userbot=False)
+        with pytest.raises(ValueError, match="audience"):
+            store.migrate_chat(-101, -102)
+        assert store.latest(chat_ids={-101})[0] == 1
+        assert store.latest(chat_ids={-102})[0] == 0
+    else:
+        assert store.migrate_chat(-101, -102)["messages"] == 1
+        assert -102 in groups.website_chat_ids(["B26"])
+        assert -102 not in groups.website_chat_ids(["B27"])
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_stale_telegram_write_cannot_restore_cleared_history(db, revoke):
+    """Regression: TG-STALE-ADMISSION (secf_c49447f4598ac8b2cea572f4)."""
+    add_chat(db, -201, "Telegram", mode="store", reader="bot", userbot=False, bot=True)
+    generation = userbot_config.ingest_generation(-201)
+    queued = store.Message(-201, 1, None, datetime.now(timezone.utc), None, None, None, None,
+                           "Previously admitted", None, telegram_admission=(generation, "bot"))
+    if revoke:
+        userbot_config.set_listen(-201, False)
+    store.clear_chat(-201)
+    if revoke:
+        userbot_config.set_listen(-201, True)
+        userbot_config.set_reader(-201, "bot")
+    store.write_batch([store.ChatInfo(-201, "Telegram", None, True)], [queued])
+    assert store.latest(chat_ids={-201})[0] == 0
+    queued.telegram_admission = (userbot_config.ingest_generation(-201), "bot")
+    store.write_batch([store.ChatInfo(-201, "Telegram", None, True)], [queued])
+    assert store.latest(chat_ids={-201})[0] == 1
+
+
+def test_buffered_userbot_history_does_not_return_after_clear(db):
+    """Regression: TG-STALE-ADMISSION (secf_c49447f4598ac8b2cea572f4)."""
+    add_chat(db, -202, "History", mode="store", reader="userbot")
+    generation = userbot_config.ingest_generation(-202)
+    buffered = store.Message(-202, 7, None, datetime.now(timezone.utc), None, None, None, None,
+                             "Buffered history", None, telegram_admission=(generation, "userbot"))
+    store.clear_chat(-202)
+    store.upsert_messages([buffered])
+    assert store.latest(chat_ids={-202})[0] == 0
+    buffered.telegram_admission = (userbot_config.ingest_generation(-202), "userbot")
+    store.upsert_messages([buffered])
+    assert store.latest(chat_ids={-202})[0] == 1
+
+
+def test_migration_into_existing_same_audience_preserves_history(db):
+    """Regression: TG-MIGRATE-ACL (secf_7ae843f09e4e0ea77334d196)."""
+    add_chat(db, -103, "Old", "B26", mode=None, userbot=False, history=True)
+    add_chat(db, -104, "New", "B26", mode=None, userbot=False)
+    assert store.migrate_chat(-103, -104)["messages"] == 1
+    assert store.latest(chat_ids={-104})[0] == 1
+    assert -104 not in groups.website_chat_ids(["B27"])
 
 
 def test_catalogue_includes_common_and_every_verified_group_only(db, client, monkeypatch):

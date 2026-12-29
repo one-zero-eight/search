@@ -3,6 +3,7 @@ import pytest
 
 from catix.docs.sources import guide
 from catix.docs.store import Document
+from tests.crawl_helpers import stub_network
 
 
 REMOTE_MARKDOWN = """import { Example } from \"./Example\";
@@ -21,18 +22,6 @@ Useful details.
 """
 
 
-def _client(monkeypatch, response_for):
-    real_client = httpx.Client
-
-    def make_client(*, timeout):
-        def respond(request):
-            return response_for(request)
-
-        return real_client(transport=httpx.MockTransport(respond), timeout=timeout)
-
-    monkeypatch.setattr(guide.httpx, "Client", make_client)
-
-
 def test_website_and_local_guides_are_compiled_for_both_languages(monkeypatch):
     urls = []
 
@@ -40,7 +29,7 @@ def test_website_and_local_guides_are_compiled_for_both_languages(monkeypatch):
         urls.append(str(request.url))
         return httpx.Response(200, text=REMOTE_MARKDOWN)
 
-    _client(monkeypatch, respond)
+    stub_network(monkeypatch, respond)
     documents, keep = guide.compile_all()
 
     assert keep == ()
@@ -66,7 +55,7 @@ def test_unavailable_website_pages_are_kept_out_of_pruning(monkeypatch):
             return httpx.Response(503, request=request)
         return httpx.Response(200, text=REMOTE_MARKDOWN)
 
-    _client(monkeypatch, respond)
+    stub_network(monkeypatch, respond)
     documents, keep = guide.compile_all()
 
     assert "guide/mcp.ru" in keep
@@ -87,7 +76,7 @@ def test_failed_refresh_retains_the_existing_indexed_document(docs_db, monkeypat
     def unavailable(request):
         return httpx.Response(503, request=request)
 
-    _client(monkeypatch, unavailable)
+    stub_network(monkeypatch, unavailable)
     documents, keep = guide.compile_all()
     store.sync("guide/", documents, keep)
 
@@ -112,7 +101,7 @@ def test_a_malformed_website_page_is_kept_out_of_pruning(monkeypatch):
         text = "Unexpected MDX" if request.url.path.endswith("/mcp.mdx") else REMOTE_MARKDOWN
         return httpx.Response(200, text=text)
 
-    _client(monkeypatch, respond)
+    stub_network(monkeypatch, respond)
     documents, keep = guide.compile_all()
 
     assert "guide/mcp.en" in keep

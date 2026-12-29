@@ -219,7 +219,7 @@ class MoodleCourseContentIn(BaseModel):
 # ---- responses
 
 class MoodleSyncResult(BaseModel):
-    courses_without_content: list[int]
+    courses_without_content: list[int] = Field(description="Courses whose content or file uploads must be sent again")
 
 
 class MoodleCourseOut(BaseModel):
@@ -450,22 +450,30 @@ def _gc(conn, hashes: list[str]) -> None:
     )
 
 
-def _held_files(conn, innohassle_id: str, course_id: int | None = None) -> list[str]:
-    """The sha256 of the files the user's rows (of one course, when given) list."""
-    where = "innohassle_id = %s" + ("" if course_id is None else " AND course_id = %s")
-    params = (innohassle_id,) if course_id is None else (innohassle_id, course_id)
-    return pg.column(conn, f"SELECT DISTINCT sha256 FROM moodle_files WHERE {where} AND sha256 IS NOT NULL", params)
+def lock_blob_storage(conn) -> None:
+    """Serialize blob admission with collection, after taking the account's row lock."""
+    conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('moodle-blob-storage', 0))")
+
+
+def _prune_blob_grants(conn, innohassle_id: str) -> None:
+    revoked = pg.column(
+        conn,
+        """DELETE FROM moodle_blob_grants g WHERE g.innohassle_id = %s
+           AND NOT EXISTS (SELECT 1 FROM moodle_files f WHERE f.innohassle_id = g.innohassle_id AND f.sha256 = g.sha256)
+           RETURNING sha256""",
+        (innohassle_id,),
+    )
+    _gc_files(conn, revoked)
 
 
 def _gc_files(conn, hashes: list[str]) -> None:
-    """Delete the uploaded files of `hashes` that no row of any user lists (their pieces and vectors go with them)."""
+    """Collect blobs that have lost all proofs of possession."""
     if not hashes:
         return
+    lock_blob_storage(conn)
     conn.execute(
-        """DELETE FROM moodle_blobs WHERE sha256 IN (
-               SELECT b.sha256 FROM moodle_blobs b WHERE b.sha256 = ANY(%s)
-                 AND NOT EXISTS (SELECT 1 FROM moodle_files f WHERE f.sha256 = b.sha256)
-               FOR UPDATE SKIP LOCKED)""",
+        """DELETE FROM moodle_blobs b WHERE b.sha256 = ANY(%s)
+           AND NOT EXISTS (SELECT 1 FROM moodle_blob_grants g WHERE g.sha256 = b.sha256)""",
         (hashes,),
     )
 
@@ -486,17 +494,17 @@ def _replace_course_rows(
 
 
 def replace_overview(innohassle_id: str, snapshot: MoodleOverviewIn, study_groups: list[str]) -> list[int]:
-    """Replace the user's courses, events and per-course data with the snapshot; what Moodle did not answer stays. Returns
-    the ids of the courses whose text was never sent."""
+    """Replace the user's courses and overview data; what Moodle did not answer stays.
+
+    Return course IDs needing content resynchronization, including files without an account grant.
+    """
     with pg.connection() as conn:
         known = pg.scalar(conn, "SELECT moodle_user_id FROM moodle_accounts WHERE innohassle_id = %s FOR UPDATE", (innohassle_id,))
         if known is not None and known != snapshot.moodle_user_id:
             old = _held(conn, innohassle_id)
-            old_files = _held_files(conn, innohassle_id)
             conn.execute("DELETE FROM moodle_courses WHERE innohassle_id = %s", (innohassle_id,))
             conn.execute("DELETE FROM moodle_events WHERE innohassle_id = %s", (innohassle_id,))
             _gc(conn, old)
-            _gc_files(conn, old_files)
         conn.execute(
             "INSERT INTO moodle_accounts (innohassle_id, moodle_user_id, study_groups) VALUES (%s, %s, %s) "
             "ON CONFLICT (innohassle_id) DO UPDATE SET moodle_user_id = EXCLUDED.moodle_user_id, synced_at = now(), "
@@ -505,12 +513,10 @@ def replace_overview(innohassle_id: str, snapshot: MoodleOverviewIn, study_group
         )
         ids = [c.course_id for c in snapshot.courses]
         old = _held(conn, innohassle_id)
-        old_files = _held_files(conn, innohassle_id)
         conn.execute(
             "DELETE FROM moodle_courses WHERE innohassle_id = %s AND NOT (course_id = ANY(%s))", (innohassle_id, ids)
         )
         _gc(conn, old)
-        _gc_files(conn, old_files)
         with conn.cursor() as cur:
             cur.executemany(
                 "INSERT INTO moodle_courses (innohassle_id, course_id, fullname, shortname, starts_at, ends_at) "
@@ -581,17 +587,30 @@ def replace_overview(innohassle_id: str, snapshot: MoodleOverviewIn, study_group
                     conn, "moodle_groups", innohassle_id, gr.course_id, ("group_id", "name"),
                     [(i.group_id, i.name) for i in gr.groups],
                 )
+        _prune_blob_grants(conn, innohassle_id)
         return pg.column(
             conn,
-            "SELECT course_id FROM moodle_courses WHERE innohassle_id = %s AND content_synced_at IS NULL ORDER BY course_id",
+            """SELECT c.course_id FROM moodle_courses c
+               WHERE c.innohassle_id = %s
+                 AND (c.content_synced_at IS NULL OR EXISTS (
+                     SELECT 1 FROM moodle_files f
+                     WHERE f.innohassle_id = c.innohassle_id AND f.course_id = c.course_id
+                       AND f.sha256 IS NOT NULL AND NOT EXISTS (
+                           SELECT 1 FROM moodle_blob_grants g
+                           WHERE g.innohassle_id = f.innohassle_id AND g.sha256 = f.sha256
+                       )
+                 ))
+               ORDER BY c.course_id""",
             (innohassle_id,),
         )
 
 
 def replace_course_content(innohassle_id: str, course_id: int, content: MoodleCourseContentIn) -> list[str] | None:
     """Replace the text, file names and announcements of one course of the user; None when the user has no such course.
-    Returns the sha256 of the course's files whose bytes the server does not have yet (to be uploaded)."""
+    Returns the sha256 of the course's files this account has not uploaded."""
     with pg.connection() as conn:
+        # Keep uploads, overview changes, and content replacement ordered for this account.
+        conn.execute("SELECT 1 FROM moodle_accounts WHERE innohassle_id = %s FOR UPDATE", (innohassle_id,))
         if pg.scalar(
             conn,
             "SELECT 1 FROM moodle_courses WHERE innohassle_id = %s AND course_id = %s FOR UPDATE",
@@ -599,7 +618,6 @@ def replace_course_content(innohassle_id: str, course_id: int, content: MoodleCo
         ) is None:
             return None
         old = _held(conn, innohassle_id, course_id)
-        old_files = _held_files(conn, innohassle_id, course_id)
         conn.execute("DELETE FROM moodle_sections WHERE innohassle_id = %s AND course_id = %s", (innohassle_id, course_id))
         conn.execute("DELETE FROM moodle_announcements WHERE innohassle_id = %s AND course_id = %s", (innohassle_id, course_id))
         for i, section in enumerate(content.sections):
@@ -639,11 +657,12 @@ def replace_course_content(innohassle_id: str, course_id: int, content: MoodleCo
             (innohassle_id, course_id),
         )
         _gc(conn, old)
-        _gc_files(conn, old_files)
+        _prune_blob_grants(conn, innohassle_id)
         return pg.column(
             conn,
             "SELECT DISTINCT f.sha256 FROM moodle_files f WHERE f.innohassle_id = %s AND f.course_id = %s "
-            "AND f.sha256 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM moodle_blobs b WHERE b.sha256 = f.sha256) ORDER BY 1",
+            "AND f.sha256 IS NOT NULL AND NOT EXISTS (SELECT 1 FROM moodle_blob_grants g "
+            "WHERE g.innohassle_id = f.innohassle_id AND g.sha256 = f.sha256) ORDER BY 1",
             (innohassle_id, course_id),
         )
 
@@ -690,7 +709,8 @@ def course_content(innohassle_id: str, course_id: int) -> MoodleCourseContentOut
         files: dict[int, list[MoodleFileOut]] = {}
         for r in _all(
             conn,
-            "SELECT f.*, b.status AS blob_status FROM moodle_files f LEFT JOIN moodle_blobs b ON b.sha256 = f.sha256 "
+            "SELECT f.*, b.status AS blob_status FROM moodle_files f "
+            "LEFT JOIN moodle_blob_grants g USING (innohassle_id, sha256) LEFT JOIN moodle_blobs b ON b.sha256 = g.sha256 "
             "WHERE f.innohassle_id = %s AND f.course_id = %s ORDER BY f.module_id, f.position",
             key,
         ):
@@ -738,8 +758,9 @@ def course_content(innohassle_id: str, course_id: int) -> MoodleCourseContentOut
 def forget(innohassle_id: str) -> None:
     """Delete everything of the user; a text stays only while a row of another user references it."""
     with pg.connection() as conn:
+        conn.execute("SELECT 1 FROM moodle_accounts WHERE innohassle_id = %s FOR UPDATE", (innohassle_id,))
         old = _held(conn, innohassle_id)
-        old_files = _held_files(conn, innohassle_id)
+        old_files = pg.column(conn, "SELECT sha256 FROM moodle_blob_grants WHERE innohassle_id = %s", (innohassle_id,))
         conn.execute("DELETE FROM moodle_accounts WHERE innohassle_id = %s", (innohassle_id,))
         _gc(conn, old)
         _gc_files(conn, old_files)

@@ -15,6 +15,9 @@ import sys
 from pathlib import Path
 
 MAX_BYTES = 100 * 1024 * 1024
+MAX_TEXT_CHARS = 1_000_000
+MAX_TEXT_PAGES = 1000
+TEXT_LIMIT_NOTE = "too much extracted text to index"
 MAX_PIXELS = 40_000_000
 AWAY = 75
 IMAGE_FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
@@ -38,7 +41,11 @@ def _image(data: bytes, suffix: str):
 
 
 def _plain(data: bytes) -> dict:
+    if len(data) > 4 * MAX_TEXT_CHARS + 3:  # no UTF-8 string of this size could fit the character limit
+        return _too_much_text(1)
     text = data.decode("utf-8-sig")
+    if len(text) > MAX_TEXT_CHARS:
+        return _too_much_text(1)
     if any(ord(c) < 32 and c not in "\t\r\n" for c in text):
         raise ValueError("not plain text")
     return {"page_texts": [[None, text]], "method": "plain text", "pages": 1}
@@ -94,6 +101,10 @@ def _safe_outline(pdf: Path) -> list[dict]:
         return []
 
 
+def _too_much_text(pages: int, outline: list[dict] | None = None) -> dict:
+    return {"page_texts": None, "method": "", "pages": pages, "skipped": TEXT_LIMIT_NOTE, "outline": outline or []}
+
+
 def _pdf(pdf: Path) -> dict:
     from catix.docs.sources import opendataloader, regulations
 
@@ -103,15 +114,18 @@ def _pdf(pdf: Path) -> dict:
         return {"page_texts": None, "method": "", "pages": pages, "skipped": f"more than {regulations.MAX_PAGES} pages", "outline": outline}
     layer = regulations.layer_text(pdf, marked=True)
     if layer is not None:
-        return {"page_texts": opendataloader.split_pages(layer[0]), "method": layer[1], "pages": pages, "outline": outline}
-    if pages > regulations.MAX_OCR_PAGES:
-        return {"page_texts": None, "method": "", "pages": pages, "skipped": "scan too long for OCR", "outline": outline}
-    try:
-        text, method = regulations.ocr_text(pdf, marked=True)
-    except regulations.NotRead as e:
-        if e.away:
-            sys.exit(AWAY)
-        raise
+        text, method = layer
+    else:
+        if pages > regulations.MAX_OCR_PAGES:
+            return {"page_texts": None, "method": "", "pages": pages, "skipped": "scan too long for OCR", "outline": outline}
+        try:
+            text, method = regulations.ocr_text(pdf, marked=True)
+        except regulations.NotRead as e:
+            if e.away:
+                sys.exit(AWAY)
+            raise
+    if len(text) > MAX_TEXT_CHARS:
+        return _too_much_text(pages, outline)
     return {"page_texts": opendataloader.split_pages(text), "method": method, "pages": pages, "outline": outline}
 
 
@@ -182,7 +196,11 @@ def main() -> None:
     out, sys.stdout = sys.stdout, sys.stderr
     mode = sys.argv[2] if len(sys.argv) > 2 else None
     pages = (int(sys.argv[3]), int(sys.argv[4])) if mode == "pages" else None
-    out.write(json.dumps(read(data, sys.argv[1], outline_only=mode == "outline", pages=pages)))
+    result = read(data, sys.argv[1], outline_only=mode == "outline", pages=pages)
+    if texts := result.get("page_texts"):
+        if len(texts) > MAX_TEXT_PAGES or sum(len(text) for _, text in texts) > MAX_TEXT_CHARS:
+            result = _too_much_text(result["pages"], result.get("outline"))
+    out.write(json.dumps(result))
 
 
 if __name__ == "__main__":

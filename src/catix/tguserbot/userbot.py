@@ -399,7 +399,8 @@ async def sync() -> None:
 async def _sync_stream(client: TelegramClient, entity: Channel | Chat, chat_id: int, topic_id: int | None, *,
                        backfill: bool = False, after: int | None = None) -> int:
     """Fetch new messages of a whole chat (topic_id None) or of one topic."""
-    if chat_id not in userbot_config.userbot_reads():
+    generation = userbot_config.ingest_generation(chat_id)
+    if generation is None or chat_id not in userbot_config.userbot_reads():
         return 0
     # Newly allowed topics may predate the chat's stored high-water mark. Replay only the configured history window.
     last_id = 0 if backfill else (store.last_msg_id(chat_id, topic_id) if after is None else after)
@@ -420,6 +421,7 @@ async def _sync_stream(client: TelegramClient, entity: Channel | Chat, chat_id: 
                 seen = msg.id
                 row = _to_store(msg, chat_id, entity)
                 if row and store.topic_allowed(chat_id, row.topic_id) and (topic_id is None or _in_topic(row, topic_id)):
+                    row.telegram_admission = (generation, "userbot")
                     batch.append(row)
                 if len(batch) >= BATCH:
                     if chat_id not in userbot_config.userbot_reads():
@@ -498,10 +500,12 @@ async def _listen_once() -> None:
 
         async def save(event: events.NewMessage.Event | events.MessageEdited.Event) -> None:
             entity = entities.get(event.chat_id)
-            if entity is None or event.chat_id not in userbot_config.userbot_reads():
+            generation = userbot_config.ingest_generation(event.chat_id) if entity is not None else None
+            if generation is None or event.chat_id not in userbot_config.userbot_reads():
                 return  # Not a chat chosen in the bot.
             row = _to_store(event.message, event.chat_id, entity)
             if row and store.topic_allowed(row.chat_id, row.topic_id):
+                row.telegram_admission = (generation, "userbot")
                 store.upsert_messages([row])
                 await publish.publish([(row.chat_id, row.msg_id)])  # wakes the worker's embedders
 
@@ -745,11 +749,6 @@ async def _search_chats(client: TelegramClient, payload: dict) -> dict:
     if pending and not problem:
         problem = f"{len(pending)} chat(s) answered too slowly and were skipped"
     return result()
-
-
-def _same(topics: list[int] | None) -> list[int] | None:
-    """Topics in a fixed order, so choosing the same ones in another order is not a change."""
-    return None if topics is None else sorted(topics)
 
 
 async def _backfill(client: TelegramClient, entity: Channel | Chat, topics: list[int] | None, gate: asyncio.Semaphore,

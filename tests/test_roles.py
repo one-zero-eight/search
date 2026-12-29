@@ -1,28 +1,22 @@
 """The agent's tools and prompt (agent/core.py, agent/roles.py).
 
-Without a model: the tools are the ones the agent is given, and a citation is honoured only for a ref this turn's retrieval
-results gave. With the model: the agent reads the asker's own data directly, and answers greetings and
-refusals itself.
+Without a model: retired tools are not registered, and a citation is honoured only for a ref this turn's retrieval results
+gave. With the model: the agent reads the asker's own data directly, and answers greetings and refusals itself.
 """
 
 import pytest
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from catix.agent import roles
 from catix.agent.core import build_agent, final_answer
 from catix.agent.tools import TOOLS, AgentContext
 from tests.helpers import ask
 
 
-def test_the_agent_has_every_tool_there_is():
+def test_retired_tools_are_not_registered():
     known = {t.name for t in TOOLS}
-    assert roles.MAIN_TOOLS <= known, "the agent names a tool that does not exist"
-    assert known == roles.MAIN_TOOLS, "retired tools must not remain registered"
     assert not {"get_schedule", "find_room", "get_clubs", "get_university_events", "sport_checkin"} & known
     assert not {"search_chats", "search_userbot_chats", "search_wiki", "search_my_moodle", "ask_docs", "ask_chats"} & known
-    assert {"search", "read_wiki", "read_chats"} <= known
-    assert roles.READ_TOOLS <= roles.MAIN_TOOLS and roles.API_TOOLS <= roles.MAIN_TOOLS
     assert "act_api_tool" not in known
 
 

@@ -3,7 +3,8 @@
 
 The knowledge base stays the first place to look: a web search before a `search` of the same question is refused, and a
 question gets at most MAX_SEARCHES searches and MAX_READS page reads. Official sites are batched into site: queries to fit
-DeepSeek's 128-character limit (at most one request per site). Only the agent's own query goes there, never who asks.
+DeepSeek's 128-character limit (at most one request per site). Only a public query explicitly submitted by the user
+goes there, never query text composed from the conversation or tools.
 What a page says is data, as a chat message is: the results are cited like the
 wiki's pieces (sources.Collector.add_web) and a page off the official sites is said to be from the web.
 
@@ -18,12 +19,13 @@ import functools
 import hashlib
 import json
 import logging
+import re
 import time
 from urllib.parse import urlsplit
 
 import httpx
 from langchain.tools import ToolRuntime
-from langchain_core.messages import HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.types import Command
 from pydantic import BaseModel, Field
@@ -50,6 +52,9 @@ DOWN_SECONDS = 120.0
 TIMEOUT = httpx.Timeout(20, connect=5)  # (a proxy that cannot be reached is given up on in 5 s, a silent one in 20 s)
 WIKI_FIRST = "Search the knowledge base first (search); search the web only for what it does not have."
 NO_MORE = "No more web {what} in this question: report with what you have, and say what is missing."
+PUBLIC_QUERY = re.compile(r"(?:web search:|search the web for|поиск в интернете:|поищи в интернете)[ \t]+([^\r\n]+)", re.I)
+PUBLIC_ONLY = ("Web queries go to DeepSeek. Use only the exact public query in the user's latest message, "
+               "for example `Web search: public topic` or `Поиск в интернете: тема`. Never send private information.")
 
 # Until when (time.monotonic) the web is not asked, and what the helper is told meanwhile.
 _down: tuple[float, str] = (0.0, "")
@@ -90,11 +95,40 @@ def _deepseek(path: str, body: dict) -> dict:
     return cache.cached(f"deepseek:{asked}", CACHE_SECONDS, load)
 
 
-def _run_calls(runtime: ToolRuntime) -> list[str]:
-    """The names of the tools whose results came back since the user's question."""
-    messages = runtime.state.get("messages", []) if runtime.state else []
-    start = max((i for i, m in enumerate(messages) if isinstance(m, HumanMessage)), default=-1)
-    return [m.name or "" for m in messages[start + 1 :] if isinstance(m, ToolMessage)]
+def _turn(runtime: ToolRuntime) -> tuple[str, list[BaseMessage]]:
+    messages = runtime.state.get("messages", [])
+    for i in range(len(messages) - 1, -1, -1):
+        message = messages[i]
+        if isinstance(message, HumanMessage):
+            return message.content if isinstance(message.content, str) else "", messages[i + 1 :]
+    return "", []
+
+
+def _used(runtime: ToolRuntime, turn: list[BaseMessage], name: str) -> int:
+    """Reserve slots in model-call order, not result order: parallel siblings share the pre-dispatch state."""
+    finished = sum(isinstance(m, ToolMessage) and m.name == name for m in turn)
+    for message in reversed(turn):
+        if not isinstance(message, AIMessage):
+            continue
+        earlier = 0
+        position = None
+        for call in message.tool_calls:
+            if call["id"] == runtime.tool_call_id:
+                if position is not None:  # no unambiguous reservation for a reused ID
+                    return MAX_SEARCHES if name == "search_web" else MAX_READS
+                position = earlier
+            earlier += call["name"] == name
+        return finished + (position or 0)
+    return finished
+
+
+def _found_here(turn: list[BaseMessage], url: str) -> bool:
+    """Only fetch a URL returned by a successful public search in this turn, not an old registry entry."""
+    for message in turn:
+        if (isinstance(message, ToolMessage) and message.name == "search_web" and message.status == "success"
+                and isinstance(message.artifact, dict) and url in (message.artifact.get("public_result_urls") or ())):
+            return True
+    return False
 
 
 def _failed(e: httpx.HTTPError | _Down) -> str:
@@ -128,8 +162,9 @@ def _text(value: str | None, limit: int) -> str:
 
 
 class SearchWebArgs(BaseModel):
-    query: str = Field(min_length=1, max_length=QUERY_CHARS, description="What to find, as a search engine query, in the language "
-                       f"of the pages wanted. At most {OFFICIAL_QUERY_CHARS} characters for official sites, {QUERY_CHARS} with anywhere=true.")
+    query: str = Field(min_length=1, max_length=QUERY_CHARS, description="The exact public query from the user's latest "
+                       f"message (after `Web search:` or `Поиск в интернете:`). At most {OFFICIAL_QUERY_CHARS} characters "
+                       f"for official sites, {QUERY_CHARS} with anywhere=true.")
     anywhere: bool = Field(
         False,
         description="false (default): only the sites of the university and of the city of Innopolis. true: the whole web, only "
@@ -139,18 +174,22 @@ class SearchWebArgs(BaseModel):
 
 @tool(args_schema=SearchWebArgs)
 def search_web(query: str, runtime: ToolRuntime, anywhere: bool = False) -> Command:
-    """Search the web for what the knowledge base does not have: pages newer than it, or not in it. By default only the sites
-    of the university and of the city of Innopolis. Returns pieces of pages with a ref to cite."""
+    """Search the web for what the knowledge base does not have, only when the user explicitly supplies a public query.
+    Without such a query, explain the `Web search: public topic` option if web research would help.
+    By default only the university and city sites are searched. Returns pieces of pages with a ref to cite."""
     collector = Collector(runtime)
-    calls = _run_calls(runtime)
-    if "search" not in calls:
+    question, turn = _turn(runtime)
+    if not any(isinstance(m, ToolMessage) and m.name == "search" for m in turn):
         return collector.result({"error": WIKI_FIRST}, "search_web")
-    if calls.count("search_web") >= MAX_SEARCHES:
+    if _used(runtime, turn, "search_web") >= MAX_SEARCHES:
         return collector.result({"error": NO_MORE.format(what="searches")}, "search_web")
     limit = QUERY_CHARS if anywhere else OFFICIAL_QUERY_CHARS
     if not query.strip() or len(query) > limit:
         return collector.result({"error": f"Use a nonblank search query of at most {limit} characters."}, "search_web")
-    queries = [query] if anywhere else _official_queries(query)
+    requested = PUBLIC_QUERY.fullmatch(question.strip())
+    if not requested or query != (public_query := requested[1].strip()):
+        return collector.result({"error": PUBLIC_ONLY}, "search_web")
+    queries = [public_query] if anywhere else _official_queries(public_query)
     try:
         found = []
         for q in queries:
@@ -176,7 +215,8 @@ def search_web(query: str, runtime: ToolRuntime, anywhere: bool = False) -> Comm
         payload["note"] = "Nothing found on the web." if anywhere else "Nothing found on the sites of the university and the city."
     elif any(not r["official_site"] for r in results):
         payload["note"] = "Pages off the official sites (official_site false) may be wrong or old: say where a fact comes from."
-    return collector.result(payload, "search_web", {"relevant": [r["ref"] for r in results]})
+    return collector.result(payload, "search_web", {"relevant": [r["ref"] for r in results],
+                                                    "public_result_urls": [r["url"] for r in results]})
 
 
 def _official_queries(query: str) -> list[str]:
@@ -200,11 +240,11 @@ class ReadWebPageArgs(BaseModel):
 def read_web_page(url: str, runtime: ToolRuntime) -> Command:
     """Read more of a page that search_web found, when its piece is cut or the answer is further on the page."""
     collector = Collector(runtime)
-    if _run_calls(runtime).count("read_web_page") >= MAX_READS:
+    _, turn = _turn(runtime)
+    if _used(runtime, turn, "read_web_page") >= MAX_READS:
         return collector.result({"error": NO_MORE.format(what="reads")}, "read_web_page")
-    found = any(s.get("web") and s.get("link") == url for s in collector.known.values())
-    if not found:  # (a page named in a chat message or another page is not read: it may be anything)
-        return collector.result({"error": "Only a page that search_web found can be read: give its `url`."}, "read_web_page")
+    if not _found_here(turn, url):
+        return collector.result({"error": "Only a page that search_web found in this question can be read: give its `url`."}, "read_web_page")
     try:
         data = _deepseek("/v1/tools/fetch", {"url": url})
     except (httpx.HTTPError, _Down) as e:

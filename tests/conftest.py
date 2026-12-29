@@ -210,7 +210,7 @@ def _hermetic(request, monkeypatch):
     monkeypatch.setattr(settings, "innohassle_clubs_api", None)
     from catix.docs.sources import sites
 
-    def no_browser(url: str) -> str:
+    def no_browser(url: str, site: sites.Site) -> tuple[str, str]:
         raise httpx.TransportError("no browser in the tests")  # (a page of few words would start Chromium: it is read as the site sent it)
 
     monkeypatch.setattr(sites, "render_page", no_browser)

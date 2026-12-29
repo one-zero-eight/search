@@ -1,9 +1,9 @@
 """Small, code-only crawl helpers shared by site and document collection."""
 
 import re
-from urllib.parse import unquote, urlsplit
+from urllib.parse import urlsplit
 
-from catix.docs.sources import sites
+from catix.docs.sources import network, sites
 
 DOCUMENT = sites.DOC
 URL = re.compile(r"https?://[^\s<>()\[\]{}\"']+", re.I)
@@ -35,11 +35,17 @@ def provider(url: str, *, page: bool = False) -> str | None:
     for name, site, _ in sorted(matches, key=lambda item: (len(item[2]), host == urlsplit(item[1].base).hostname), reverse=True):
         if page:
             return name if sites._taken(site, url) else None
-        path = unquote(parts.path).lstrip("/")
-        if not DOCUMENT.search(parts.path) and site.skip and re.search(site.skip, path, re.I):
+        path = network.path_of(url)
+        if path is None or (not DOCUMENT.search(path) and site.skip and re.search(site.skip, path.lstrip("/"), re.I)):
             return None
         return name
     return None
+
+
+def document_policy(url: str) -> network.Policy:
+    """A download's redirects may use the initial provider, not other providers."""
+    owner = provider(url)
+    return lambda target: owner is not None and provider(target) == owner
 
 
 def document_links(text: str, source_url: str) -> list[str]:

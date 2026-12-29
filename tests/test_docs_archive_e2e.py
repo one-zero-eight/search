@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from catix.docs.sources import tesseract, regulations, sites
+from tests.crawl_helpers import stub_network
 from tests.helpers import link_document
 
 
@@ -40,21 +41,20 @@ def test_real_archive_documents_reach_the_store_without_ocr(tmp_path, monkeypatc
     url = f"https://unit.example/documents.{extension if extension != 'pdf' else 'zip'}"
     link_document("unit", url, "University admission rules")
     requests = []
-    with httpx.Client(transport=httpx.MockTransport(lambda req: requests.append(str(req.url)) or httpx.Response(200, content=archive.read_bytes()))) as client:
-        monkeypatch.setattr(regulations.httpx, "stream", client.stream)
-        read = regulations.read_new(ocr=False)
-        assert len(read) == 1
-        [doc] = regulations.compile_all()
-        assert doc.path == f"regulations/{read[0]}"
-        assert "submit their application" in doc.body and url in doc.body and doc.meta["resource"] == url
-        if extension == "pdf":
-            assert "archive_member" not in doc.meta
-            assert read == list(sites.docs())
-        else:
-            assert doc.meta["archive_member"].endswith("rules.rtf") and re.fullmatch(r"[0-9a-f]{64}", doc.meta["archive_sha256"])
-        assert not list(work.iterdir())  # (the original lived only in the run's temporary folder)
-        before = [docs_db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() for table in ("document_files", "archives")]
-        assert regulations.read_new(ocr=False) == []
-        assert regulations.compile_all() == [doc]
-        assert before == [docs_db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() for table in ("document_files", "archives")]
-        assert requests == [url]
+    stub_network(monkeypatch, lambda req: requests.append(str(req.url)) or httpx.Response(200, content=archive.read_bytes()))
+    read = regulations.read_new(ocr=False)
+    assert len(read) == 1
+    [doc] = regulations.compile_all()
+    assert doc.path == f"regulations/{read[0]}"
+    assert "submit their application" in doc.body and url in doc.body and doc.meta["resource"] == url
+    if extension == "pdf":
+        assert "archive_member" not in doc.meta
+        assert read == list(sites.docs())
+    else:
+        assert doc.meta["archive_member"].endswith("rules.rtf") and re.fullmatch(r"[0-9a-f]{64}", doc.meta["archive_sha256"])
+    assert not list(work.iterdir())  # (the original lived only in the run's temporary folder)
+    before = [docs_db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() for table in ("document_files", "archives")]
+    assert regulations.read_new(ocr=False) == []
+    assert regulations.compile_all() == [doc]
+    assert before == [docs_db.execute(f"SELECT * FROM {table} ORDER BY 1, 2").fetchall() for table in ("document_files", "archives")]
+    assert requests == [url]

@@ -123,14 +123,13 @@ def waiting(chat_id: str) -> tuple[str, list[dict], AskResponses] | None:
     return row["waiting_checkpoint"], row["waiting"]["interrupts"], AskResponses(**row["waiting"]["response"], messages=[])
 
 
-def take_waiting(chat_id: str, checkpoint: str) -> bool:
-    """Take the question waiting at `checkpoint` for the decision now made: it waits no more, whether the agent then answers
-    or fails, so that an action is never done twice (a second decision, or the same one again after the client went away).
-    False when it is not waiting there any more (decided by another request meanwhile)."""
+def take_waiting(chat_id: str, checkpoint: str, approval_id: str) -> bool:
+    """Consume only the currently waiting approval card, including when a later card shares its checkpoint."""
     with pg.connection() as conn:
         return conn.execute(
-            "UPDATE api_chats SET waiting_checkpoint = NULL, waiting = NULL WHERE chat_id = %s AND waiting_checkpoint = %s",
-            (chat_id, checkpoint),
+            """UPDATE api_chats SET waiting_checkpoint = NULL, waiting = NULL WHERE chat_id = %s AND waiting_checkpoint = %s
+               AND waiting->'response'->'approval'->>'id' = %s""",
+            (chat_id, checkpoint, approval_id),
         ).rowcount > 0
 
 

@@ -7,7 +7,9 @@ name: catix-prod
 # Observability has its own volumes, not part of the Postgres backup. No app waits for it.
 # PostgreSQL metrics are opt-in: --profile postgres-metrics.
 include:
-  - ./observability/compose.yaml
+  - path:
+      - ./observability/compose.yaml
+      - ./observability/compose.prod.yaml
 
 # The services find each other by name; these override the development values in .env (localhost is the container
 # itself). The password is not in the URL (libpq
@@ -17,7 +19,7 @@ x-account-env: &account-env
   DATABASE_URL: postgresql://ctx@db:5432/ctx
   PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
   REDIS_URL: redis://redis:6379/0
-  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://tempo:4318/v1/traces
+  OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: http://otel-ingest:4318/v1/traces
   LOG_FORMAT: json
 
 x-build: &core { build: { context: ., target: core, network: host }, image: "catix-core:latest" }       # Python only
@@ -40,6 +42,7 @@ x-app: &app
   restart: unless-stopped
   env_file: .env
   environment: *account-env
+  networks: [default, trace-ingest]
   volumes:
     - catix_data:/app/data
   extra_hosts:
@@ -116,10 +119,10 @@ services:
     environment:
       <<: *account-env
       API_HOST: 0.0.0.0
-      API_METRICS_HOST: 0.0.0.0 # :9464 stays on the Compose network; only :8000 is published.
+      API_METRICS_HOST: 0.0.0.0 # :9464 stays on the Compose network.
       OTEL_SERVICE_NAME: catix-api
     ports:
-      - "0.0.0.0:8004:8000"
+      - "127.0.0.1:8004:8000" # HTTPS reverse proxy on the same host
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/.well-known/oauth-authorization-server', timeout=2).close()"]
       interval: 5s

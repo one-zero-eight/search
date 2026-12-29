@@ -134,7 +134,7 @@ if settings.api_metrics_host:
 
 @app.get("/", tags=["Root"], include_in_schema=False)
 async def redirect_to_docs(request: Request):
-    return RedirectResponse(url=request.url_for("swagger_ui_html"))
+    return RedirectResponse(url=request.url_for("swagger_ui_html").path)
 
 
 @app.get("/docs", tags=["System"], include_in_schema=False)
@@ -163,4 +163,4 @@ def main() -> None:
             start_http_server(9464, addr=settings.api_metrics_host, registry=metrics.REGISTRY)
         except OSError:
             log.exception("Could not start the private API metrics listener")
-    uvicorn.run(app, host=settings.api_host, port=settings.api_port, forwarded_allow_ips="*", log_config=None)
+    uvicorn.run(app, host=settings.api_host, port=settings.api_port, proxy_headers=False, log_config=None)

@@ -1,0 +1,27 @@
+services:
+  tempo:
+    networks: [trace-backend]
+
+  grafana:
+    networks: [default, trace-backend]
+
+  prometheus:
+    networks: [default, node-metrics, trace-backend]
+
+  # Accepts only OTLP/HTTP trace submissions. API and workers cannot reach the Tempo query API.
+  otel-ingest:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    networks: [trace-ingest, trace-backend]
+    volumes:
+      - ./otlp-http.conf:/etc/nginx/conf.d/default.conf:ro
+
+networks:
+  trace-ingest:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  trace-backend:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

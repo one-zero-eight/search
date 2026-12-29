@@ -19,6 +19,11 @@ NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 ENTITY = Chat(id=42, title="Study", photo=None, participants_count=2, date=NOW, version=1)
 
 
+@pytest.fixture(autouse=True)
+def admission_generation(monkeypatch):
+    monkeypatch.setattr(userbot.userbot_config, "ingest_generation", lambda _: 1)
+
+
 def tg_message(media=None, text="", **kwargs):
     return TgMessage(id=7, peer_id=PeerChat(42), date=NOW, message=text, media=media, **kwargs)
 
@@ -410,13 +415,11 @@ def test_tgbot_image_mentions_and_old_commands_are_indexed(tgbot):
     assert row.text == caption and row.image_refs == ("large",)
 
 
-@pytest.mark.parametrize("kind,migrated", [("mention", False), ("reply", True)])
-def test_tgbot_edited_image_mentions_and_replies_are_stored(tgbot, monkeypatch, kind, migrated):
+@pytest.mark.parametrize("kind", ["mention", "reply"])
+def test_tgbot_edited_image_mentions_and_replies_are_stored(tgbot, monkeypatch, kind):
     kwargs = {"caption": {"mention": "@catix explain", "ask": "/ask explain", "reply": "explain"}[kind]}
     if kind == "reply":
         kwargs["reply_to_message"] = bot_message(from_user={"id": 99, "is_bot": True, "first_name": "Bot"})
-    if migrated:
-        monkeypatch.setitem(tgbot.MIGRATED, -10042, -10077)
     listens, topic = Mock(return_value=True), Mock(return_value=True)
     monkeypatch.setattr(tgbot.userbot_config, "bot_listens", listens)
     monkeypatch.setattr(tgbot.store, "topic_allowed", topic)
@@ -424,7 +427,7 @@ def test_tgbot_edited_image_mentions_and_replies_are_stored(tgbot, monkeypatch, 
                           is_topic_message=True, message_thread_id=11, **kwargs)
     asyncio.run(tgbot.edited(message))
     row = tgbot.writer.put.await_args.args[1]
-    assert row.chat_id == (-10077 if migrated else -10042)
+    assert row.chat_id == -10042
     assert row.text == kwargs["caption"] and row.image_refs == ("large",)
     assert row.edit_date == NOW
     listens.assert_called_once_with(-10042)

@@ -38,7 +38,6 @@ dependencies = [
     "langgraph-checkpoint-postgres>=3.2.0",
     "jsonschema[format-nongpl]>=4.23",
     "fastmcp>=4.1.6,<5",
-    "httpx2>=2.5",
     "maxapi-python==2.5.0",
     "structlog>=26.1.0",
     "py-key-value-aio[redis]>=0.4.6",
@@ -76,19 +75,16 @@ browser = [
 dev = [
     "deepeval>=4.3.1",
     "deepteam>=1.0.10",
+    "httpx2>=2.5",
     "ipykernel>=7.4.0",
     "prek>=0.5.12",
     "pytest>=9.1.1",
-    "sentry-sdk>=2.72.0",
 ]
 
-# 3.21.0 is not on PyPI yet (in 3.20.0 a visitor gets attributes with their entities, `&amp;`, and no <source> of a <video>):
-# the wheel built from main 3ec91d3, "prepare 3.21.0" (xberg-io/html-to-markdown#970). Drop this table and vendor/ once 3.21.0 is released.
 [tool.uv]
 default-groups = ["dev", "pdf", "browser"]
 
 [tool.uv.sources]
-html-to-markdown = { path = "vendor/html_to_markdown-3.21.0-cp311-abi3-manylinux_2_34_x86_64.whl" }
 maxapi-python = { git = "https://github.com/MaxApiTeam/PyMax", rev = "c4cb917d354a1179be625925530d72c8aaa969ff" }
 
 [tool.ruff.lint.per-file-ignores]

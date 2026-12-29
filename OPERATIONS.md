@@ -14,7 +14,7 @@ cd ~/workspace/search && alias dc='docker compose -f docker-compose.prod.yml'
 ```
 
 ## Сервисы (Docker)
-`db`, `redis`, `migrate` (разово), `mcp`, `api` (порт 8004), `userbot`, `maxuserbot`, `worker`, `docs` и стек мониторинга (Grafana: 127.0.0.1:3000). `catix-tgbot` не входит в Compose; это не `userbot`.
+`db`, `redis`, `migrate` (разово), `api` (`127.0.0.1:8004`, upstream для HTTPS-прокси на хосте), `userbot`, `maxuserbot`, `worker`, `docs` и стек мониторинга (Grafana: `127.0.0.1:3000`). `catix-tgbot` не входит в Compose; это не `userbot`.
 ```bash
 dc ps                          # состояние
 dc restart api                 # перезапуск
@@ -30,7 +30,7 @@ dc logs --since 1h worker | grep -i error
 ```
 
 ## Деплой
-- Автоматического деплоя нет, только вручную:
+- Production Compose на inh-compute обновляется вручную:
 ```bash
 cd ~/workspace/search
 git pull
@@ -40,6 +40,8 @@ dc ps && dc logs --tail=50 api
 - При переходе с отдельного сервиса `mcp` добавьте к `up` флаг `--remove-orphans` или удалите только прежний контейнер `mcp` по имени, если в проекте есть контейнеры вне Compose-файла.
 - После изменения правил алертов (в том числе при переходе с отдельного `mcp`) выполните `dc up -d --no-deps --force-recreate grafana`. Проверьте в Grafana, что `Catix service error` заменило `Catix MCP upstream HTTP failure`.
 - Откат: `git checkout <коммит>` и `dc up -d --build`; после отката правил повторите команду пересоздания Grafana. Старое правило восстановится с тем же UID, без дубликата.
+- Workflow **Build and deploy** публикует образ только из защищённой ветки `main` исходного репозитория, после проверки сборки. Запускайте ручной деплой из `main` и выбирайте нужное окружение. В GitHub настройте для `main` обязательный review и запрет прямых push/обхода правил, а для окружений деплоя — разрешённую ветку `main` и нужные подтверждения. Проверьте права на запуск и изменение workflow и на запись пакета GHCR: ограничение workflow не заменяет эти права.
+- Перед включением workflow обновите серверный скрипт из секрета `DEPLOY_SCRIPT`: первый аргумент — полный `ghcr.io/<repo>@sha256:…`, а не ID локального образа. Скрипт должен загрузить и запустить именно этот образ (`docker pull "$1"`), не подменяя его тегом `main` или `latest`. Ручная сборка Production Compose не использует этот workflow.
 
 ## LLM-стек (systemd --user)
 Юниты (все в `~/.config/systemd/user/`), объединены таргетом `catix-llm.target`:
@@ -80,9 +82,18 @@ Alloy читает новые строки из `data/logs/`, куда пише�
 ## Tempo (трейсы агента)
 Со своей машины:
 ```bash
-ssh -N -L 3000:localhost:3000 inh-compute     # затем http://localhost:3000 → Explore → Tempo
+ssh -N -L 127.0.0.1:3000:127.0.0.1:3000 inh-compute     # затем http://127.0.0.1:3000 → Explore → Tempo
 ```
-В Explore ищите по ID трейса или `{ resource.service.name = "catix-api" }`. Внутренние MCP-вызовы входят в трейс `catix-api`; при живом поиске может быть также ветка `catix-tguserbot`. Трейсы хранятся 30 дней в томе Tempo, отдельно от PostgreSQL. Оценки ответов остаются в БД приложения. Логи: `dc logs -f tempo grafana`. При старте приложения: `OTLP tracing on`.
+В Explore ищите по ID трейса или `{ resource.service.name = "catix-api" }`. Внутренние MCP-вызовы входят в трейс `catix-api`; при живом поиске может быть также ветка `catix-tguserbot`. Трейсы хранятся 30 дней в томе Tempo, отдельно от PostgreSQL. Оценки ответов остаются в БД приложения. Логи: `dc logs -f otel-ingest tempo grafana`. При старте приложения: `OTLP tracing on`.
+
+Прямого порта Tempo в production нет. Для `trace_stats.py` используйте тот же SSH-туннель и токен сервисного аккаунта Grafana с правом читать источник Tempo (не передавайте токен в аргументах):
+
+```bash
+read -rs -p 'Grafana token: ' GRAFANA_SERVICE_ACCOUNT_TOKEN; echo
+export GRAFANA_SERVICE_ACCOUNT_TOKEN
+uv run python experiments/trace_stats.py --grafana-url http://127.0.0.1:3000
+unset GRAFANA_SERVICE_ACCOUNT_TOKEN
+```
 
 Для списка вопросов в **Explore → Tempo → TraceQL** используйте `{ span:name = "question" }`. Для входа и выхода в результатах выберите **Search Options → Table Format → Spans** и выполните:
 
@@ -160,6 +171,7 @@ dc exec redis redis-cli                            # Redis
   ls -lh ~/backups/catix
   ```
   Юниты: `~/.config/systemd/user/catix-backup.{service,timer}`. Копия лежит на том же диске, что и БД: периодически копируйте её на другую машину. Восстановление: `gunzip -c файл.sql.gz | dc exec -T db psql -U ctx -d ctx`.
+  Перед следующим запуском закройте доступ к существующим копиям: `chmod 700 ~/backups/catix` и `find ~/backups/catix -maxdepth 1 -type f -name 'catix-*.sql.gz' -exec chmod 600 {} +`. Проверьте также старый каталог `backups/` в репозитории и копии на других машинах. Закройте к ним доступ и перенесите нужные дампы из репозитория. Если дампы могли читать посторонние, отзовите скомпрометированные ключи подписок на календари.
 - Обход источника сразу: `dc run --rm docs catix-docs run --source new-pages` (источники: `eduwiki`, `new-pages`, `sites`, `files`).
 - Входы в аккаунты (разово, сессии в томе `catix_data`): `dc run --rm userbot catix-tguserbot login`; MAX: `dc stop maxuserbot && dc run --rm maxuserbot catix-maxuserbot login`.
 - Telegram недоступен с сервера: `PROXY` в `.env` (см. `DEPLOY.md`, раздел 4).
@@ -167,7 +179,7 @@ dc exec redis redis-cli                            # Redis
 ## Быстрая диагностика
 | симптом | куда смотреть |
 | --- | --- |
-| сайт не отвечает/ошибки | `dc ps`, `dc logs api`, `curl -s localhost:8004/health` |
+| сайт не отвечает/ошибки | `dc ps`, `dc logs api`, `curl -fsS http://127.0.0.1:8004/.well-known/oauth-authorization-server` на хосте |
 | ответы не приходят/тормозят | `systemctl --user status catix-llm`, `journalctl --user -u catix-llm`, `nvidia-smi`, трейс в Grafana Explore |
 | поиск без результатов | `catix-llm`/`catix-embedder`/`catix-reranker`, `dc exec docs catix-docs status` |
 | скан/OCR не разбирается | `catix-ocr`, очередь `image_queue`, `dc logs docs` |

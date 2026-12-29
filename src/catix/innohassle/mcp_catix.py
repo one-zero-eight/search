@@ -4,7 +4,6 @@ The same LangChain tool objects the agent uses are called with a real ToolRuntim
 request; the MCP schema comes from each tool's `args_schema`, so descriptions and validators exist once."""
 
 from base64 import b64encode
-import copy
 import dataclasses
 import inspect
 import json
@@ -42,7 +41,7 @@ def _context() -> AgentContext:
     )
 
 
-def _expose(agent_tool, *, prepare=None, description: str | None = None, fields: dict[str, str] | None = None):
+def _expose(agent_tool, *, prepare=None):
     schema = agent_tool.args_schema
 
     def run(**arguments) -> dict:
@@ -68,12 +67,8 @@ def _expose(agent_tool, *, prepare=None, description: str | None = None, fields:
         found = result.update["sources"]
         return {**payload, "sources": sources.describe(found)} if found else payload
 
-    fields = fields or {}
     parameters = []
     for name, field in schema.model_fields.items():
-        if name in fields:
-            field = copy.copy(field)
-            field.description = fields[name]
         parameters.append(inspect.Parameter(
             name, inspect.Parameter.KEYWORD_ONLY, annotation=Annotated[field.annotation, field],
             default=inspect.Parameter.empty if field.is_required() else field.default,
@@ -82,7 +77,7 @@ def _expose(agent_tool, *, prepare=None, description: str | None = None, fields:
     setattr(run, "__signature__", inspect.Signature(parameters, return_annotation=dict))
     run.__annotations__ = {p.name: p.annotation for p in parameters} | {"return": dict}
     run.__name__ = run.__qualname__ = agent_tool.name
-    return tool(name=agent_tool.name, description=description or agent_tool.description, **metadata())(run)
+    return tool(name=agent_tool.name, description=agent_tool.description, **metadata())(run)
 
 
 def _named_group(context: AgentContext, kwargs: dict) -> tuple[AgentContext, dict]:
@@ -173,7 +168,7 @@ def read_moodle_file(
     context = _context()
     occurrence = _vfs_file(file, context)
     if occurrence is not None:
-        if occurrence.sha256 is None:
+        if not occurrence.stored:
             raise ToolError("The original was not uploaded; open the Moodle URL instead.")
         identifier = occurrence.sha256
     else:
@@ -255,6 +250,8 @@ def download_moodle_file(
     resources can save each using the returned filename. For larger files offer the original Moodle link from the source."""
     context = _context()
     occurrence = _vfs_file(sha256, context)
+    if occurrence is not None and not occurrence.stored:
+        raise ToolError("The original was not uploaded; open the Moodle URL instead.")
     identifier = occurrence.sha256 if occurrence else sha256
     if not identifier or len(identifier) != 64 or any(c not in "0123456789abcdef" for c in identifier):
         raise ToolError("Expected a file ID or full SHA-256 of an accessible synced Moodle file.")
@@ -294,7 +291,7 @@ def view_moodle_file(
     pictures; a text file has no images."""
     context = _context()
     occurrence = _vfs_file(file, context)
-    if occurrence is not None and occurrence.sha256 is None:
+    if occurrence is not None and not occurrence.stored:
         raise ToolError("The original was not uploaded; open the Moodle URL instead.")
     identifier = occurrence.sha256 if occurrence else file
     try:

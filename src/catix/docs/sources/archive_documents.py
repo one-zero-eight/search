@@ -9,10 +9,8 @@ import re
 import shutil
 import subprocess
 import tempfile
-import time
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urljoin
 
 import httpx
 
@@ -21,7 +19,7 @@ from psycopg.types.json import Jsonb
 from catix.common import http_tracing
 from catix.db import pg
 from catix.docs import notes
-from catix.docs.sources import archives, hosts
+from catix.docs.sources import archives, network
 
 EXTENSIONS = {"zip", "7z"}
 
@@ -78,12 +76,12 @@ def members(docs: dict[str, dict]) -> dict[str, dict]:
         if item := data.get("document"):
             # Same document and citation, not a synthetic archive member. The
             # boundary still owns download/refresh and the revisions kept by content.
-            found[key] = {**doc, "revision": data["sha256"], "ext": item["ext"], "archived": True, "content_sha": data["sha256"]}
+            found[key] = {**doc, "revision": data["sha256"], "ext": item["ext"], "archived": True}
         for item in data.get("members", []):
             if item["status"] != "ready":
                 continue
             found[item["key"]] = {**doc, "revision": item["sha256"], "ext": item["ext"], "member": item["member"],
-                                  "archive_key": key, "title": f"{doc['title']} — {item['member']}", "content_sha": item["sha256"]}
+                                  "archive_key": key, "title": f"{doc['title']} — {item['member']}"}
     return found
 
 
@@ -112,33 +110,26 @@ def document_type(source: Path) -> str | None:
     return "pdf"
 
 
-def download(url: str, destination: Path) -> dict:
-    """A bounded download; redirects must stay on a trusted document provider."""
+def download(url: str, destination: Path, *, visited: list[str] | None = None, allowed: network.Policy | None = None) -> dict:
+    """Download within one configured provider and any narrower caller policy."""
     from catix.docs.sources import crawl, regulations
 
-    for _ in range(6):
-        if crawl.provider(url) is None:
-            raise archives.ArchiveError("unsafe", f"untrusted archive URL: {url}")
-        hosts.turn(url)
-        with http_tracing.request_span("document archive", "GET") as span:
-            with httpx.stream("GET", url, headers=regulations.HEADERS, timeout=60, follow_redirects=False) as response:
-                http_tracing.status(span, response)
-                if response.is_redirect:
-                    url = urljoin(url, response.headers.get("location", ""))
-                    continue
-                response.raise_for_status()
-                declared = response.headers.get("content-length", "")
-                if declared.isdigit() and int(declared) > archives.MAX_ARCHIVE_BYTES:
-                    raise archives.ArchiveError("limit", "archive download exceeds the byte limit")
-                size, started = 0, time.monotonic()
-                with destination.open("wb") as output:
-                    for chunk in response.iter_bytes(65536):
-                        size += len(chunk)
-                        if size > archives.MAX_ARCHIVE_BYTES or time.monotonic() - started > archives.TIMEOUT:
-                            raise archives.ArchiveError("limit", "archive download exceeds its byte or time limit")
-                        output.write(chunk)
-                return regulations.signature(response.headers)
-    raise archives.ArchiveError("unsafe", "too many archive redirects")
+    provider = crawl.document_policy(url)
+    try:
+        with network.client(headers=regulations.HEADERS, timeout=60) as client:
+            with http_tracing.request_span("document archive", "GET") as span:
+                with network.stream(client, "GET", url, lambda u: provider(u) and (allowed is None or allowed(u)),
+                                    timeout=archives.TIMEOUT, visited=visited) as response:
+                    http_tracing.status(span, response)
+                    response.raise_for_status()
+                    with destination.open("wb") as output:
+                        for chunk in network.chunks(response, archives.MAX_ARCHIVE_BYTES):
+                            output.write(chunk)
+                    return regulations.signature(response.headers)
+    except network.DestinationDenied as error:
+        raise archives.ArchiveError("unsafe", str(error)) from error
+    except network.BodyLimit as error:
+        raise archives.ArchiveError("limit", str(error)) from error
 
 
 def settled(item: dict, revision: str, ocr: bool) -> bool:
@@ -211,13 +202,13 @@ def prepare(docs: dict[str, dict], prefixes: tuple[str, ...] | None, work: Path,
 
 def refresh(key: str, doc: dict, client: httpx.Client) -> bool:
     """Only the container has a remote version; children never issue HEAD on the archive individually."""
-    from catix.docs.sources import regulations
+    from catix.docs.sources import crawl, regulations
 
     data = load(key)
     if not data.get("sha256") or data.get("refetch"):
         return False
-    hosts.turn(doc["url"])
-    response = client.head(doc["url"])
+    url = doc["url"]
+    response = network.read(client, "HEAD", url, crawl.document_policy(url))
     if response.status_code != 200:
         return False
     remote = regulations.signature(response.headers)

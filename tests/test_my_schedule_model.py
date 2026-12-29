@@ -7,7 +7,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 
-from catix.agent import core, roles
+from catix.agent import core
 from catix.innohassle import agenda, mcp_client
 from catix.settings import settings
 from tests.test_my_schedule import CLASS, LOCAL, CONTEXT, DAY
@@ -28,7 +28,7 @@ def test_real_model_reads_the_whole_agenda_once(monkeypatch):
     monkeypatch.setattr(agenda, "events_between", lambda *a: [{**LOCAL, "title": "Созвон с командой"}])
     monkeypatch.setattr(core.store, "visible_chats", lambda *a: [])
     monkeypatch.setattr(core, "tool_call_token", lambda: None)
-    monkeypatch.setattr(roles, "MAIN_TOOLS", frozenset({"search_api_tools", "call_api_tool"}))
+    monkeypatch.setattr(core, "TOOLS", [tool for tool in core.TOOLS if tool.name in {"search_api_tools", "call_api_tool"}])
     monkeypatch.setattr(settings, "agent_max_model_calls", 8)
     model = ChatOpenAI(base_url=str(settings.llm_route), api_key="not-needed", model=settings.llm_model,
                        max_tokens=1000, temperature=0, timeout=60, max_retries=0,

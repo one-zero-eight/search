@@ -370,7 +370,6 @@ dependencies = [
     { name = "fastmcp" },
     { name = "html-to-markdown" },
     { name = "httpx" },
-    { name = "httpx2" },
     { name = "icalendar" },
     { name = "jsonschema", extra = ["format-nongpl"] },
     { name = "langchain" },
@@ -407,10 +406,10 @@ browser = [
 dev = [
     { name = "deepeval" },
     { name = "deepteam" },
+    { name = "httpx2" },
     { name = "ipykernel" },
     { name = "prek" },
     { name = "pytest" },
-    { name = "sentry-sdk" },
 ]
 pdf = [
     { name = "opendataloader-pdf" },
@@ -424,9 +423,8 @@ requires-dist = [
     { name = "certifi", specifier = ">=2026.7.22" },
     { name = "fastapi", specifier = ">=0.161.1" },
     { name = "fastmcp", specifier = ">=4.1.6,<5" },
-    { name = "html-to-markdown", path = "vendor/html_to_markdown-3.21.0-cp311-abi3-manylinux_2_34_x86_64.whl" },
+    { name = "html-to-markdown", specifier = ">=3.21.0" },
     { name = "httpx", specifier = ">=0.28.1" },
-    { name = "httpx2", specifier = ">=2.5" },
     { name = "icalendar", specifier = ">=7.3.0" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.23" },
     { name = "langchain", specifier = ">=1.4.5" },
@@ -461,10 +459,10 @@ browser = [{ name = "playwright", specifier = ">=1.64.1" }]
 dev = [
     { name = "deepeval", specifier = ">=4.3.1" },
     { name = "deepteam", specifier = ">=1.0.10" },
+    { name = "httpx2", specifier = ">=2.5" },
     { name = "ipykernel", specifier = ">=7.4.0" },
     { name = "prek", specifier = ">=0.5.12" },
     { name = "pytest", specifier = ">=9.1.1" },
-    { name = "sentry-sdk", specifier = ">=2.72.0" },
 ]
 pdf = [
     { name = "opendataloader-pdf", specifier = ">=2.5.17" },
@@ -1219,9 +1217,14 @@ wheels = [
 [[package]]
 name = "html-to-markdown"
 version = "3.21.0"
-source = { path = "vendor/html_to_markdown-3.21.0-cp311-abi3-manylinux_2_34_x86_64.whl" }
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/e4/2c/2530af054477c9c0704bab2de72bdafcbf0bb23c170f1b5c2a3b4510b1d9/html_to_markdown-3.21.0.tar.gz", hash = "sha256:1cc6f1bf397cb7eb03f4023a2e1bc740abcf837d47e6961b2cf1cbadf058625d", size = 6074992, upload-time = "2026-11-05T17:29:44.397Z" }
 wheels = [
-    { filename = "html_to_markdown-3.21.0-cp311-abi3-manylinux_2_34_x86_64.whl", hash = "sha256:d6c642ae2fb52081c9f8c309d04e2f5a26edc7534de9cbb25c1b6a3131737c85" },
+    { url = "https://files.pythonhosted.org/packages/6a/4e/9e067a495f1a3aa1872eafba5c2caa448c0976c4f18814def41b6eea17db/html_to_markdown-3.21.0-cp311-abi3-macosx_26_0_arm64.whl", hash = "sha256:659460b073e462d4ef36e4a479838e956514b1a94fcb868888f65afa51b67358", size = 8014695, upload-time = "2026-11-05T17:29:34.961Z" },
+    { url = "https://files.pythonhosted.org/packages/a4/a7/ce5e3467ef00803d9e13ca4086670924aeade808c05e79468928da142c55/html_to_markdown-3.21.0-cp311-abi3-macosx_26_0_x86_64.whl", hash = "sha256:3fccb92dec3f03c1149d2a1ae12ac0ee84e75b12201e0ab669f7d1511dc400d2", size = 8494196, upload-time = "2026-11-05T17:29:36.965Z" },
+    { url = "https://files.pythonhosted.org/packages/fd/e9/3081b9582f2f864248c470059f7aa568bd8c115cfb89e0d26664d047acae/html_to_markdown-3.21.0-cp311-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:d486b2186cbd9f1530fa0b7b5d939f776716b467cbababf461a15177e3f61d1a", size = 8249993, upload-time = "2026-11-05T17:29:38.799Z" },
+    { url = "https://files.pythonhosted.org/packages/b8/4c/640203b1954f847c75dc325e265e21a6cc670be519da22b1f46cca48da07/html_to_markdown-3.21.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:25d9245b88b7ac9532998e158cae85074b0d5c1d6d9e8ba19b5a1029096ff749", size = 8761080, upload-time = "2026-11-05T17:29:40.369Z" },
+    { url = "https://files.pythonhosted.org/packages/b2/82/340d1c325a1875e822ae4d1fde101093756a842ce7f66644fd60efc04980/html_to_markdown-3.21.0-cp311-abi3-win_amd64.whl", hash = "sha256:5b302711ccf78d5e606cecd3afdb41f3e04183f09df011d33139f9dd3ce63f6e", size = 8812931, upload-time = "2026-11-05T17:29:42.166Z" },
 ]
 
 [[package]]
@@ -3689,19 +3692,6 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/1c/2e/b396f750c53f570055bf5a9fc1ace09bed2dff013c73b7afec5702a581ba/segno-1.6.6.tar.gz", hash = "sha256:e60933afc4b52137d323a4434c8340e0ce1e58cec71439e46680d4db188f11b3", size = 1628586, upload-time = "2025-03-12T22:12:53.324Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/d6/02/12c73fd423eb9577b97fc1924966b929eff7074ae6b2e15dd3d30cb9e4ae/segno-1.6.6-py3-none-any.whl", hash = "sha256:28c7d081ed0cf935e0411293a465efd4d500704072cdb039778a2ab8736190c7", size = 76503, upload-time = "2025-03-12T22:12:48.106Z" },
-]
-
-[[package]]
-name = "sentry-sdk"
-version = "2.72.0"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "certifi" },
-    { name = "urllib3" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/26/c1/d2bbb2b03bdc2ef14b35e02b647b8489156c50b6e0b8bacc5fa303902e23/sentry_sdk-2.72.0.tar.gz", hash = "sha256:0d2ffbc28ee2e63cbaf3d015e93b448cffcc3ef3be03a44704ad36ade72faa95", size = 1069699, upload-time = "2026-10-12T13:08:11.195Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/d0/0b/0dd9686842d9dc49c3ee84cced31c54bceb0fb52a826be7d3d4fe30d882a/sentry_sdk-2.72.0-py3-none-any.whl", hash = "sha256:3e13ace4ffd0b3cc78288236edfc4e4bd90eb12a396cc5845fa10a58ff289f50", size = 544754, upload-time = "2026-10-12T13:08:01.619Z" },
 ]
 
 [[package]]

@@ -78,13 +78,21 @@ def topics(chat_id: int) -> list[Topic]:
 def replace_dialogs(found: list[Dialog]) -> None:
     """The userbot's current chats; the ones it no longer sees disappear from the list (and from the topics)."""
     with pg.connection() as conn, conn.cursor() as cur:
+        ids = [d.chat_id for d in found]
+        cur.execute(
+            """UPDATE chats SET telegram_generation = nextval('telegram_ingest_generation')
+               WHERE chat_id IN (
+                   (SELECT chat_id FROM userbot_dialogs WHERE NOT chat_id = ANY(%s::bigint[]))
+                   UNION
+                   (SELECT unnest(%s::bigint[]) EXCEPT SELECT chat_id FROM userbot_dialogs)
+               )""", (ids, ids),
+        )
         cur.executemany(
             """INSERT INTO userbot_dialogs (chat_id, title, kind, username, forum, refreshed_at) VALUES (%s, %s, %s, %s, %s, now())
                ON CONFLICT (chat_id) DO UPDATE SET title = excluded.title, kind = excluded.kind, username = excluded.username,
                    forum = excluded.forum, refreshed_at = excluded.refreshed_at""",
             [(d.chat_id, d.title, d.kind, d.username, d.forum) for d in found],
         )
-        ids = [d.chat_id for d in found]
         cur.execute("DELETE FROM userbot_dialogs WHERE NOT chat_id = ANY(%s::bigint[])", (ids,))
         cur.execute("DELETE FROM userbot_topics WHERE NOT chat_id = ANY(%s::bigint[])", (ids,))
     _forget()
@@ -162,7 +170,8 @@ def save_configuration(chat_id: int, group_codes: list[str], default_mode: str, 
         conn.execute(
             """INSERT INTO chats (chat_id, title, username, group_codes) VALUES (%s, %s, %s, %s)
                ON CONFLICT (chat_id) DO UPDATE SET title = excluded.title, username = excluded.username,
-                   group_codes = excluded.group_codes""",
+                   group_codes = excluded.group_codes,
+                   telegram_generation = nextval('telegram_ingest_generation')""",
             (chat_id, found.title, found.username, code),
         )
         conn.execute(
@@ -214,6 +223,7 @@ def readers() -> dict[int, str]:
 def set_reader(chat_id: int, reader: str) -> None:
     assert reader in READERS
     with pg.connection() as conn:
+        invalidate_ingest(conn, chat_id)
         conn.execute("UPDATE userbot_listen SET reader = %s WHERE chat_id = %s", (reader, chat_id))
     _forget()
 
@@ -233,35 +243,6 @@ def search_policies() -> dict[int, tuple]:
     """Fresh, batched policies for live search, including account membership revocations."""
     mine = userbot_chat_ids()
     return {c: row for c, row in _rows().items() if c in mine and _has_mode(_policy(row), ("store", "search"))}
-
-
-def searchable_titles(allowed: "frozenset[int] | set[int] | None" = None) -> dict[int, str]:
-    """`searchable_chats` with their titles, only those a question of this asker may use (its study group)."""
-    ids = _cached_ids("searchable_ids", searchable_chats)
-    names = _cached_by_chat("dialog_titles", _dialog_titles)
-    return {c: names.get(c, str(c)) for c in ids if allowed is None or c in allowed}
-
-
-def _dialog_titles() -> dict[int, str]:
-    with pg.connection() as conn:
-        return {r["chat_id"]: r["title"] for r in conn.execute("SELECT chat_id, title FROM userbot_dialogs").fetchall()}
-
-
-def live_chat_titles(allowed: "frozenset[int] | set[int] | None" = None) -> dict[int, str]:
-    """The live-search chats (title by id) a question may use: those of its study group, cached for a few seconds because the
-    agent asks on every model call."""
-    live = _cached_ids("live_ids", live_chats)
-    ids = [c for c in live if allowed is None or c in allowed]
-    if not ids:
-        return {}
-
-    def load() -> dict[int, str]:
-        with pg.connection() as conn:
-            found = conn.execute("SELECT chat_id, title FROM chats WHERE chat_id = ANY(%s::bigint[])", (sorted(live),)).fetchall()
-        return {r["chat_id"]: r["title"] for r in found}
-
-    titles = _cached_by_chat("live_titles", load)
-    return {c: titles.get(c, str(c)) for c in ids}
 
 
 def userbot_reads() -> dict[int, list[int] | None]:
@@ -298,6 +279,7 @@ def set_listen(chat_id: int, on: bool) -> None:
         if on:
             conn.execute("INSERT INTO userbot_listen (chat_id) VALUES (%s) ON CONFLICT DO NOTHING", (chat_id,))
         else:
+            invalidate_ingest(conn, chat_id)
             conn.execute("DELETE FROM userbot_listen WHERE chat_id = %s", (chat_id,))
     _forget()
 
@@ -305,6 +287,7 @@ def set_listen(chat_id: int, on: bool) -> None:
 def toggle_topic(chat_id: int, topic_id: int) -> None:
     """Compatibility toggle: removing the last stored topic means NONE, never ALL."""
     with pg.connection() as conn:
+        invalidate_ingest(conn, chat_id)
         row = conn.execute("SELECT topic_ids, reader, topic_policy FROM userbot_listen WHERE chat_id = %s FOR UPDATE", (chat_id,)).fetchone()
         if row is None:
             return
@@ -324,14 +307,8 @@ def toggle_topic(chat_id: int, topic_id: int) -> None:
     _forget()
 
 
-def clear_topics(chat_id: int) -> None:
-    with pg.connection() as conn:
-        conn.execute("UPDATE userbot_listen SET topic_ids = NULL, topic_policy = NULL WHERE chat_id = %s", (chat_id,))
-    _forget()
-
-
 # What the bots and the userbot read for every message, kept in the shared cache (common/cache.py) for CACHE_TTL.
-_CACHED = ("rows", "known", "mine", "searchable_ids", "dialog_titles", "live_ids", "live_titles")
+_CACHED = ("rows", "mine")
 
 
 def _forget() -> None:
@@ -350,14 +327,6 @@ def _cached_by_chat(name: str, load: Callable[[], dict[int, Any]]) -> dict[int, 
 
 def listened_cached() -> dict[int, list[int] | None]:
     return {c: _storage_scope(row) for c, row in _cached_by_chat("rows", _rows).items()}
-
-
-def _known_chats_cached() -> set[int]:
-    def load() -> set[int]:
-        with pg.connection() as conn:
-            return set(pg.column(conn, "SELECT chat_id FROM chats"))
-
-    return _cached_ids("known", load)
 
 
 def bot_listens(chat_id: int) -> bool:
@@ -379,7 +348,10 @@ def register_bot_chat(chat_id: int, title: str, username: str | None, member: bo
                 (chat_id, title, username),
             )
         else:
-            conn.execute("UPDATE chats SET bot_member = false WHERE chat_id = %s", (chat_id,))
+            conn.execute(
+                """UPDATE chats SET bot_member = false, telegram_generation = nextval('telegram_ingest_generation')
+                   WHERE chat_id = %s AND bot_member""", (chat_id,),
+            )
     _forget()
 
 
@@ -406,6 +378,43 @@ def topic_allowed(chat_id: int, topic_id: int | None, general_topic_id: int) -> 
         return False
     policy = _policy(row)
     return policy["topics"].get(topic_id or general_topic_id, policy["default"]) == "store"
+
+
+def invalidate_ingest(conn, chat_id: int) -> None:
+    """Lock the chat before changing collection policy or deleting its messages."""
+    conn.execute(
+        "UPDATE chats SET telegram_generation = nextval('telegram_ingest_generation') WHERE chat_id = %s",
+        (chat_id,),
+    )
+
+
+def ingest_generation(chat_id: int) -> int | None:
+    """Snapshot the generation before buffering a live message or reading history."""
+    with pg.connection() as conn:
+        return pg.scalar(conn, "SELECT telegram_generation FROM chats WHERE chat_id = %s", (chat_id,))
+
+
+def ingest_policies(cur, chat_ids: list[int]) -> dict[int, tuple[int, str, dict]]:
+    """Read fresh collection policy under the chat locks held through the message write."""
+    cur.execute(
+        "SELECT chat_id FROM chats WHERE chat_id = ANY(%s::bigint[]) ORDER BY chat_id FOR UPDATE",
+        (chat_ids,),
+    )
+    cur.execute(
+        """SELECT c.chat_id, c.telegram_generation, c.bot_member, l.topic_ids, l.reader, l.topic_policy,
+                  d.chat_id IS NOT NULL AS userbot_member
+           FROM chats c JOIN userbot_listen l USING (chat_id)
+           LEFT JOIN userbot_dialogs d USING (chat_id)
+           WHERE c.chat_id = ANY(%s::bigint[]) AND NOT c.max_legacy_archived""",
+        (chat_ids,),
+    )
+    result = {}
+    for row in cur.fetchall():
+        reader = effective_reader(row["reader"], row["userbot_member"])
+        if (reader == "bot" and row["bot_member"]) or (reader == "userbot" and row["userbot_member"]):
+            result[row["chat_id"]] = (row["telegram_generation"], reader,
+                                      _policy((row["topic_ids"], row["reader"], row["topic_policy"])))
+    return result
 
 
 def search_topic_allowed(chat_id: int, topic_id: int | None, *, policies: dict | None = None) -> bool:

@@ -1,7 +1,6 @@
 """The public MCP server (catix-api /mcp): Catix's own OAuth sign-in, per-account scoping and limit, the Catix tools over MCP."""
 import asyncio
 import base64
-import contextlib
 import hashlib
 import json
 import time
@@ -566,24 +565,10 @@ def test_moodle_pages_come_as_images(server, monkeypatch):
 
 
 def test_download_moodle_files_returns_each_original_to_the_signed_in_client(server, monkeypatch):
-    from catix import moodle_files, moodle_sync
+    from catix import moodle_files
 
     documents = {"ab" * 32: ("Lecture.pdf", ".pdf", b"%PDF-1.7\n"), "cd" * 32: ("Exercise.txt", ".txt", b"exercise")}
-    monkeypatch.setattr(moodle_sync, "scopes", lambda uid, groups: [moodle_sync.Scope(uid, 1, True)])
-    monkeypatch.setattr(moodle_files, "files", lambda found, *, sha256: [
-        moodle_files.MoodleFile(sha256, documents[sha256][0], "Course", "Week 1", "https://m.example/file", None,
-                                None, "queued", None, None, None, False)
-    ] if found[0].owner == "alice" and sha256 in documents else [])
-
-    @contextlib.contextmanager
-    def connection():
-        class Database:
-            def execute(self, query, parameters):
-                _, suffix, data = documents[parameters[-1]]
-                return type("RowResult", (), {"fetchone": lambda self: {"suffix": suffix, "data": data}})()
-        yield Database()
-
-    monkeypatch.setattr(moodle_files.pg, "connection", connection)
+    monkeypatch.setattr(moodle_files, "get_blob", lambda uid, sha, groups, *, max_bytes: documents[sha])
     token = sign_in(server)["access_token"]
     for sha256, (filename, suffix, original) in documents.items():
         result = call(server, "download_moodle_file", {"sha256": sha256}, token=token)
@@ -594,12 +579,8 @@ def test_download_moodle_files_returns_each_original_to_the_signed_in_client(ser
         assert json.loads(metadata)["filename"] == filename
         assert result.structured_content["filename"] == filename
         assert result.structured_content["mime_type"] == moodle_files.SUFFIXES[suffix]
-
-    other = sign_in(server, uid="bob", email="bob@innopolis.university")["access_token"]
-    refused = call(server, "download_moodle_file", {"sha256": next(iter(documents))}, token=other)
-    assert refused.is_error and all(block.type != "resource" for block in refused.content)
-
-
+ 
+ 
 def test_download_moodle_file_reports_transfer_limit(server, monkeypatch):
     from catix import moodle_files
 

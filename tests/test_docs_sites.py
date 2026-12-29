@@ -146,7 +146,7 @@ def test_a_site_may_keep_its_sitemap_elsewhere(monkeypatch, docs_db):
     maps = {"/wp-sitemap.xml": "<sitemapindex><sitemap><loc>https://wp.example/wp-sitemap-posts-team-1.xml</loc></sitemap></sitemapindex>",
             "/wp-sitemap-posts-team-1.xml": "<urlset><url><loc>https://wp.example/team/ivanov/</loc></url></urlset>"}
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             path = httpx.URL(url).path
             if path in maps:
@@ -169,7 +169,7 @@ def test_a_page_a_bot_check_answers_for_is_asked_again_and_never_kept(monkeypatc
     monkeypatch.setitem(sites.SITES, "club", site)
     start = h.put("https://club.timepad.example/", "club", pinned=True)
 
-    class Wall:
+    class Wall(h.MockGet):
         asks = 0
 
         def get(self, url):
@@ -180,7 +180,7 @@ def test_a_page_a_bot_check_answers_for_is_asked_again_and_never_kept(monkeypatc
     assert sites.read_page(Wall(), start) is True
     assert Wall.asks == 3 and (start.state, start.slug) == ("ok", "home")  # (the wall let the third ask through, the page was read)
 
-    class NeverLets:
+    class NeverLets(h.MockGet):
         def get(self, url):
             return httpx.Response(200, headers={"content-type": "text/html"}, text=WALLED, request=httpx.Request("GET", url))
 
@@ -201,7 +201,7 @@ def test_a_page_read_with_half_its_words_gone_waits_for_the_next_read_to_read_it
     labels = {"/": "Главная", "/a/": "Первая", "/b/": "Вторая"}
     shown = {path: f"{label} {WORDS}" for path, label in labels.items()}
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             path = httpx.URL(url).path
             html = (f"<html><head><title>{labels[path]}</title></head><body><div><a href='/'>Главная</a> <a href='/a/'>Первая</a> "
@@ -239,7 +239,7 @@ def _unit(monkeypatch, **fields) -> sites.Site:
 def _linked_pages(links: dict[str, list[str]], status: dict[str, int]):
     labels = {"/": "Главная", "/a/": "Первая", "/b/": "Вторая"}
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             path = httpx.URL(url).path
             menu = " ".join(f"<a href='{link}'>{labels[link]}</a>" for link in links[path])
@@ -291,7 +291,7 @@ def test_a_document_no_page_links_any_more_is_kept_marked_as_no_longer_on_the_si
     monkeypatch.setattr(sites, "SITES", {"hotel": sites.Site("https://hotel.innopolis.university/", "ru", "the hotel", r"^nothing$", sitemap=False, max_pages=10)})
     files = {"/upload/a.pdf": "Правила проживания в гостинице", "/upload/b.pdf": "Положение об оплате проживания", "/upload/c.pdf": "Памятка гостю гостиницы"}
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             links = " ".join(f"<a href='{path}'>{name}</a>" for path, name in files.items())
             html = f"<html><head><title>Гостиница</title></head><body><h1>Гостиница</h1><p>{WORDS}</p><p>Документы</p><p>{links}</p></body></html>"
@@ -328,7 +328,10 @@ class Moving(h.Web):
 
     def get(self, url):
         target = self.moved.get(httpx.URL(url).host, {}).get(httpx.URL(url).path)
-        return super().get(target) if target else super().get(url)
+        if target:
+            self.asked.append((httpx.URL(url).host, httpx.URL(url).path))
+            return httpx.Response(302, headers={"location": target})
+        return super().get(url)
 
 
 class Validated(h.Web):
@@ -383,9 +386,8 @@ def test_a_new_site_is_read_alone_and_says_what_it_could_not_read(monkeypatch, d
         sites.new_site_record("https://new.example/")
 
 
-def test_a_new_address_the_site_sends_elsewhere_is_no_page_of_its_own_and_the_page_it_is_sent_to_is_read(monkeypatch, docs_db):
-    """innopolis.university/news/x sends to media.innopolis.university/news/x: it was kept as a page of the university, a copy
-    of media's. '/bachelor/' sends to '/bachelors/': the page under its own address."""
+def test_a_new_address_follows_only_redirects_within_its_own_provider(monkeypatch, docs_db):
+    """DOCS-CRAWLER-EGRESS: no connection to a different configured provider."""
     unit = sites.Site("https://unit.example/", "ru", "a unit", r"^nothing$", sitemap=False)
     media = sites.Site("https://media.example/", "ru", "the news", r"^nothing$", sitemap=False)
     monkeypatch.setattr(sites, "SITES", {"unit": unit, "media": media})
@@ -395,9 +397,10 @@ def test_a_new_address_the_site_sends_elsewhere_is_no_page_of_its_own_and_the_pa
     h.crawl(web, ("unit",))
     assert {a: (r.site, r.state, r.why) for a, r in h.rows("unit").items()} == {
         "https://unit.example": ("unit", "ok", None), "https://unit.example/bachelors": ("unit", "ok", None),
-        "https://unit.example/news/x": ("unit", "tried", "sent to https://media.example/news/x/"),
+        "https://unit.example/news/x": ("unit", "tried", "DestinationDenied: untrusted crawl URL: https://media.example/news/x/"),
         "https://unit.example/bachelor": ("unit", "tried", "sent to https://unit.example/bachelors/")}
-    assert {a: (r.state, r.priority) for a, r in h.rows("media").items()} == {"https://media.example/news/x": ("new", frontier.NEW)}  # (media's crawl reads it)
+    assert not h.rows("media")
+    assert ("media.example", "/news/x/") not in web.asked
 
 
 def test_a_page_answered_304_keeps_its_text_and_its_links_and_only_its_read_time_changes(monkeypatch, docs_db):
@@ -482,16 +485,16 @@ def test_a_page_of_a_past_year_says_so_and_the_search_gets_its_date_and_its_revi
 
 def test_a_site_that_is_an_app_is_read_through_the_browser_and_the_others_through_http(monkeypatch):
     seen = []
-    monkeypatch.setattr(sites, "render_page", lambda url: seen.append(url) or "<html><title>Clubs</title><h1>Clubs</h1></html>")
+    monkeypatch.setattr(sites, "render_page", lambda url, site: (url, seen.append(url) or "<html><title>Clubs</title><h1>Clubs</h1></html>"))
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             raise AssertionError("an app is not asked over http")
 
     app = sites.SITES["innohassle"]
     resp = sites.get_page(Client(), app, "https://innohassle.ru/clubs")
     assert resp.status_code == 200 and "Clubs" in resp.text and resp.headers["content-type"].startswith("text/html") and seen == ["https://innohassle.ru/clubs"]
-    monkeypatch.setattr(sites, "render_page", lambda url: None)
+    monkeypatch.setattr(sites, "render_page", lambda url, site: (url, ""))
     assert sites.get_page(Client(), app, "https://innohassle.ru/nothing").status_code == 404  # (the browser gave nothing: a page that is not there)
     assert not sites._taken(app, "https://innohassle.ru/admin/users") and sites._taken(app, "https://innohassle.ru/clubs/league")
 
@@ -503,15 +506,15 @@ def test_a_file_a_page_links_is_not_read_as_a_page_and_one_kept_as_a_page_leaves
     site = _unit(monkeypatch, render=True)
     links, asked = {"/": ["/a/", "/sitemap.xml", "/media/Promo.MP4", "/feed"], "/a/": []}, []
 
-    def render(url):
+    def render(url, site):
         path = httpx.URL(url).path
         asked.append(path)
         if path == "/feed":
             raise sites.NotAPage(url, "application/rss+xml")  # (no extension says so: the answer does)
         menu = " ".join(f"<a href='{link}'>{link}</a>" for link in links[path])
-        return f"<html><head><title>{path}</title></head><body><div>{menu}</div><h1>Страница {path}</h1><p>{WORDS}</p></body></html>"
+        return url, f"<html><head><title>{path}</title></head><body><div>{menu}</div><h1>Страница {path}</h1><p>{WORDS}</p></body></html>"
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             raise AssertionError("an app is not asked over http")
 
@@ -535,7 +538,7 @@ ASKS_FOR_SCRIPTS = (f"<html><head><title>Физмат</title></head><body><noscr
 
 
 def _answers(html: str):
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             return httpx.Response(200, text=html, headers={"content-type": "text/html; charset=utf-8", "last-modified": "Mon, 02 Nov 2026 10:00:00 GMT"},
                                   request=httpx.Request("GET", url))
@@ -545,7 +548,7 @@ def _answers(html: str):
 def test_a_page_that_asks_for_javascript_or_has_no_words_is_read_in_the_browser_on_any_site(monkeypatch):
     shown = f"<html><head><title>Физмат прорыв</title></head><body><h1>Физмат прорыв</h1><p>{WORDS}</p></body></html>"
     seen = []
-    monkeypatch.setattr(sites, "render_page", lambda url: seen.append(url) or shown)
+    monkeypatch.setattr(sites, "render_page", lambda url, site: (url, seen.append(url) or shown))
     hotel, url = sites.SITES["hotel"], "https://hotel.innopolis.university/app/"
     assert not hotel.render
     for html in (ASKS_FOR_SCRIPTS, "<html><body><div id='app'></div><script src='/app.js'></script></body></html>"):  # (its <noscript> says so; an empty shell)
@@ -573,10 +576,10 @@ def test_the_whole_catalog_of_services_is_taken_from_the_script_of_the_dashboard
     assert "### Academic" in text and "- [Moodle](https://moodle.innopolis.university/my/): Access official course materials and tests. / Материалы курсов." in text
     assert "- [Dormitory: Administration](https://telegram.me/hoteluni) (Общежитие: Администрация): Contact the hotel administration. / Связь с администрацией." in text
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             assert url == "https://innohassle.ru/assets/app.js"
-            return type("R", (), {"text": JS})()
+            return httpx.Response(200, text=JS)
 
     page = '<script type="module" crossorigin src="/assets/app.js"></script>'
     out = sites.dashboard_with_catalog(Client(), page, "https://innohassle.ru/dashboard", "## Dashboard\n\n## All University Services\n\nAll\n\n## Filter\n\n[Sport](u)\n")
@@ -589,7 +592,7 @@ def test_a_page_under_two_addresses_is_kept_once(monkeypatch, docs_db):
     home = '<html><title>Курсы</title><p>Курсы для взрослых и детей.</p><a href="/vue">Vue</a> <a href="/Vue">Vue</a></html>'
     vue = "<html><title>Vue</title><p>Курс по фреймворку Vue для тех, кто пишет интерфейсы.</p></html>"
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             html = home if url.rstrip("/").endswith("example") else vue
             return httpx.Response(200, headers={"content-type": "text/html"}, text=html, request=httpx.Request("GET", url))
@@ -610,7 +613,7 @@ def test_the_pages_of_a_list_lead_to_its_news_and_a_link_without_a_language_is_i
              "/ru/services": "<p>Услуги города.</p>"}
     asked = []
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             parts = httpx.URL(url)
             asked.append(path := parts.raw_path.decode())
@@ -635,17 +638,34 @@ def test_a_site_behind_a_login_shows_nothing_of_the_person_and_stops_when_the_se
     taken = lambda path: sites._taken(my, f"https://my.innopolis.university/{path}")  # noqa: E731
     assert taken("store") and taken("event/details/abc") and not taken("store/purchases") and not taken("event/my") and not taken("event/history") and not taken("personal")
     monkeypatch.setenv(my.profile, str(tmp_path))
-    monkeypatch.setattr(sites, "render_live", lambda url, profile: '<h1 class="x"><span>Авторизация</span></h1>')
+    browser = object.__new__(sites.LiveBrowser)
+    browser.profile, browser.site = str(tmp_path), my
+    monkeypatch.setattr(browser, "_load", lambda url: (url, '<h1 class="x"><span>Авторизация</span></h1>'))
+    monkeypatch.setattr(sites, "LIVE", {str(tmp_path): (my, browser)})
     with pytest.raises(RuntimeError, match="session"):
         sites.get_page(None, my, "https://my.innopolis.university/store")
+
+
+def test_authenticated_page_does_not_retain_text_or_links_from_a_denied_final_url(monkeypatch, docs_db, tmp_path):
+    """DOCS-LIVE-PATH-POLICY: an allowed requested URL is not the final URL."""
+    my = sites.SITES["my"]
+    monkeypatch.setenv(my.profile, str(tmp_path))
+    url, denied = my.base + "store", my.base + "event/my"
+    cached = h.page(url, "my", "store", f"{WORDS} prior text", validators={"live_path_verified": True})
+    frontier.set_links(cached.address, [frontier.Link(my.base + "event/old")])
+    body = f'<html><title>Private</title><p>{WORDS}</p><a href="{my.base}event/new">new</a></html>'
+    monkeypatch.setattr(sites, "render_live", lambda url, profile, site: (denied, body))
+    assert sites.read_page(None, cached)
+    assert cached.text is None and not sites.compile_site("my")
+    assert not docs_db.execute("SELECT dst FROM crawl_links WHERE src = %s", (cached.address,)).fetchall()
 
 
 def test_a_page_that_does_not_exist_is_a_404_even_when_the_site_answers_200(tmp_path, monkeypatch):
     help_ = sites.SITES["help"]
     monkeypatch.setenv(help_.profile, str(tmp_path))
-    monkeypatch.setattr(sites, "render_live", lambda url, profile: "<h1>Не найдено</h1><p>Эта страница не существует.</p>")
+    monkeypatch.setattr(sites, "render_live", lambda url, profile, site: (url, "<h1>Не найдено</h1><p>Эта страница не существует.</p>"))
     assert sites.get_page(None, help_, "https://help.university.innopolis.ru/ru/VPN/x").status_code == 404
-    monkeypatch.setattr(sites, "render_live", lambda url, profile: "<h1>VPN</h1>")
+    monkeypatch.setattr(sites, "render_live", lambda url, profile, site: (url, "<h1>VPN</h1>"))
     assert sites.get_page(None, help_, "https://help.university.innopolis.ru/ru/VPN").status_code == 200
 
 

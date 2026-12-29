@@ -12,7 +12,7 @@
 
 The data is private to the user, except that the students of the user's verified study groups read the shareable materials of
 their courses: files, course texts, announcements, assignment and quiz dates. Grades, statuses, attempts, completion and
-events are never shared. Every route but the search works on the rows of the token's account only.
+events are never shared. Only file downloads and search read shared rows.
 """
 
 import hashlib
@@ -48,7 +48,8 @@ NO_STORE = "private, no-store"
 def put_overview(user: VerifiedDep, body: MoodleOverviewIn) -> MoodleSyncResult:
     """Replace the user's Moodle courses and the per-course data. A list of `grades`, `assignments`, `quizzes`,
     `completion` or `groups` has only the courses Moodle returned, and `events` is null when it did not answer: what is
-    not sent stays. `courses_without_content` are the courses whose text was never sent (PUT their content next)."""
+    not sent stays. `courses_without_content` lists courses whose content must be sent next: either it was never sent,
+    or the account has not uploaded one of its listed files."""
     if body.moodle_username.strip().lower() != user.email.strip().lower():
         raise HTTPException(409, "This Moodle account is not the one of the InNoHassle account")
     study_groups = groups.website_groups(user.token.get_secret_value() if user.token else None)
@@ -61,7 +62,7 @@ def put_overview(user: VerifiedDep, body: MoodleOverviewIn) -> MoodleSyncResult:
 )
 def put_course_content(user: VerifiedDep, course_id: int, body: MoodleCourseContentIn) -> MoodleContentResult:
     """Replace the text of the sections and modules, the files (names, links and sha256) and the announcements of a course.
-    `files_missing` are the listed files whose bytes the server does not have: PUT them to `/files/{sha256}`."""
+    `files_missing` are the listed files this account has not uploaded: PUT them to `/files/{sha256}`."""
     missing = moodle_sync.replace_course_content(user.innohassle_id, course_id, body)
     if missing is None:
         raise HTTPException(404, "Send the overview with this course first")
@@ -99,14 +100,15 @@ def get_course_content(user: VerifiedDep, course_id: int, response: Response) ->
     responses={
         **UNAUTHORIZED,
         404: {"description": "No content the user sent lists this file"},
-        413: {"description": "More than 100 MiB"},
+        413: {"description": "More than 100 MiB or not enough space in the account's Moodle upload quota"},
         415: {"description": "Not application/octet-stream, or a file type that is not read"},
         422: {"description": "The bytes are not the file of this sha256"},
+        507: {"description": "The shared Moodle upload storage is full"},
     },
 )
 async def put_file(request: Request, user: VerifiedDep, sha256: str = Path(pattern=SHA256)) -> Response:
     """Upload the bytes of a course file the user's content lists (`files_missing` of the content's answer). The server
-    reads its text and makes it searchable for this user only."""
+    reads its text and makes it searchable for this user and, for shareable files, their verified study groups."""
     if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/octet-stream":
         raise HTTPException(415, "Send raw file bytes as application/octet-stream.")
     too_big = HTTPException(413, "A file must be at most 100 MiB.")
@@ -126,11 +128,15 @@ async def put_file(request: Request, user: VerifiedDep, sha256: str = Path(patte
         data.extend(chunk)
     if hashlib.sha256(data).hexdigest() != sha256:
         raise HTTPException(422, "The bytes do not match the sha256")
-    match await run_in_threadpool(moodle_files.put_blob, user.innohassle_id, sha256, bytes(data)):
+    match await run_in_threadpool(moodle_files.put_blob, user.innohassle_id, sha256, data):
         case "not_listed":
             raise HTTPException(404, "Send the course content listing this file first")
         case "type":
             raise HTTPException(415, "This file type is not read")
+        case "account_quota":
+            raise HTTPException(413, "Your Moodle upload quota is full. Remove files from your sync to free space.")
+        case "global_quota":
+            raise HTTPException(507, "The server's Moodle upload storage is full.")
     return Response(status_code=204)
 
 

@@ -27,7 +27,6 @@ RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|' /etc/apt/sources.li
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 COPY pyproject.toml uv.lock .python-version ./
-COPY vendor ./vendor
 
 # Dependencies first: these layers are rebuilt only when pyproject.toml or uv.lock change; the project after them.
 FROM build AS venv-core

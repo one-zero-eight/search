@@ -4,7 +4,9 @@ local dev database, like tests/test_calendar_feed.py."""
 import hashlib
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -141,6 +143,30 @@ def put_file(client, headers, sha, data):
     return client.put(f"/users/my-moodle/files/{sha}", headers=headers | {"Content-Type": "application/octet-stream"}, content=data)
 
 
+def test_overview_requests_resync_when_a_cached_course_loses_its_file_grant(client):
+    """Regression: after secf_502b472966e238f7532da9cc, legacy blobs need a new upload."""
+    data = b"Keep the existing blob but remove its account grant.\n"
+    sha = hashlib.sha256(data).hexdigest()
+    overview_url = "/users/my-moodle/overview"
+    content_url = "/users/my-moodle/courses/1/content"
+    file_url = f"/users/my-moodle/files/{sha}"
+
+    assert client.put(overview_url, headers=A, json=overview()).json()["courses_without_content"] == [1, 2]
+    assert client.put(content_url, headers=A, json=file_content(sha)).json()["files_missing"] == [sha]
+    assert put_file(client, A, sha, data).status_code == 204
+    assert client.put("/users/my-moodle/courses/2/content", headers=A, json=file_content(None)).is_success
+    assert client.put(overview_url, headers=A, json=overview()).json()["courses_without_content"] == []
+
+    with pg.connection() as conn:
+        conn.execute("DELETE FROM moodle_blob_grants WHERE innohassle_id = %s AND sha256 = %s", (U1, sha))
+    assert client.get(file_url, headers=A).status_code == 404
+    assert client.put(overview_url, headers=A, json=overview()).json()["courses_without_content"] == [1]
+    assert client.put(content_url, headers=A, json=file_content(sha)).json()["files_missing"] == [sha]
+    assert put_file(client, A, sha, data).status_code == 204
+    assert client.get(file_url, headers=A).content == data
+    assert client.put(overview_url, headers=A, json=overview()).json()["courses_without_content"] == []
+
+
 def read_all():
     """Read every queued file (the dev database may hold others), then embed them."""
     while moodle_files.chunk_texts():
@@ -149,6 +175,96 @@ def read_all():
         pass
     while moodle_files.embed_batch():
         pass
+
+
+def test_moodle_file_requires_possession_not_a_manifest_digest(client, keyword_only):
+    """Regression: secf_502b472966e238f7532da9cc."""
+    data = b"Possession regression: zirconium.\n"
+    sha = hashlib.sha256(data).hexdigest()
+    content_url = "/users/my-moodle/courses/1/content"
+    file_url = f"/users/my-moodle/files/{sha}"
+    assert client.put("/users/my-moodle/overview", headers=A, json=overview()).is_success
+    assert client.put(content_url, headers=A, json=file_content(sha)).json()["files_missing"] == [sha]
+    assert put_file(client, A, sha, data).status_code == 204
+    read_all()
+
+    assert client.put("/users/my-moodle/overview", headers=B, json=overview("b@innopolis.university")).is_success
+    assert client.put(content_url, headers=B, json=file_content(sha)).json()["files_missing"] == [sha]
+    info = client.get("/users/my-moodle/courses/1", headers=B).json()["sections"][0]["modules"][0]["files"][0]
+    assert info["text_status"] == "not_uploaded"
+    assert client.get(file_url, headers=B).status_code == 404
+    assert client.get("/users/my-moodle/search", headers=B, params={"q": "zirconium"}).json() == []
+    result = payload(moodle_tools.read_moodle_file.func(runtime=rt(U2), file=sha))
+    assert "error" in result and "text" not in result
+    assert put_file(client, B, sha, b"wrong bytes").status_code == 422
+    assert put_file(client, B, sha, data).status_code == 204
+    assert client.delete("/users/my-moodle", headers=A).status_code == 204
+    assert client.get(file_url, headers=B).content == data
+
+    assert client.put(content_url, headers=B, json=page_content()).is_success
+    assert client.put(content_url, headers=B, json=file_content(sha)).json()["files_missing"] == [sha]
+    assert client.get(file_url, headers=B).status_code == 404
+
+
+@pytest.mark.parametrize("quota", ("account_bytes", "account_files", "global_bytes", "global_files"))
+def test_upload_quota_is_atomic_and_releases_capacity(client, monkeypatch, quota):
+    """Regression: secf_ad3be9362c521b465c3ca003. Distinct uploads race for one slot."""
+    global_quota = quota.startswith("global")
+    byte_quota = quota.endswith("bytes")
+    data = [b"quota race #1\n", b"quota race #2\n"]
+    shas = [hashlib.sha256(body).hexdigest() for body in data]
+    headers = [A, B] if global_quota else [A, A]
+    if global_quota:
+        with pg.connection() as conn:
+            used = pg.scalar(conn, "SELECT coalesce(sum(size_bytes), 0) FROM moodle_blobs" if byte_quota else "SELECT count(*) FROM moodle_blobs")
+    else:
+        used = 0
+    monkeypatch.setattr(settings, f"moodle_upload_{quota}", int(used) + (len(data[0]) if byte_quota else 1))
+    for auth in (A, B) if global_quota else (A,):
+        username = "a@innopolis.university" if auth == A else "b@innopolis.university"
+        assert client.put("/users/my-moodle/overview", headers=auth, json=overview(username)).is_success
+    content_url = "/users/my-moodle/courses/1/content"
+    manifest = page_content(files=[{"filename": f"{i}.txt", "url": FILE_URL + f"?file={i}", "sha256": sha}
+                                   for i, sha in enumerate(shas)])
+    for auth in (A, B) if global_quota else (A,):
+        assert client.put(content_url, headers=auth, json=manifest).is_success
+
+    start = Barrier(2)
+
+    def upload(i):
+        start.wait(timeout=5)
+        return put_file(client, headers[i], shas[i], data[i]).status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(upload, range(2)))
+    assert sorted(results) == [204, 507 if global_quota else 413]
+    winner = results.index(204)
+    loser = 1 - winner
+    assert put_file(client, headers[winner], shas[winner], data[winner]).status_code == 204
+    assert client.get(f"/users/my-moodle/files/{shas[loser]}", headers=headers[loser]).status_code == 404
+    assert client.put(content_url, headers=headers[winner], json=page_content()).is_success
+    if not global_quota:
+        assert client.put(content_url, headers=A, json=file_content(shas[loser])).is_success
+    assert put_file(client, headers[loser], shas[loser], data[loser]).status_code == 204
+
+
+@pytest.mark.parametrize("cap", ("text", "chunks"))
+def test_large_extraction_keeps_download_but_skips_indexing(client, keyword_only, monkeypatch, cap):
+    """Regression: secf_d33283e413b07ad7ff13829c."""
+    if cap == "text":
+        data = b"capmarker" + b"x" * moodle_files.MAX_TEXT_CHARS
+    else:
+        monkeypatch.setattr(moodle_files, "MAX_FILE_CHUNKS", 2)
+        data = b"capmarker " + b"x" * (3 * moodle_files.chunks.MAX)
+    sha = hashlib.sha256(data).hexdigest()
+    assert client.put("/users/my-moodle/overview", headers=A, json=overview()).is_success
+    assert client.put("/users/my-moodle/courses/1/content", headers=A, json=file_content(sha)).is_success
+    assert put_file(client, A, sha, data).status_code == 204
+    read_all()
+    course = client.get("/users/my-moodle/courses/1", headers=A).json()
+    assert course["sections"][0]["modules"][0]["files"][0]["text_status"] == "skipped"
+    assert client.get("/users/my-moodle/search", headers=A, params={"q": "capmarker"}).json() == []
+    assert client.get(f"/users/my-moodle/files/{sha}", headers=A).content == data
 
 
 def test_file_upload_extract_and_search(client, keyword_only):

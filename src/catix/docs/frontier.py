@@ -305,10 +305,9 @@ def postpone(site: str, delta: timedelta) -> None:
         conn.execute("UPDATE crawl_urls SET next_at = now() + %s WHERE site = %s AND next_at <= now()", (delta, site))
 
 
-def documents(exts: tuple[str, ...] | None = None) -> list[DocRow]:
+def documents() -> list[DocRow]:
     """The document rows with what the pages that link them say of them: the longest text of a link, the longest context and the
-    sites of the live pages that link (a row nothing links is `unlinked_since`: it is listed only when something was read of it).
-    `exts`: only the files of these extensions."""
+    sites of the live pages that link (a row nothing links is `unlinked_since`: it is listed only when something was read of it)."""
     sql = f"""
         SELECT {_UNLIST}, coalesce(a.anchor, u.title, '') AS anchor, coalesce(c.context, '') AS context, coalesce(s.names, '{{}}') AS linking_sites
         FROM crawl_urls u
@@ -318,12 +317,24 @@ def documents(exts: tuple[str, ...] | None = None) -> list[DocRow]:
                            ORDER BY src.state IN ('ok', 'missing') DESC, length(l.context) DESC, l.src LIMIT 1) c ON true
         LEFT JOIN LATERAL (SELECT array_agg(DISTINCT src.site) AS names FROM crawl_links l JOIN crawl_urls src ON src.address = l.src
                            WHERE l.dst = u.address AND src.state IN ('ok', 'missing')) s ON true
-        WHERE u.kind = 'document' AND (%s OR u.ext = ANY(%s)) AND (u.unlinked_since IS NULL
+        WHERE u.kind = 'document' AND (u.unlinked_since IS NULL
               OR EXISTS (SELECT 1 FROM document_files f WHERE f.key = u.doc_key AND f.text IS NOT NULL)
               OR EXISTS (SELECT 1 FROM archives r WHERE r.key = u.doc_key))
         ORDER BY u.doc_key"""
     with pg.connection() as conn:
-        return [DocRow(**r) for r in conn.execute(sql, (exts is None, list(exts or ()))).fetchall()]
+        return [DocRow(**r) for r in conn.execute(sql).fetchall()]
+
+
+def disclosed_archives(page: str) -> list[dict]:
+    """Take both the caption and anchor from the verified disclosure page's edge."""
+    with pg.connection() as conn:
+        return conn.execute(
+            """SELECT u.url, u.ext, l.anchor, l.context
+               FROM crawl_urls src JOIN crawl_links l ON l.src = src.address JOIN crawl_urls u ON u.address = l.dst
+               WHERE src.site = 'university' AND src.kind = 'page' AND src.url = ANY(%s)
+                 AND src.state IN ('ok', 'missing') AND src.validators @> '{"disclosure_verified": true}'::jsonb
+                 AND u.kind = 'document' AND u.ext IN ('7z', 'zip')
+               ORDER BY u.doc_key""", ([page, page + "/"],)).fetchall()
 
 
 def documents_read(keys: list[str], note: bool = True) -> set[str]:

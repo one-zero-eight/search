@@ -17,7 +17,7 @@ SCHEME = "chunks-2"  # change it when the cutting rules change: every page is th
 MAX = 1200  # characters of a piece (about 300-400 tokens)
 MIN = 300  # a smaller piece is packed with the next one of the same section
 
-HEADING = re.compile(r"^(#{1,6})\s+(.*\S)\s*$")
+HEADING = re.compile(r"^(#{1,6})\s++(.*\S)\s*$")
 CLAUSE = re.compile(r"^\*\*(\d{1,3}(?:\.\d{1,2}){0,4})\.?\*\*")  # the same form as agent.CLAUSE
 PROGRAMME_CODE = re.compile(r"\d\d\.0\d\.\d\d")  # '09.04.01' is a field of study, not a clause
 CITE = re.compile(r"\[(\d{1,3})\]")
@@ -103,12 +103,13 @@ def split_long(text: str) -> list[str]:
         return [text]
     parts, cur = [], ""
     for s in SENTENCE.split(text):
-        while len(s) > MAX:
+        if len(s) > MAX:
             if cur:
                 parts.append(cur)
                 cur = ""
-            parts.append(s[:MAX])
-            s = s[MAX:]
+            end = (len(s) - 1) // MAX * MAX
+            parts.extend(s[start:start + MAX] for start in range(0, end, MAX))
+            s = s[end:]
         if cur and len(cur) + 1 + len(s) > MAX:
             parts.append(cur)
             cur = s
@@ -143,9 +144,9 @@ def split_table(rows: str) -> list[str]:
     return out
 
 
-def cut(body: str) -> list[Chunk]:
+def cut(body: str, *, heading_limit: int | None = None, index_citations: bool = True) -> list[Chunk]:
     """The pieces of one document's body."""
-    body, refs = citations(body)
+    body, refs = citations(body) if index_citations else (body, {})
     path: list[tuple[int, str]] = []  # (level, title) of the headings above
     units: list[tuple[str, str, str, bool]] = []  # (heading, clause, text, continues a clause started before)
     clause = ""  # the clause the text belongs to: its list items and paragraphs follow it without a number
@@ -154,7 +155,7 @@ def cut(body: str) -> list[Chunk]:
             m = HEADING.match(block)
             level, title = len(m.group(1)), m.group(2).strip()
             if level > 1:  # (the page title is already in every piece's search text)
-                path = [(lv, t) for lv, t in path if lv < level] + [(level, title)]
+                path = [(lv, t) for lv, t in path if lv < level] + [(level, title[:heading_limit])]
             clause = ""
             continue
         heading = " > ".join(t for _, t in path)
@@ -178,7 +179,8 @@ def cut(body: str) -> list[Chunk]:
                 last.clauses.append(num)
             continue
         chunks.append(Chunk(len(chunks), heading, [num] if num else [], f"({num}) {piece}" if continues else piece))
-    for c in chunks:
-        used = sorted({int(n) for n in CITE.findall(c.text)})
-        c.cites = [{"n": n, "title": t, "href": h} for n in used for t, h in refs.get(n, [])]
+    if refs:
+        for c in chunks:
+            used = sorted({int(n) for n in CITE.findall(c.text)})
+            c.cites = [{"n": n, "title": t, "href": h} for n in used for t, h in refs.get(n, [])]
     return chunks

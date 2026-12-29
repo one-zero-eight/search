@@ -1,0 +1,5 @@
+services:
+  tempo:
+    ports:
+      - "127.0.0.1:4318:4318" # local, host-run developers and tests
+      - "127.0.0.1:3200:3200" # local trace analysis, never production

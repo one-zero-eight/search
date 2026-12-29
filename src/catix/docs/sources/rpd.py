@@ -14,7 +14,6 @@ only the latest cohort of a programme is taken (the applicants ask about it), an
 """
 
 import hashlib
-import os
 import re
 import subprocess
 import tempfile
@@ -30,10 +29,11 @@ from psycopg.types.json import Jsonb
 
 from catix.db import pg
 from catix.settings import settings
-from catix.docs.sources import hosts, regulations
+from catix.docs.sources import network, regulations
 from catix.docs.store import PRODUCER, Document
 
 FOLDER = "course-programmes"
+DISCLOSURE = "https://innopolis.university/sveden/education"
 CELL = re.compile(r"(?P<programme>.*?) — (?P<year>\d{4}) — (?P<kind>Рабочие программы дисциплин.*)$")
 HEADING = re.compile(r"^(?:(?:РАБОЧАЯ\s+)?ПРОГРАММА|ФОНД ОЦЕНОЧНЫХ СРЕДСТВ)\b.*$", re.M)
 CODE = re.compile(r"^([А-ЯA-Z]{1,4}\d?(?:\.[А-ЯA-Zа-я\d]+)+)[\s_]+(.*)$")
@@ -51,6 +51,14 @@ def latin(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", out).strip("-")
 
 
+def disclosure_page(url: str) -> bool:
+    return url in (DISCLOSURE, DISCLOSURE + "/")
+
+
+def programme_origin(url: str) -> bool:
+    return network.authority(url) == ("https", "innopolis.university")
+
+
 def archives(all_years: bool | None = None, dead: set[str] = frozenset()) -> list[dict]:
     """The РПД archives the sites link, with the programme and the cohort of their cell in the table of sveden/education
     (sites.contexts_of: '<programme> — <cohort> — Рабочие программы дисциплин'); only the latest cohort of each programme
@@ -59,15 +67,17 @@ def archives(all_years: bool | None = None, dead: set[str] = frozenset()) -> lis
     under (the keys of its programmes are made of it): the disclosure section's old listing wrote its spaces, the sites
     write them as %20."""
     from catix.docs import frontier
-    from catix.docs.sources import sites
+    from catix.docs.sources import crawl, sites
 
-    known = {sites.canonical(url): url for url in [*remote(), *(c["archive"] for c in load().values())]}
-    found, seen = [], set()
-    for row in frontier.documents(("7z", "zip")):
-        if row.url not in seen and (m := CELL.match(row.context)):
-            seen.add(row.url)
-            found.append({"url": known.get(row.url, row.url), "title": re.sub(r"\s+", " ", row.anchor).strip(), "programme": m["programme"],
-                          "year": int(m["year"]), "ext": row.ext})
+    if crawl.provider(DISCLOSURE, page=True) != "university":
+        return []
+    known = {sites.canonical(url): url for url in [*remote(), *(c["archive"] for c in load().values())] if programme_origin(url)}
+    found = []
+    for row in frontier.disclosed_archives(DISCLOSURE):
+        url = row["url"]
+        if programme_origin(url) and crawl.provider(url) == "university" and (m := CELL.match(row["context"])):
+            found.append({"url": known.get(url, url), "title": re.sub(r"\s+", " ", row["anchor"]).strip(), "programme": m["programme"],
+                          "year": int(m["year"]), "ext": row["ext"]})
     if settings.docs_rpd_all_years if all_years is None else all_years:
         return found
     alive, total, latest = Counter(), Counter(), Counter()
@@ -139,18 +149,6 @@ def to_markdown(text: str) -> str:
     return "\n\n".join(p for p in out if p.strip())
 
 
-def file_name(path: str) -> str:
-    """A name from an archive as text: zip archives made on Windows keep names in cp866, which Python reads as undecodable
-    bytes (surrogates) that cannot be written to JSON or hashed."""
-    raw = os.fsencode(path)
-    for encoding in ("utf-8", "cp866", "cp1251"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("utf-8", "replace")
-
-
 def key_of(archive_url: str, member: str, code: str, name: str) -> str:
     return "rpd-" + hashlib.sha1(f"{archive_url}/{member}".encode()).hexdigest()[:8] + "-" + (latin(f"{code} {name}")[:40].strip("-") or "course")
 
@@ -188,14 +186,6 @@ def put(key: str, entry: dict, text: str | None = None) -> None:
         _put(conn, key, entry, text)
 
 
-def save(index: dict) -> None:
-    """The index as given: its entries written (their texts stay), the courses that are not in it deleted, in one transaction."""
-    with pg.connection() as conn, conn.transaction():
-        conn.execute("DELETE FROM course_programmes WHERE key <> ALL(%s)", (list(index),))
-        for key, entry in index.items():
-            _put(conn, key, entry, None)
-
-
 def text_of(key: str) -> str | None:
     with pg.connection() as conn:
         row = conn.execute("SELECT text FROM course_programmes WHERE key = %s", (key,)).fetchone()
@@ -230,8 +220,8 @@ def pending(all_years: bool | None = None) -> list[dict]:
 
     index = load()
     tried = remote()
-    read = {c["archive"] for c in index.values()}
-    return [a for a in archives(all_years, dead_links(index)) if a["url"] not in read
+    read = {c["archive"] for c in index.values() if tried.get(c["archive"], {}).get("origin_verified")}
+    return [a for a in archives(all_years, dead_links(index) & read) if a["url"] not in read
             and not ((old := tried.get(a["url"], {})).get("failed") and sites.recent(old.get("tried_at")))]
 
 
@@ -250,11 +240,14 @@ def fetch(all_years: bool | None = None, limit: int | None = None) -> int:
         with tempfile.TemporaryDirectory(prefix="catix-docs-") as tmp:
             path = Path(tmp) / f"{akey}.{a['ext']}"
             try:
-                signature = archive_documents.download(a["url"], path)
+                signature = archive_documents.download(a["url"], path, allowed=programme_origin)
             except (httpx.HTTPError, containers.ArchiveError) as e:
                 print(f"  FAILED {a['url']}: {e}")
                 if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404:  # a dead link on the site itself: not asked again
-                    put(f"archive-{akey}", {"archive": a["url"], "archive_title": a["title"], "skipped": "404 on the site"})
+                    with pg.connection() as conn, conn.transaction():
+                        conn.execute("DELETE FROM course_programmes WHERE archive = %s", (a["url"],))
+                        _put(conn, f"archive-{akey}", {"archive": a["url"], "archive_title": a["title"], "skipped": "404 on the site"}, None)
+                    put_remote(a["url"], {"origin_verified": True})
                     time.sleep(regulations.PAUSE)
                     continue
                 failures += 1
@@ -264,7 +257,6 @@ def fetch(all_years: bool | None = None, limit: int | None = None) -> int:
                 time.sleep(regulations.PAUSE + 5 * failures)
                 continue
             failures = 0
-            put_remote(a["url"], signature)
             time.sleep(regulations.PAUSE)
             unpacked = Path(tmp) / akey
             try:
@@ -273,6 +265,10 @@ def fetch(all_years: bool | None = None, limit: int | None = None) -> int:
                 print(f"  cannot unpack {a['url']}: {e.status}")
                 put_remote(a["url"], {"failed": str(e), "tried_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
                 continue
+            # Legacy rows may have been collected through an unconstrained redirect.
+            # Remove them (including obsolete members) before recording the new fetch.
+            with pg.connection() as conn:
+                conn.execute("DELETE FROM course_programmes WHERE archive = %s", (a["url"],))
             level, label = programme_label(a["programme"])
             found = 0
             for item in members:
@@ -294,6 +290,7 @@ def fetch(all_years: bool | None = None, limit: int | None = None) -> int:
                 put(key, {**entry, "sha256": hashlib.sha256(member.read_bytes()).hexdigest(), "method": method, "chars": len(text)}, text)
                 found += 1
         total += found
+        put_remote(a["url"], {**signature, "origin_verified": True})
         print(f"{n}/{len(todo)} {label[:70]}, {a['year']}, {a['title'][:30]}: {found} programmes", flush=True)
     return total
 
@@ -302,19 +299,22 @@ def refresh() -> int:
     """HEAD every archive read before (one request every PAUSE seconds); a changed one loses its programmes from the index, so that
     the next `fetch` reads it again (their documents stay until then); an archive that could not be unpacked counts as changed
     and is asked again. The number of changed archives."""
+    from catix.docs.sources import crawl
+
     index, tried = load(), remote()
     failed = [url for url, r in tried.items() if r.get("failed")]
     for url in failed:
         drop_remote(url)
         del tried[url]
         print(f"could not be read, asked again: {url}")
-    urls = sorted({c["archive"] for c in index.values() if "sha256" in c})
+    taken = {a["url"] for a in archives(all_years=True)}
+    urls = sorted({c["archive"] for c in index.values() if "sha256" in c
+                   and c["archive"] in taken and tried.get(c["archive"], {}).get("origin_verified")})
     found, failures = len(failed), 0
-    with httpx.Client(headers=regulations.HEADERS, timeout=60, follow_redirects=True) as client:
+    with network.client(headers=regulations.HEADERS, timeout=60) as client:
         for url in urls:
             try:
-                hosts.turn(url)
-                resp = client.head(url)
+                resp = network.read(client, "HEAD", url, lambda u: programme_origin(u) and crawl.provider(u) == "university")
             except httpx.HTTPError as e:
                 failures += 1
                 print(f"{url}: {e}")
@@ -328,13 +328,14 @@ def refresh() -> int:
             if resp.status_code != 200:
                 continue
             now = regulations.signature(resp.headers)
-            if regulations.changed(tried.get(url), now):
+            previous = {k: v for k, v in tried[url].items() if k != "origin_verified"}
+            if regulations.changed(previous, now):
                 with pg.connection() as conn:
                     conn.execute("DELETE FROM course_programmes WHERE archive = %s", (url,))
                 found += 1
                 print(f"changed on the site: {url}")
-            if not tried.get(url):
-                put_remote(url, now)  # (a changed one gets its new signature when fetch downloads it)
+            if not previous:
+                put_remote(url, {**now, "origin_verified": True})
     print(f"{found} archives changed on the site")
     return found
 
@@ -343,7 +344,8 @@ def compile_all(all_years: bool | None = None) -> list[Document]:
     """Every read programme of the archives taken now -> a Document 'course-programmes/<key>', by code only (no model). A cohort
     that is no longer taken (a newer one came, or the one before replaced dead links) has no documents."""
     index, out = load(), []
-    taken = {a["url"] for a in archives(all_years, dead_links(index))}
+    verified = {url for url, note in remote().items() if note.get("origin_verified")}
+    taken = {a["url"] for a in archives(all_years, dead_links(index) & verified)} & verified
     for key, c in sorted(index.items()):
         if "sha256" not in c or c["archive"] not in taken:
             continue

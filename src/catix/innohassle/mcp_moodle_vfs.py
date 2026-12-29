@@ -49,7 +49,8 @@ _NODES = moodle_sync.SCOPE_CTE + """, nodes AS (
     JOIN moodle_modules m USING (innohassle_id, course_id, module_id)
     JOIN moodle_sections sec ON sec.innohassle_id = s.innohassle_id AND sec.course_id = s.course_id AND sec.section_id = m.section_id
     JOIN moodle_courses mc ON mc.innohassle_id = s.innohassle_id AND mc.course_id = s.course_id
-    LEFT JOIN moodle_blobs b ON b.sha256 = f.sha256
+    LEFT JOIN moodle_blob_grants g ON (g.innohassle_id, g.sha256) = (f.innohassle_id, f.sha256)
+    LEFT JOIN moodle_blobs b ON b.sha256 = g.sha256
     WHERE s.own OR (sec.shareable AND m.shareable)
 ) """
 _ORDER = "sort_course, course_id, sec_pos, mod_pos, position, id"
@@ -173,7 +174,8 @@ def _matching_chunks(selected: Scope, query: str, mode: str, cursor: int, limit:
     sql = _NODES + f"""
         SELECT n.*, c.page, c.heading, c.text
         FROM nodes n JOIN moodle_blob_chunks c ON
-          (n.kind = 'file' AND n.sha256 = c.sha256 OR n.kind IN ('section', 'module') AND n.text_sha256 = c.text_sha256)
+          (n.kind = 'file' AND n.blob_status IS NOT NULL AND n.sha256 = c.sha256
+           OR n.kind IN ('section', 'module') AND n.text_sha256 = c.text_sha256)
         WHERE ({where}) AND {predicate}
         ORDER BY n.sort_course, n.course_id, n.sec_pos, n.mod_pos, n.position, n.id, c.id LIMIT %(limit)s OFFSET %(offset)s
     """
@@ -205,7 +207,7 @@ def search(selected: Scope, query: str, mode: str, cursor: int, limit: int) -> d
     where = _subtree(selected, "n.")
     with pg.connection() as conn:
         hashes = conn.execute(_NODES + f"SELECT DISTINCT n.sha256, n.text_sha256 FROM nodes n WHERE ({where}) "
-                              "AND (n.sha256 IS NOT NULL OR n.text_sha256 IS NOT NULL)", params).fetchall()
+                              "AND (n.blob_status IS NOT NULL OR n.text_sha256 IS NOT NULL)", params).fetchall()
     queries = [query.strip()] if _words(query) else []
     if not queries:
         return {"mode": mode, "matches": [], "next_cursor": None}
@@ -218,7 +220,8 @@ def search(selected: Scope, query: str, mode: str, cursor: int, limit: int) -> d
         rows = conn.execute(_NODES + f"""
             SELECT DISTINCT ON (c.id) n.*, c.id AS chunk_id, c.page, c.heading, c.text
             FROM nodes n JOIN moodle_blob_chunks c ON
-              (n.kind = 'file' AND n.sha256 = c.sha256 OR n.kind IN ('section', 'module') AND n.text_sha256 = c.text_sha256)
+              (n.kind = 'file' AND n.blob_status IS NOT NULL AND n.sha256 = c.sha256
+               OR n.kind IN ('section', 'module') AND n.text_sha256 = c.text_sha256)
             WHERE ({where}) AND c.id = ANY(%(ids)s::bigint[])
             ORDER BY c.id, n.own DESC, n.id
         """, params | {"ids": ids}).fetchall()

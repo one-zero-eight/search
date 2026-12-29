@@ -131,19 +131,25 @@ def test_a_login_page_given_for_a_document_is_not_the_document_and_the_document_
 
     from catix.docs import notes
     from catix.docs.sources import opendataloader, regulations
+    from tests.crawl_helpers import stub_network
 
     url = "https://help.university.innopolis.ru/documents/reglament.pdf"
     monkeypatch.setattr(regulations, "all_docs", lambda: {"site-help-1-reglament": {"title": "Регламент", "url": url, "section": "site/help", "ext": "pdf"}})
-    login = httpx.Response(200, html="<!DOCTYPE html><html><body>Sign in</body></html>", request=httpx.Request("GET", "https://sso.university.innopolis.ru/adfs/ls"))
-    monkeypatch.setattr(regulations.httpx, "get", lambda *a, **k: login)
-    monkeypatch.setattr(regulations, "PAUSE", 0)
+    asked = []
+
+    def answer(req):
+        asked.append(str(req.url))
+        return httpx.Response(302, headers={"location": "https://sso.university.innopolis.ru/adfs/ls"})
+
+    stub_network(monkeypatch, answer)
+    monkeypatch.setattr(regulations.time, "sleep", lambda _: None)
     monkeypatch.setattr(opendataloader, "converted", lambda pdfs: contextlib.nullcontext({}))
     assert regulations.fetch() == 0
     assert [r["key"] for r in docs_db.execute("SELECT key FROM document_files").fetchall()] == ["site-help-1-reglament"]  # no file; a note that it waits, not that it is skipped
     note = notes.note("site-help-1-reglament")
-    assert "skipped" not in note and note["failed"] == "sent to the login of sso.university.innopolis.ru" and not notes.has_text("site-help-1-reglament")
-    monkeypatch.setattr(regulations.httpx, "get", lambda *a, **k: pytest.fail("asked again before RETRY"))
+    assert "skipped" not in note and "sso.university.innopolis.ru" in note["failed"] and not notes.has_text("site-help-1-reglament")
     assert regulations.fetch() == 0
+    assert asked == [url]
 
 
 def test_every_download_ends_in_a_note_and_a_dead_host_stops_only_its_own_documents(monkeypatch, docs_db):
@@ -156,27 +162,31 @@ def test_every_download_ends_in_a_note_and_a_dead_host_stops_only_its_own_docume
 
     from catix.docs import notes
     from catix.docs.sources import opendataloader, regulations, sites
+    from tests.crawl_helpers import stub_network
 
+    monkeypatch.setitem(sites.SITES, "dead", sites.Site("https://dead.example/", "en", "", ""))
+    monkeypatch.setitem(sites.SITES, "test-media", sites.Site("https://new.example/", "en", "", "", aliases=("old.example",)))
     docs = {f"site-dead-{n}": {"title": f"Dead {n}", "url": f"https://dead.example/{n}.pdf", "section": "site/dead", "ext": "pdf"}
             for n in range(regulations.MAX_FAILURES + 1)}
     docs["site-media-1-free"] = {"title": "Free", "url": "https://old.example/files/FREE.pdf", "section": "site/media", "ext": "pdf"}
     monkeypatch.setattr(regulations, "all_docs", lambda: docs)
     asked = []
 
-    def get(url, **kwargs):
-        asked.append(url)
-        if url.startswith("https://dead.example/"):
-            raise httpx.ConnectError("[Errno -5] No address associated with hostname", request=httpx.Request("GET", url))
-        return httpx.Response(200, html="<!DOCTYPE html><html><title>Университет</title><a href='/news/'>Новости</a></html>",
-                              request=httpx.Request("GET", "https://new.example/"))  # (the start page of the other host, no login)
+    def get(req):
+        asked.append(str(req.url))
+        if req.url.host == "dead.example":
+            raise httpx.ConnectError("[Errno -5] No address associated with hostname", request=req)
+        if req.url.host == "old.example":
+            return httpx.Response(302, headers={"location": "https://new.example/"})
+        return httpx.Response(200, html="<!DOCTYPE html><html><title>Университет</title><a href='/news/'>Новости</a></html>")
 
-    monkeypatch.setattr(regulations.httpx, "get", get)
+    stub_network(monkeypatch, get)
     monkeypatch.setattr(regulations, "PAUSE", 0)
     monkeypatch.setattr(regulations.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(opendataloader, "converted", lambda pdfs: contextlib.nullcontext({}))
     assert regulations.fetch() == 0
     dead = [f"https://dead.example/{n}.pdf" for n in range(regulations.MAX_FAILURES)]
-    assert asked == [*dead, "https://old.example/files/FREE.pdf"]  # (the dead host let be after MAX_FAILURES; the other host read)
+    assert asked == [*dead, "https://old.example/files/FREE.pdf", "https://new.example/"]
     written = {key: notes.note(key) for key in docs if notes.note(key)}
     assert all(written[f"site-dead-{n}"]["failed"].startswith("ConnectError") for n in range(regulations.MAX_FAILURES))
     assert f"site-dead-{regulations.MAX_FAILURES}" not in written  # (not asked: the next run asks it)
@@ -215,13 +225,13 @@ def test_a_scan_is_queued_by_a_run_without_ocr_and_read_by_a_run_with_it_which_d
 
     from catix.docs import notes
     from catix.docs.sources import opendataloader, regulations
+    from tests.crawl_helpers import stub_network
 
     url, key = "https://hotel.innopolis.university/upload/rules.pdf", "site-hotel-1-rules"
     monkeypatch.setattr(regulations, "all_docs", lambda: {key: {"title": "Правила", "url": url, "section": "site/hotel", "ext": "pdf"}})
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     asked, layers, read = [], [], []
-    monkeypatch.setattr(regulations.httpx, "get", lambda u, **k: asked.append(u) or httpx.Response(200, content=b"%PDF-1.4 a scan", headers={"etag": "v1"},
-                                                                                                  request=httpx.Request("GET", u)))
+    stub_network(monkeypatch, lambda req: asked.append(str(req.url)) or httpx.Response(200, content=b"%PDF-1.4 a scan", headers={"etag": "v1"}))
     monkeypatch.setattr(regulations, "PAUSE", 0)
     monkeypatch.setattr(regulations, "pages_of", lambda pdf: 3)
     monkeypatch.setattr(opendataloader, "converted", lambda pdfs: contextlib.nullcontext({}))
@@ -249,6 +259,7 @@ def test_a_recheck_asks_a_read_document_with_what_the_site_said_and_reads_it_aga
 
     from catix.docs import frontier, notes
     from catix.docs.sources import opendataloader, regulations
+    from tests.crawl_helpers import stub_network
     from tests.helpers import link_document
 
     url, key = "https://hotel.innopolis.university/upload/rules.pdf", "site-hotel-1-rules"
@@ -258,12 +269,12 @@ def test_a_recheck_asks_a_read_document_with_what_the_site_said_and_reads_it_aga
     answer = {"status": 200, "body": b"%PDF-1.4 one", "etag": "v1"}
     sent = []
 
-    def get(u, **kwargs):
-        sent.append(kwargs.get("headers", {}))
-        return httpx.Response(answer["status"], content=b"" if answer["status"] == 304 else answer["body"], headers={"etag": answer["etag"]}, request=httpx.Request("GET", u))
+    def get(req):
+        sent.append(req.headers)
+        return httpx.Response(answer["status"], content=b"" if answer["status"] == 304 else answer["body"], headers={"etag": answer["etag"]})
 
     layers = []
-    monkeypatch.setattr(regulations.httpx, "get", get)
+    stub_network(monkeypatch, get)
     monkeypatch.setattr(regulations, "PAUSE", 0)
     monkeypatch.setattr(regulations, "pages_of", lambda pdf: 1)
     monkeypatch.setattr(regulations, "pdf_created", lambda pdf: None)

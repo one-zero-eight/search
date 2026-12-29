@@ -55,7 +55,7 @@ def test_reading_a_page_adds_the_pages_of_the_trusted_providers_it_links(provide
         "https://b.example/article": f"<html><title>B</title><p>{'Read university documents and student regulations. ' * 20}</p></html>",
     }
 
-    class Client:
+    class Client(h.MockGet):
         def get(self, url):
             return httpx.Response(200, headers={"content-type": "text/html"}, text=routes[str(url)], request=httpx.Request("GET", url))
 
@@ -160,11 +160,11 @@ def test_regulations_read_new_downloads_a_document_found_in_the_previous_one(pro
 
     requested = []
 
-    def get(url, **kwargs):
-        requested.append(url)
-        return httpx.Response(200, content=b"not really a pdf", request=httpx.Request("GET", url))
+    def get(request):
+        requested.append(str(request.url))
+        return httpx.Response(200, content=b"not really a pdf")
 
-    monkeypatch.setattr(regulations.httpx, "get", get)
+    h.stub_network(monkeypatch, get)
     assert regulations.read_new(limit=5) == ["site-a-linked-one"]
     assert [r.url for r in h.rows("b", "document").values()] == ["https://b.example/docs/two.pdf"]  # (found in its text)
     assert len(regulations.read_new(limit=5)) == 1

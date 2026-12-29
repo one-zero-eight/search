@@ -14,6 +14,11 @@ from catix.tguserbot import userbot
 ENTITY = Chat(id=42, title="Forum", photo=None, participants_count=2, date=datetime.now(timezone.utc), version=1)
 
 
+@pytest.fixture(autouse=True)
+def admission_generation(monkeypatch):
+    monkeypatch.setattr(config, "ingest_generation", lambda _: 1)
+
+
 def message(n, topic):
     return Message(id=n, peer_id=PeerChat(42), date=datetime.now(timezone.utc), message="history",
                    reply_to=MessageReplyHeader(reply_to_msg_id=topic, forum_topic=True))

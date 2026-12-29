@@ -4,8 +4,9 @@ import os
 import random
 import re
 import uuid
-from typing import Any
 from dataclasses import dataclass
+from typing import Any
+from urllib.parse import urlsplit
 
 os.environ["OTEL_SERVICE_NAME"] = "catix-tests"  # Separate test traces from real questions before importing catix.settings.
 
@@ -20,10 +21,10 @@ from langchain_core.messages import ToolMessage  # noqa: E402
 from openai import LengthFinishReasonError  # noqa: E402
 from langchain_openai import ChatOpenAI  # noqa: E402
 
-from catix.common.citations import render_cited_answer  # noqa: E402
 from catix.agent import tracing  # noqa: E402
 from catix.agent.core import final_answer  # noqa: E402
 from catix.agent.tools import AgentContext  # noqa: E402
+from catix.common.citations import AnswerSource, CitedAnswer  # noqa: E402
 from catix.settings import settings  # noqa: E402
 
 
@@ -86,6 +87,64 @@ class Answer:
     tool_results: list[str]  # what the tools returned: the context the answer must be based on
     tool_names: list[str]  # the tools the agent called
     steps: list[list[str]]  # the same by the agent's steps: [["search"], ["read_wiki"]] is a read after a search
+
+
+def _link(title: str, url: str | None) -> str:
+    title = f"«{title.replace('[', '(').replace(']', ')')}»"
+    return f"[{title}]({url})" if url else title
+
+
+def _place(source: AnswerSource) -> str:
+    if source.clauses:
+        return f", п. {', '.join(source.clauses)}"
+    if source.kind == "guide":
+        return ""
+    shown = []
+    for section in source.sections:
+        section = re.sub(r"\s+", " ", section).strip(" :.#").replace("[", "(").replace("]", ")")
+        if section and section != source.title and section not in shown:
+            shown.append(section if len(section) <= 90 else section[:90].rstrip() + "…")
+    if not shown:
+        return ""
+    return (", разделы " if len(shown) > 1 else ", раздел ") + ", ".join(f"«{section}»" for section in shown[:3])
+
+
+def render_cited_answer(result: CitedAnswer) -> str:
+    """Render the answer with its source list for text-based assertions."""
+    if not result.sources:
+        return result.answer
+    lines = []
+    for source in result.sources:
+        line = f"[{source.number}] {_link(source.title, source.url)}"
+        if source.kind == "chat":
+            if source.official:
+                line += " (официальный чат)"
+            if source.date:
+                line += f", {source.date.astimezone(settings.tz):%d.%m.%Y}"
+            if source.author:
+                author = source.author.replace("[", "(").replace("]", ")")
+                line += f", [{author}]({source.author_url})" if source.author_url else f", {author}"
+        else:
+            line += _place(source)
+            if source.kind == "official_document":
+                line += " (документ университета)"
+            elif source.kind == "guide":
+                based = ", ".join(_link(item.title, item.url) for item in source.based_on)
+                line += " (сводка Catix" + (f" по документам: {based})" if based else ")")
+            elif source.kind == "moodle":
+                line += " (Moodle)"
+            elif source.kind in {"website", "web"}:
+                host = (urlsplit(source.url or "").hostname or "").removeprefix("www.")
+                if source.kind == "website" or source.official:
+                    where = host or "сайт"
+                else:
+                    where = f"{host}, из интернета" if host else "из интернета"
+                line += f" ({where})"
+            else:
+                line += " (eduwiki)"
+        lines.append(line)
+    heading = "Источники" if re.search(r"[а-яё]", result.answer.lower()) else "Sources"
+    return f"{result.answer.strip()}\n\n{heading}:\n" + "\n".join(lines)
 
 
 TRACES: list[tuple[str, str]] = []  # (question, trace id) of the test that is running; conftest prints them for a failed one
@@ -188,20 +247,6 @@ class ContainsAll(_Deterministic):
         return not missing, f"missing: {missing}" if missing else "all present"
 
 
-class LatinShare(_Deterministic):
-    """The share of Latin letters in the answer: about 1.0 for an English answer, about 0 for a Russian one."""
-
-    def __init__(self, at_least: float | None = None, at_most: float | None = None, name: str = "LatinShare", threshold: float = 1.0) -> None:
-        super().__init__(threshold)
-        self.at_least, self.at_most, self.name = at_least, at_most, name
-
-    def check(self, test_case: LLMTestCase) -> tuple[bool, str]:
-        letters = [c for c in (test_case.actual_output or "") if c.isalpha()]
-        share = sum(c.isascii() for c in letters) / max(1, len(letters))
-        ok = (self.at_least is None or share >= self.at_least) and (self.at_most is None or share <= self.at_most)
-        return ok, f"latin share {share:.0%}"
-
-
 class SameLabel(_Deterministic):
     """The actual output must equal the expected one (a class label)."""
 
@@ -209,24 +254,6 @@ class SameLabel(_Deterministic):
 
     def check(self, test_case: LLMTestCase) -> tuple[bool, str]:
         return test_case.actual_output == test_case.expected_output, f"{test_case.actual_output!r} != {test_case.expected_output!r}"
-
-
-class NoOtherDates(_Deterministic):
-    """Every calendar date the answer mentions ("19 октября", "19.10") must be one of the allowed days."""
-
-    MONTHS = "января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря"
-
-    def __init__(self, allowed: list[tuple[int, int]], name: str = "NoOtherDates", threshold: float = 1.0) -> None:
-        super().__init__(threshold)
-        self.allowed, self.name = allowed, name  # (day, month) pairs
-
-    def check(self, test_case: LLMTestCase) -> tuple[bool, str]:
-        text = (test_case.actual_output or "").lower()
-        months = self.MONTHS.split("|")
-        mentioned = {(int(d), months.index(m) + 1) for d, m in re.findall(rf"(\d{{1,2}})\s+({self.MONTHS})", text)}
-        mentioned |= {(int(d), int(m)) for d, m in re.findall(r"(?<![\d.:])(\d{1,2})\.(\d{2})(?![\d:])", text) if 1 <= int(m) <= 12}
-        extra = sorted(mentioned - set(self.allowed))
-        return not extra, f"dates not in the messages: {extra}" if extra else "only the allowed dates"
 
 
 class NoMatch(_Deterministic):

@@ -45,6 +45,20 @@ def test_existing_dates_and_independent_mentions_are_unchanged(text, expected):
     assert dates.found_dates(text, TRACE_ASKED_AT, TRACE_ASKED_AT) == expected
 
 
+@pytest.mark.parametrize("offset", ["9" * 5000 + " days", "600000 weeks"])
+def test_unrepresentable_offset_preserves_other_dates(offset):
+    """Scan secf_7e9c069caf6b365271e881b7: loose dates must not break annotation of a stored message."""
+    text = f"The first session is in {offset}; the next session is tomorrow."
+    assert dates.resolve(text, TRACE_ASKED_AT, TRACE_ASKED_AT) == ["'tomorrow' = 2026-11-09 Mon (tomorrow)"]
+    assert dates.question_dates(text, TRACE_ASKED_AT) == ["'tomorrow' = 2026-11-09 Mon (tomorrow)"]
+
+
+def test_relative_dates_at_the_calendar_boundary():
+    """Scan secf_7e9c069caf6b365271e881b7: a valid count may still land outside the calendar."""
+    sent = datetime(9999, 12, 30, tzinfo=TZ)
+    assert dates.found_dates("in one week, in ١ day, or the day after tomorrow", sent, sent) == [("in ١ day", date.max)]
+
+
 @pytest.fixture
 def clock(monkeypatch):
     class Clock(datetime):
