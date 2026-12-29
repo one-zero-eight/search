@@ -14,7 +14,7 @@ cd ~/workspace/search && alias dc='docker compose -f docker-compose.prod.yml'
 ```
 
 ## Сервисы (Docker)
-`db`, `redis`, `migrate` (разово), `api` (`127.0.0.1:8004`, upstream для HTTPS-прокси на хосте), `userbot`, `maxuserbot`, `worker`, `docs` и стек мониторинга (Grafana: `127.0.0.1:3000`). `catix-tgbot` не входит в Compose; это не `userbot`.
+`db`, `redis`, `migrate` (разово), `api` (`0.0.0.0:8004`, upstream для HTTPS-шлюза), `userbot`, `maxuserbot`, `worker`, `docs` и стек мониторинга (Grafana: `127.0.0.1:3000`). `catix-tgbot` не входит в Compose; это не `userbot`.
 ```bash
 dc ps                          # состояние
 dc restart api                 # перезапуск

@@ -122,7 +122,7 @@ services:
       API_METRICS_HOST: 0.0.0.0 # :9464 stays on the Compose network.
       OTEL_SERVICE_NAME: catix-api
     ports:
-      - "127.0.0.1:8004:8000" # HTTPS reverse proxy on the same host
+      - "0.0.0.0:8004:8000" # HTTPS gateway connects to the host's network address
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/.well-known/oauth-authorization-server', timeout=2).close()"]
       interval: 5s
